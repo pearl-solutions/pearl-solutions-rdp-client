@@ -29,7 +29,7 @@ licence list (`deny.toml`) and the RustSec advisories in CI.
 
 | Library | Version | Licence | Notes |
 |---|---|---|---|
-| FreeRDP / WinPR | ≥ 3.10 (verified 3.32.2) | Apache-2.0 | Linked dynamically from the system on Linux. Packaging must ship or depend on it and include its licence and NOTICE. FreeRDP itself depends on OpenSSL (Apache-2.0 for OpenSSL 3). |
+| FreeRDP / WinPR | ≥ 3.10 (verified 3.32.2, 3.34.0) | Apache-2.0 | Linked dynamically from the system on Linux. Packaging must ship or depend on it and include its licence and NOTICE. FreeRDP itself depends on OpenSSL (Apache-2.0 for OpenSSL 3). |
 | SQLite | bundled by rusqlite | Public domain | Statically compiled |
 | aws-lc (via aws-lc-rs) | bundled | ISC, Apache-2.0, MIT, BSD-3-Clause (see the aws-lc-sys `license` field) | Statically compiled cryptography for russh |
 | libdbus (Linux) | system | AFL-2.1 OR GPL-2.0-or-later | Dynamically linked by the Secret Service backend |

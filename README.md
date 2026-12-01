@@ -103,10 +103,15 @@ Verified in this repository's environment (Ubuntu 24.04, x86_64):
 - UI views on GPUI's headless test platform (profile creation, credential
   prompt, session tab, background, explicit close).
 
-Not verified: connections to real Windows servers, Windows and macOS builds,
-packaging and signing, on-screen rendering on a physical display (GPUI did not
-present frames on the Xvfb/llvmpipe setup available here, including GPUI's own
-examples), Secret Service/Keychain integration on a desktop session.
+macOS (Apple Silicon, Homebrew FreeRDP 3.34): release build, start-up and
+on-screen rendering of the main window and profile form; build notes in
+[`docs/BUILDING.md`](docs/BUILDING.md#macos).
+
+Not verified: connections to real Windows servers, the Windows build, Intel
+Macs, packaging and signing, on-screen rendering on a physical Linux display
+(GPUI did not present frames on the Xvfb/llvmpipe setup available here,
+including GPUI's own examples), Secret Service/Keychain integration on a
+desktop session.
 
 ## Licence
 

@@ -26,11 +26,12 @@ in `docs/decisions/` (ADR 0001–0010). Summary:
   is covered by `application::workspace` tests; SSH integration tests run
   against an in-process server; RDP end-to-end tests run against a local
   FreeRDP shadow server (`scripts/rdp-shadow-test.sh`).
-- **Not done / not verified:** real Windows servers, Windows and macOS builds,
-  installers and signing (§12), RDP clipboard and other redirections, RD
-  Gateway, SSH agent and tunnels (phase 6), RDP process isolation (ADR 0003),
-  performance benchmarks on reference machines (§7.3), on-screen rendering on a
-  physical display.
+- **Not done / not verified:** real Windows servers, the Windows build (the
+  macOS build runs on Apple Silicon, see `docs/BUILDING.md`), installers and
+  signing (§12), RDP clipboard and other redirections, RD Gateway, SSH agent
+  and tunnels (phase 6), RDP process isolation (ADR 0003), performance
+  benchmarks on reference machines (§7.3), on-screen rendering on a physical
+  Linux display.
 
 ---
 

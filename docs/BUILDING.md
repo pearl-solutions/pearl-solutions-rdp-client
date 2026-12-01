@@ -20,7 +20,7 @@ sudo apt-get install -y pkg-config clang libclang-dev cmake freerdp3-dev libdbus
 - **FreeRDP 3** (`freerdp3-dev`, ≥ 3.10 enforced) is found with pkg-config
   (`freerdp3`, `freerdp-client3`, `winpr3`). Bindings are generated at build
   time from the installed headers, so the build always matches the installed
-  library. Verified with FreeRDP 3.32.2.
+  library. Verified with FreeRDP 3.32.2 (Linux) and 3.34.0 (macOS).
 - GPUI needs X11/Wayland, xkbcommon, fontconfig and a Vulkan driver at run time.
 - The credential store uses the Secret Service (GNOME Keyring, KeePassXC...)
   through D-Bus. Without it, saving a secret fails with an explicit error and
@@ -36,12 +36,55 @@ The `rdp` feature of `remote-manager` and `rm-application` (enabled by default)
 links FreeRDP. Without it, RDP profiles can be edited but connecting reports
 "not supported".
 
-### Windows and macOS
+### macOS
+
+Verified on Apple Silicon (arm64) with Homebrew, Rust 1.100.1 and FreeRDP
+3.34.0: the release build starts, finds FreeRDP, creates its data directory and
+renders its window. Intel Macs were not tested.
+
+```bash
+brew install rustup cmake pkgconf freerdp
+export PATH="$(brew --prefix rustup)/bin:$PATH"
+rustup default stable
+```
+
+- `rustup` from Homebrew is keg-only: add `$(brew --prefix rustup)/bin` to
+  `PATH` in your shell profile.
+- Homebrew's `freerdp` formula ships the pkg-config files (`freerdp3`,
+  `freerdp-client3`, `winpr3`) that `rdp-ffi` finds with `pkgconf`.
+- The Command Line Tools (`xcode-select --install`) provide `clang` for bindgen
+  and aws-lc.
+- **Metal shaders.** By default GPUI compiles its Metal shaders at build time
+  with `xcrun metal`, which exists only in a full Xcode installation. With only
+  the Command Line Tools the build fails with
+  `unable to find utility "metal"`. Either install Xcode and select it
+  (`sudo xcode-select -s /Applications/Xcode.app`), or enable GPUI's
+  `runtime_shaders` feature, which compiles the shaders when the app starts:
+
+  ```bash
+  cargo build -p rm-ui -p remote-manager --release --features gpui/runtime_shaders
+  cargo clippy --workspace --all-targets --features gpui/runtime_shaders -- -D warnings
+  cargo test --workspace --features gpui/runtime_shaders
+  ```
+
+  Then start `target/release/remote-manager`. `gpui` is not a direct
+  dependency of `remote-manager`, so `rm-ui` must be selected too for the
+  feature flag to apply. Only the `runtime_shaders` path
+  was verified; the Xcode path was not.
+
+Data directory: `~/Library/Application Support/com.PearlSolutions.RemoteManager/`
+(database, `logs/`, private FreeRDP directory).
+
+Not verified on macOS: real SSH/RDP connections, Keychain storage in a desktop
+session, the RDP shadow end-to-end tests, an app bundle, signing and
+notarization (see `PLAN.md` §12).
+
+### Windows
 
 Not verified. Expected requirements: FreeRDP 3 development files reachable by
-pkg-config (e.g. vcpkg on Windows, Homebrew on macOS), GPUI's platform
-requirements, and the native credential store (built in). Packaging, signing
-and notarization are not implemented yet (see `PLAN.md` §12).
+pkg-config (e.g. vcpkg), GPUI's platform requirements, and the native
+credential store (built in). Packaging and signing are not implemented yet
+(see `PLAN.md` §12).
 
 ## Build and run
 
