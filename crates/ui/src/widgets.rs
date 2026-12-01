@@ -41,7 +41,9 @@ pub fn button(
         .text_sm()
         .font_weight(FontWeight::MEDIUM);
     if primary {
-        base.bg(theme::accent()).hover(|s| s.bg(theme::accent_hover()))
+        base.bg(theme::primary())
+            .text_color(theme::on_accent())
+            .hover(|s| s.bg(theme::primary_hover()))
     } else {
         base.bg(theme::surface())
             .border_1()
@@ -129,6 +131,7 @@ pub fn checkbox(
                 .border_color(if checked { theme::accent() } else { theme::border() })
                 .bg(if checked { theme::accent() } else { theme::input() })
                 .text_xs()
+                .text_color(theme::on_accent())
                 .when(checked, |s| s.child("✓")),
         )
         .child(label.into())

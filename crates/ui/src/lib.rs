@@ -4,6 +4,7 @@
 //! credential and decoding work runs on the Tokio runtime owned by the
 //! application services; results come back as events or task results.
 
+mod brand;
 mod profile_editor;
 mod rdp_view;
 mod root;

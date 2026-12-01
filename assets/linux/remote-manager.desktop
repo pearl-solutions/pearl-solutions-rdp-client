@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Remote Manager
+GenericName=Remote Desktop Client
+Comment=RDP and SSH sessions by Pearl Solutions
+Exec=remote-manager
+Icon=remote-manager
+Terminal=false
+Categories=Network;RemoteAccess;
+Keywords=rdp;ssh;sftp;remote;
+StartupWMClass=remote-manager

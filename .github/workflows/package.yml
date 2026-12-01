@@ -1,0 +1,116 @@
+name: Package
+
+# Portable builds for Windows, Linux and macOS (no installer, no signing).
+# Run manually from the Actions tab, or push a `v*` tag. The archives are
+# uploaded as workflow artifacts; nothing is published.
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+concurrency:
+  group: package-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  windows:
+    name: Windows x86_64
+    runs-on: windows-2022
+    timeout-minutes: 120
+    env:
+      # vcpkg commit that provides FreeRDP 3.32.2 (the verified version).
+      VCPKG_COMMIT: 5b9981fa02c2609553718e90f06176c8ab90bc77
+      VCPKG_TRIPLET: x64-windows-release
+      # aws-lc (russh crypto) uses its prebuilt objects instead of NASM.
+      AWS_LC_SYS_PREBUILT_NASM: "1"
+      LIBCLANG_PATH: C:\Program Files\LLVM\bin
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: package-windows
+      - name: vcpkg paths
+        shell: pwsh
+        run: |
+          "VCPKG_ROOT=$env:RUNNER_TEMP\vcpkg" >> $env:GITHUB_ENV
+          "VCPKG_DEFAULT_BINARY_CACHE=$env:RUNNER_TEMP\vcpkg-cache" >> $env:GITHUB_ENV
+      - name: Cache vcpkg binaries
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.VCPKG_DEFAULT_BINARY_CACHE }}
+          key: vcpkg-${{ env.VCPKG_COMMIT }}-${{ env.VCPKG_TRIPLET }}-freerdp-client-pkgconf
+      - name: FreeRDP 3 from vcpkg
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force $env:VCPKG_DEFAULT_BINARY_CACHE | Out-Null
+          git clone --quiet https://github.com/microsoft/vcpkg.git $env:VCPKG_ROOT
+          git -C $env:VCPKG_ROOT checkout --quiet $env:VCPKG_COMMIT
+          & "$env:VCPKG_ROOT\bootstrap-vcpkg.bat" -disableMetrics
+          & "$env:VCPKG_ROOT\vcpkg.exe" install "freerdp[client]:$env:VCPKG_TRIPLET" "pkgconf:$env:VCPKG_TRIPLET" --disable-metrics
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $installed = "$env:VCPKG_ROOT\installed\$env:VCPKG_TRIPLET"
+          "PKG_CONFIG=$installed\tools\pkgconf\pkgconf.exe" >> $env:GITHUB_ENV
+          "PKG_CONFIG_PATH=$installed\lib\pkgconfig" >> $env:GITHUB_ENV
+          "$installed\bin" >> $env:GITHUB_PATH
+      - name: Package
+        shell: pwsh
+        run: .\scripts\package-windows.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: remote-manager-windows-x86_64
+          path: dist/*.zip
+          if-no-files-found: error
+
+  linux:
+    name: Linux x86_64 (Ubuntu 24.04)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install system packages
+        run: >-
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends
+          pkg-config clang libclang-dev cmake freerdp3-dev
+          libdbus-1-dev libssl-dev libzstd-dev
+          libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev
+          libxcb1-dev libfontconfig-dev libvulkan-dev libasound2-dev
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: package-linux
+      - name: Package
+        run: bash scripts/package-linux.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: remote-manager-linux-x86_64
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  macos:
+    name: macOS arm64
+    runs-on: macos-14
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install FreeRDP 3
+        run: brew install freerdp pkgconf
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: package-macos
+      - name: Package
+        run: bash scripts/package-macos.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: remote-manager-macos-arm64
+          path: dist/*.zip
+          if-no-files-found: error

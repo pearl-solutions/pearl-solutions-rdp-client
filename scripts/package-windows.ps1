@@ -1,11 +1,14 @@
 <#
 .SYNOPSIS
-    Builds a portable Windows folder: remote-manager.exe, the FreeRDP,
-    WinPR and OpenSSL DLLs from vcpkg, and their licence notices.
+    Builds the portable Windows version: a folder and a zip with
+    remote-manager.exe, the FreeRDP, WinPR and OpenSSL DLLs from vcpkg, and
+    their licence notices.
 
 .DESCRIPTION
     Not an installer: no signing, no MSI, no Start menu entry (see PLAN.md
     section 12). Requires the toolchain described in docs/BUILDING.md.
+    Output: <OutDir>\remote-manager-<version>-windows-<arch>\ and the same
+    name with .zip.
 
 .PARAMETER VcpkgInstalled
     vcpkg "installed" triplet directory, for example
@@ -13,8 +16,7 @@
     PKG_CONFIG_PATH (lib\pkgconfig).
 
 .PARAMETER OutDir
-    Output directory. Defaults to dist\RemoteManager in the repository.
-    Its previous content is replaced.
+    Output directory. Defaults to dist in the repository.
 
 .EXAMPLE
     .\scripts\package-windows.ps1
@@ -38,8 +40,20 @@ if (-not (Test-Path (Join-Path $bin 'freerdp3.dll'))) {
     throw "FreeRDP DLLs not found in $bin."
 }
 if (-not $OutDir) {
-    $OutDir = Join-Path $repo 'dist\RemoteManager'
+    $OutDir = Join-Path $repo 'dist'
 }
+
+# Version from [workspace.package] in the root Cargo.toml.
+$manifest = Get-Content (Join-Path $repo 'Cargo.toml') -Raw
+$match = [regex]::Match($manifest, '(?ms)^\[workspace\.package\].*?^version\s*=\s*"([^"]+)"')
+if (-not $match.Success) {
+    throw 'Cannot read the version from [workspace.package] in Cargo.toml.'
+}
+$version = $match.Groups[1].Value
+$arch = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'aarch64' } else { 'x86_64' }
+$name = "remote-manager-$version-windows-$arch"
+$stage = Join-Path $OutDir $name
+$zip = "$stage.zip"
 
 Push-Location $repo
 # Windows PowerShell 5.1 turns cargo's stderr output (progress, warnings)
@@ -53,23 +67,32 @@ try {
     $ErrorActionPreference = 'Stop'
 }
 
-if (Test-Path $OutDir) {
-    Remove-Item -Recurse -Force $OutDir
+foreach ($old in @($stage, $zip)) {
+    if (Test-Path $old) { Remove-Item -Recurse -Force $old }
 }
-New-Item -ItemType Directory -Force $OutDir | Out-Null
-Copy-Item (Join-Path $repo 'target\release\remote-manager.exe') $OutDir
-Copy-Item (Join-Path $bin '*.dll') $OutDir
+New-Item -ItemType Directory -Force $stage | Out-Null
+Copy-Item (Join-Path $repo 'target\release\remote-manager.exe') $stage
+# Runtime DLLs of FreeRDP and its dependencies. pkgconf is a build tool that
+# may share the vcpkg triplet; it is not needed at run time.
+Get-ChildItem (Join-Path $bin '*.dll') |
+    Where-Object { $_.Name -notlike 'pkgconf*' } |
+    Copy-Item -Destination $stage
 
 # Licence notices of the bundled native libraries (vcpkg "copyright" files)
 # and of the application.
-$licences = New-Item -ItemType Directory -Force (Join-Path $OutDir 'licenses')
-Get-ChildItem (Join-Path $VcpkgInstalled 'share') -Directory | ForEach-Object {
-    $notice = Join-Path $_.FullName 'copyright'
-    if (Test-Path $notice) {
-        Copy-Item $notice (Join-Path $licences "$($_.Name).txt")
+$licences = New-Item -ItemType Directory -Force (Join-Path $stage 'licenses')
+Get-ChildItem (Join-Path $VcpkgInstalled 'share') -Directory |
+    Where-Object { $_.Name -notlike 'vcpkg-*' -and $_.Name -ne 'pkgconf' } |
+    ForEach-Object {
+        $notice = Join-Path $_.FullName 'copyright'
+        if (Test-Path $notice) {
+            Copy-Item $notice (Join-Path $licences "$($_.Name).txt")
+        }
     }
-}
 Copy-Item (Join-Path $repo 'LICENSE') (Join-Path $licences 'remote-manager.txt')
 
-Write-Host "Portable build ready: $OutDir"
-Get-ChildItem $OutDir -File | Select-Object Name, Length | Format-Table -AutoSize
+Compress-Archive -Path $stage -DestinationPath $zip -CompressionLevel Optimal
+
+Write-Host "Portable folder: $stage"
+Write-Host "Archive:         $zip"
+Get-ChildItem $stage -File | Select-Object Name, Length | Format-Table -AutoSize

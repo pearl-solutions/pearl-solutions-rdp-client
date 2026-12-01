@@ -26,6 +26,17 @@ sudo apt-get install -y pkg-config clang libclang-dev cmake freerdp3-dev libdbus
   through D-Bus. Without it, saving a secret fails with an explicit error and
   passwords are asked at each connection.
 
+#### Portable folder
+
+`scripts/package-linux.sh` builds the release binary and writes
+`dist/remote-manager-<version>-linux-<arch>/` and a `.tar.gz` of it: the
+binary, `remote-manager.desktop`, the Pearl icons (hicolor sizes 32 to 512),
+the licence and a README with the per-user install commands. Shared
+libraries (FreeRDP 3, Vulkan, fontconfig, xkbcommon, X11/Wayland) are not
+bundled: the target system must provide them, so a build made on Ubuntu
+24.04 runs on distributions at least as recent (glibc, `freerdp3`). This
+script has not been run yet (written on Windows).
+
 ### Building without FreeRDP
 
 ```bash
@@ -71,6 +82,23 @@ rustup default stable
   dependency of `remote-manager`, so `rm-ui` must be selected too for the
   feature flag to apply. Only the `runtime_shaders` path
   was verified; the Xcode path was not.
+
+#### App bundle
+
+`scripts/package-macos.sh` builds `Remote Manager.app` and a zip of it in
+`dist/` (`remote-manager-<version>-macos-<arch>`), with the Pearl icon
+(`assets/brand/icon.icns`) and `assets/macos/Info.plist`.
+
+- `--runtime-shaders` builds with `gpui/runtime_shaders`. This is selected
+  automatically when `xcrun -f metal` fails (no full Xcode).
+- `--out-dir DIR` changes the output directory.
+- By default the FreeRDP dylibs are not bundled: the Mac that runs the app
+  needs `brew install freerdp`. `--bundle-dylibs` copies them into
+  `Contents/Frameworks` with `dylibbundler` (`brew install dylibbundler`).
+  Review their licences (for example LGPL/GPL via ffmpeg) before
+  redistributing the bundle.
+- The bundle is ad-hoc signed and not notarized, so Gatekeeper warns on
+  other Macs. This script has not been run on a Mac yet.
 
 Data directory: `~/Library/Application Support/com.PearlSolutions.RemoteManager/`
 (database, `logs/`, private FreeRDP directory).
@@ -121,16 +149,41 @@ cargo run -p remote-manager
 .\scripts\package-windows.ps1
 ```
 
-The script builds the release binary and writes `dist\RemoteManager\`:
-`remote-manager.exe`, the vcpkg DLLs (FreeRDP, WinPR, OpenSSL, zlib, cJSON)
-and their licence notices in `licenses\`. Release builds open no console
-window; diagnostics go to the log files. Pass `-VcpkgInstalled` when
+The script builds the release binary and writes
+`dist\remote-manager-<version>-windows-x86_64\` and a zip of it:
+`remote-manager.exe` (Pearl icon and version information embedded by
+`crates/app/build.rs`), the vcpkg DLLs (FreeRDP, WinPR, OpenSSL, zlib,
+cJSON) and their licence notices in `licenses\`. Release builds open no
+console window; diagnostics go to the log files. Pass `-VcpkgInstalled` when
 `PKG_CONFIG_PATH` is not set.
 
 Not done: installer (MSI/EXE), code signing, Start menu entry. The folder was
 started only on the build machine; on another PC, OpenSSL's legacy provider
 (MD4 for NTLM) may also need `OPENSSL_MODULES` pointing to the folder (not
 verified).
+
+## Release builds for the three platforms
+
+The `Package` workflow (`.github/workflows/package.yml`) builds the three
+portable archives on GitHub runners: Windows x86_64 (FreeRDP from vcpkg at a
+pinned commit), Linux x86_64 (Ubuntu 24.04 packages) and macOS arm64
+(Homebrew). Start it from the Actions tab or by pushing a `v*` tag; the
+archives are attached to the run as artifacts. Each job runs the platform
+script above. No installer, signing or notarization yet (`PLAN.md` §12).
+
+## Branding
+
+`assets/brand/` holds the icons and the logo generated from the Pearl
+Solutions brand kit (`pearl` colourway). Regenerate them after a brand
+change (requires Pillow):
+
+```bash
+python scripts/brand-assets.py PATH/TO/brand-kit/pearl
+```
+
+The logo is embedded in the UI (`crates/ui/src/brand.rs`), `icon.ico` in the
+Windows executable, `icon.icns` in the macOS bundle and the PNG sizes in the
+Linux folder. The colours of the interface are in `crates/ui/src/theme.rs`.
 
 ## Build and run
 

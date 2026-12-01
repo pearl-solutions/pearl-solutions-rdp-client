@@ -18,6 +18,7 @@ use gpui::{
 };
 use storage::KnownHost;
 
+use crate::brand;
 use crate::profile_editor::{EditorEvent, ProfileEditor};
 use crate::state::{AppState, NoticeLevel, SessionView};
 use crate::text_input::{Submitted, TextInput};
@@ -71,6 +72,9 @@ pub struct RootView {
     pub(crate) editor: Option<Entity<ProfileEditor>>,
     pub(crate) dialog: Option<Dialog>,
     pub(crate) session_menu: Option<SessionMenu>,
+    /// The connections sidebar is shown (per window). Hiding it gives the
+    /// whole window to the session; the tabs stay at the top.
+    pub(crate) sidebar_open: bool,
     focus_handle: FocusHandle,
     focus_active: bool,
     _subscriptions: Vec<Subscription>,
@@ -85,7 +89,7 @@ pub fn open_window(state: Entity<AppState>, cx: &mut App) -> Option<WindowId> {
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 titlebar: Some(gpui::TitlebarOptions {
-                    title: Some("Remote Manager".into()),
+                    title: Some(brand::PRODUCT.into()),
                     ..Default::default()
                 }),
                 window_min_size: Some(size(px(720.0), px(480.0))),
@@ -188,6 +192,7 @@ impl RootView {
             editor: None,
             dialog: None,
             session_menu: None,
+            sidebar_open: true,
             focus_handle: cx.focus_handle(),
             focus_active: false,
             _subscriptions: vec![observe],
@@ -502,15 +507,33 @@ impl RootView {
             .window(self.window_id)
             .cloned()
             .unwrap_or_default();
+        let sidebar_open = self.sidebar_open;
+        let toggle = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .w(px(36.0))
+            .h_full()
+            .border_r_1()
+            .border_color(theme::border())
+            .child(
+                tab_icon("sidebar-toggle", if sidebar_open { "«" } else { "»" })
+                    .w(px(26.0))
+                    .h(px(26.0))
+                    .tooltip(tooltip(if sidebar_open {
+                        "Hide the connections"
+                    } else {
+                        "Show the connections"
+                    }))
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx))),
+            );
         let mut bar = div()
             .id("tab-bar")
             .flex()
             .flex_row()
-            .flex_none()
-            .h(px(36.0))
-            .bg(theme::panel())
-            .border_b_1()
-            .border_color(theme::border())
+            .flex_1()
+            .h_full()
             .overflow_x_scroll();
         for id in tabs.tabs {
             let Some(info) = state.session(id) else {
@@ -587,7 +610,24 @@ impl RootView {
                     ),
             );
         }
-        bar.into_any_element()
+        div()
+            .flex()
+            .flex_row()
+            .flex_none()
+            .h(px(36.0))
+            .bg(theme::panel())
+            .border_b_1()
+            .border_color(theme::border())
+            .child(toggle)
+            .child(bar)
+            .into_any_element()
+    }
+
+    /// Shows or hides the connections sidebar of this window. Sessions are
+    /// not affected; the RDP view reports its new size.
+    pub(crate) fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
+        self.sidebar_open = !self.sidebar_open;
+        cx.notify();
     }
 
     /// Banner shown only when a session is not connected (failure or
@@ -829,16 +869,29 @@ impl RootView {
                     .text_center()
                     .child(
                         div()
-                            .text_xl()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme::text())
-                            .child("Remote Manager"),
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_xl()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(theme::text())
+                                    .child(brand::PRODUCT),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme::muted())
+                                    .child(format!("by {}", brand::COMPANY)),
+                            ),
                     )
                     .child(
                         div()
                             .text_sm()
                             .text_color(theme::muted())
-                            .child("Select a profile and press Connect, or create a new profile."),
+                            .child("Select a connection and press Connect, or create a new one."),
                     )
                     .child(
                         div().text_xs().text_color(theme::muted()).child(
@@ -1532,9 +1585,9 @@ impl Render for RootView {
                 .state
                 .read(cx)
                 .session(*id)
-                .map(|s| format!("{} — Remote Manager", s.label()))
-                .unwrap_or_else(|| "Remote Manager".into()),
-            None => "Remote Manager".into(),
+                .map(|s| format!("{} — {}", s.label(), brand::PRODUCT))
+                .unwrap_or_else(|| brand::PRODUCT.into()),
+            None => brand::PRODUCT.into(),
         };
         window.set_window_title(&title);
 
@@ -1578,7 +1631,7 @@ impl Render for RootView {
             .bg(theme::background())
             .text_color(theme::text())
             .track_focus(&self.focus_handle)
-            .child(self.render_sidebar(cx))
+            .when(self.sidebar_open, |root| root.child(self.render_sidebar(cx)))
             .child(
                 div()
                     .flex()

@@ -1,65 +1,76 @@
 //! Colours and fonts.
 //!
-//! A dark palette with three surface levels (background, panel, surface)
-//! and soft tints for selected, error and warning states. Hard-coded
-//! colours in views should come from here so the theme stays consistent.
+//! Pearl Solutions palette (brand kit "pearl" colourway): near-black
+//! surfaces, white text, pearl-white primary buttons and a mint accent for
+//! selection. Status colours stay functional. Views take
+//! every colour from here so the theme stays consistent.
 
 use domain::SessionStatus;
 use gpui::{Hsla, Rgba, rgb};
 
 /// Window background (content area, active tab).
 pub fn background() -> Rgba {
-    rgb(0x0f1013)
+    rgb(0x0a0a0b)
 }
 
 /// Sidebar and bars background.
 pub fn panel() -> Rgba {
-    rgb(0x16171b)
+    rgb(0x111113)
 }
 
 /// Raised surface (dialogs, secondary buttons).
 pub fn surface() -> Rgba {
-    rgb(0x1f2126)
+    rgb(0x1b1c1e)
 }
 
 /// Hovered rows and secondary buttons.
 pub fn surface_hover() -> Rgba {
-    rgb(0x2a2d33)
+    rgb(0x27292b)
 }
 
 /// Borders.
 pub fn border() -> Rgba {
-    rgb(0x2a2c32)
+    rgb(0x27292c)
 }
 
 /// Main text.
 pub fn text() -> Rgba {
-    rgb(0xe4e6eb)
+    rgb(0xf1f3f4)
 }
 
 /// Secondary text.
 pub fn muted() -> Rgba {
-    rgb(0x8a8f99)
+    rgb(0x8d9396)
 }
 
-/// Accent (primary buttons, active tab).
+/// Accent: pearl mint (focus rings, active tab, selected options).
 pub fn accent() -> Rgba {
-    rgb(0x4a7dff)
+    rgb(0xa8ece1)
 }
 
-/// Hovered accent.
-pub fn accent_hover() -> Rgba {
-    rgb(0x6390ff)
+/// Text drawn on the accent and on primary buttons.
+pub fn on_accent() -> Rgba {
+    rgb(0x0a0a0b)
 }
 
-/// Background of selected options.
+/// Background of selected options and drop targets.
 pub fn accent_soft() -> Rgba {
-    rgb(0x1a2847)
+    rgb(0x15302c)
 }
 
 /// Text selection highlight in text fields.
 pub fn selection() -> Rgba {
-    gpui::rgba(0x4a7dff55)
+    gpui::rgba(0xa8ece150)
+}
+
+/// Primary buttons: plain pearl white.
+pub fn primary() -> Rgba {
+    rgb(0xe9eeed)
+}
+
+/// Hovered primary button.
+pub fn primary_hover() -> Rgba {
+    rgb(0xffffff)
 }
 
 /// Danger (destructive actions, changed keys).

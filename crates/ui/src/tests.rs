@@ -354,5 +354,14 @@ fn session_menu_and_status_render_without_header_bar(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
     assert!(h.services.sessions().snapshot(session).is_some());
+
+    // Hiding the sidebar gives the window to the session; it stays open.
+    h.root.update(cx, |root, cx| root.toggle_sidebar(cx));
+    cx.run_until_parked();
+    assert!(!h.root.read_with(cx, |r, _| r.sidebar_open));
+    assert!(h.services.sessions().snapshot(session).is_some());
+    h.root.update(cx, |root, cx| root.toggle_sidebar(cx));
+    cx.run_until_parked();
+    assert!(h.root.read_with(cx, |r, _| r.sidebar_open));
     h.shutdown();
 }

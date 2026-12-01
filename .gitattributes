@@ -1,0 +1,10 @@
+# Shell scripts and Unix packaging files must keep LF line endings, even in
+# a Windows checkout (core.autocrlf), or they fail on Linux and macOS.
+*.sh text eol=lf
+*.desktop text eol=lf
+*.plist text eol=lf
+
+# Generated brand assets.
+*.png binary
+*.ico binary
+*.icns binary

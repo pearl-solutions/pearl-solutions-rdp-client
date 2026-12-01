@@ -9,6 +9,7 @@ use gpui::{
 };
 
 use super::{Dialog, RootView, SessionMenu, protocol_badge, section_label, status_dot};
+use crate::brand;
 use crate::state::NoticeLevel;
 use crate::text_input::{Submitted, TextInput};
 use crate::theme;
@@ -211,14 +212,25 @@ impl RootView {
                     .flex_row()
                     .items_center()
                     .justify_center()
-                    .h(px(40.0))
+                    .gap_2()
+                    .h(px(52.0))
                     .flex_none()
                     .border_b_1()
                     .border_color(theme::border())
-                    .text_sm()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme::text())
-                    .child("Remote Manager"),
+                    .child(brand::logo(28.0))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(theme::text())
+                                    .child(brand::PRODUCT),
+                            )
+                            .child(div().text_xs().text_color(theme::muted()).child(brand::COMPANY)),
+                    ),
             )
             .child(
                 div()

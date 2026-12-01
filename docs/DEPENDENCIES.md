@@ -22,6 +22,7 @@ licence list (`deny.toml`) and the RustSec advisories in CI.
 | uuid / time | 1.x / 0.3 | MIT OR Apache-2.0 | Identifiers, timestamps |
 | directories | 6 | MIT OR Apache-2.0 | Platform directories |
 | bindgen / pkg-config (build) | 0.72 / 0.3 | BSD-3-Clause / MIT OR Apache-2.0 | FreeRDP bindings |
+| embed-resource (build, `remote-manager`) | 3 | MIT | Windows icon and version resources; already in the graph through GPUI (its manifest) |
 
 `Cargo.lock` is committed and pins every transitive version.
 
