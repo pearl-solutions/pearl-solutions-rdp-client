@@ -7,7 +7,7 @@ use application::{
 use domain::{ConnectionProfile, Protocol, SecretString, SessionId, SessionStatus};
 use gpui::{
     AnyElement, App, AppContext, Bounds, Context, Entity, FocusHandle, Focusable, SharedString, Subscription,
-    Window, WindowBounds, WindowOptions, div, prelude::*, px, size,
+    WeakEntity, Window, WindowBounds, WindowOptions, div, prelude::*, px, size,
 };
 use storage::KnownHost;
 
@@ -82,6 +82,45 @@ pub fn open_window(state: Entity<AppState>, cx: &mut App) -> Option<WindowId> {
 /// Decides whether a window may close. Sessions shown by a closing window
 /// are moved to the background list, never terminated implicitly. The last
 /// window asks for explicit confirmation when sessions are open.
+/// Connects `profile` and opens its session in a tab of `window_id`.
+///
+/// Works on an `AppState` that is already being updated, so it can run from
+/// a `run_async` callback; updating `AppState` again from there (for example
+/// through `RootView::do_connect`) panics with a GPUI double lease.
+fn start_connect(
+    state: &mut AppState,
+    root: WeakEntity<RootView>,
+    window_id: WindowId,
+    profile: ConnectionProfile,
+    credentials: ConnectCredentials,
+    cx: &mut Context<AppState>,
+) {
+    let services = state.services.clone();
+    let id = profile.id;
+    state.run_async(
+        cx,
+        async move { services.connect(id, credentials).await },
+        move |state, result, cx| {
+            match result {
+                Ok(session) => {
+                    state.workspace.open_tab(window_id, session);
+                    let _ = root.update(cx, |root, cx| {
+                        root.editor = None;
+                        root.focus_active = true;
+                        cx.notify();
+                    });
+                }
+                Err(err) => state.notify_user(
+                    NoticeLevel::Error,
+                    format!("Cannot connect to “{}”: {err}", profile.name),
+                    cx,
+                ),
+            }
+            state.reload_catalog(cx);
+        },
+    );
+}
+
 fn should_close_window(state: &mut AppState, window_id: WindowId, cx: &mut Context<AppState>) -> bool {
     let other_windows = state.windows.keys().filter(|w| **w != window_id).count();
     if other_windows == 0 && state.open_session_count() > 0 {
@@ -155,6 +194,7 @@ impl RootView {
 
     /// Starts the connection flow (asks for credentials when needed).
     pub(crate) fn connect(&mut self, profile: ConnectionProfile, cx: &mut Context<Self>) {
+        let window_id = self.window_id;
         let root = cx.entity().downgrade();
         self.state.update(cx, |state, cx| {
             let services = state.services.clone();
@@ -163,10 +203,11 @@ impl RootView {
                 cx,
                 async move { services.credential_need(id).await },
                 move |state, result, cx| match result {
+                    // `AppState` is already being updated here: start the
+                    // connection on it directly, not through
+                    // `RootView::do_connect`, which updates it again.
                     Ok(CredentialNeed::None) => {
-                        let _ = root.update(cx, |root, cx| {
-                            root.do_connect(profile, ConnectCredentials::default(), cx);
-                        });
+                        start_connect(state, root, window_id, profile, ConnectCredentials::default(), cx);
                     }
                     Ok(need) => {
                         let _ = root.update(cx, |root, cx| root.ask_credentials(profile, need, cx));
@@ -232,30 +273,7 @@ impl RootView {
         let window_id = self.window_id;
         let root = cx.entity().downgrade();
         self.state.update(cx, |state, cx| {
-            let services = state.services.clone();
-            let id = profile.id;
-            state.run_async(
-                cx,
-                async move { services.connect(id, credentials).await },
-                move |state, result, cx| {
-                    match result {
-                        Ok(session) => {
-                            state.workspace.open_tab(window_id, session);
-                            let _ = root.update(cx, |root, cx| {
-                                root.editor = None;
-                                root.focus_active = true;
-                                cx.notify();
-                            });
-                        }
-                        Err(err) => state.notify_user(
-                            NoticeLevel::Error,
-                            format!("Cannot connect to “{}”: {err}", profile.name),
-                            cx,
-                        ),
-                    }
-                    state.reload_catalog(cx);
-                },
-            );
+            start_connect(state, root, window_id, profile, credentials, cx);
         });
     }
 
