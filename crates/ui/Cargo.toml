@@ -1,0 +1,31 @@
+[package]
+name = "rm-ui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "GPUI presentation layer"
+
+[lib]
+name = "ui"
+
+[dependencies]
+application = { workspace = true, default-features = false }
+domain.workspace = true
+protocol-api.workspace = true
+session-manager.workspace = true
+terminal-engine.workspace = true
+sftp-engine.workspace = true
+rdp-engine.workspace = true
+storage.workspace = true
+gpui.workspace = true
+image = { version = "0.25", default-features = false }
+unicode-segmentation = "1.12"
+tokio.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
+credentials.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread"] }

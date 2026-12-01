@@ -1,0 +1,530 @@
+//! Profile creation and editing form.
+
+use std::path::PathBuf;
+
+use application::SecretUpdate;
+use domain::{
+    ConnectionGroup, ConnectionOptions, ConnectionProfile, GroupId, ProfileDraft, ProfileId, Protocol,
+    RdpOptions, RdpSecurityMode, SecretString, SshAuthMethod, SshOptions,
+};
+use gpui::{App, AppContext, Context, Entity, EventEmitter, SharedString, Window, div, prelude::*, px};
+
+use crate::state::{AppState, NoticeLevel};
+use crate::text_input::TextInput;
+use crate::theme;
+use crate::widgets::{button, checkbox, chip, danger_button, field};
+
+/// Events emitted by the editor.
+pub enum EditorEvent {
+    /// The editor should close.
+    Close,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AuthChoice {
+    Password,
+    Key,
+}
+
+/// Profile editor.
+pub struct ProfileEditor {
+    state: Entity<AppState>,
+    editing: Option<ConnectionProfile>,
+    protocol: Protocol,
+    auth: AuthChoice,
+    security: RdpSecurityMode,
+    forget_secret: bool,
+    confirm_delete: bool,
+    error: Option<String>,
+    saving: bool,
+    pub(crate) name: Entity<TextInput>,
+    pub(crate) host: Entity<TextInput>,
+    pub(crate) port: Entity<TextInput>,
+    pub(crate) username: Entity<TextInput>,
+    group: Entity<TextInput>,
+    tags: Entity<TextInput>,
+    pub(crate) secret: Entity<TextInput>,
+    key_path: Entity<TextInput>,
+    term: Entity<TextInput>,
+    scrollback: Entity<TextInput>,
+    timeout: Entity<TextInput>,
+    keepalive: Entity<TextInput>,
+    width: Entity<TextInput>,
+    height: Entity<TextInput>,
+    domain: Entity<TextInput>,
+}
+
+impl EventEmitter<EditorEvent> for ProfileEditor {}
+
+fn input(cx: &mut App, placeholder: &str, text: impl Into<SharedString>) -> Entity<TextInput> {
+    let text = text.into();
+    let placeholder = placeholder.to_owned();
+    cx.new(|cx| TextInput::new(cx, placeholder).with_text(text))
+}
+
+impl ProfileEditor {
+    /// Editor for a new profile.
+    pub fn new_profile(state: Entity<AppState>, protocol: Protocol, cx: &mut Context<Self>) -> Self {
+        Self::build(state, None, ProfileDraft::new(protocol), cx)
+    }
+
+    /// Editor for an existing profile.
+    pub fn edit(state: Entity<AppState>, profile: ConnectionProfile, cx: &mut Context<Self>) -> Self {
+        let draft = profile.to_draft();
+        Self::build(state, Some(profile), draft, cx)
+    }
+
+    fn build(
+        state: Entity<AppState>,
+        editing: Option<ConnectionProfile>,
+        draft: ProfileDraft,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let protocol = draft.options.protocol();
+        let group_name = draft
+            .group_id
+            .and_then(|id| state.read(cx).catalog.groups.iter().find(|g| g.id == id))
+            .map(|g| g.name.clone())
+            .unwrap_or_default();
+        let (ssh, rdp) = match &draft.options {
+            ConnectionOptions::Ssh(o) => (o.clone(), RdpOptions::default()),
+            ConnectionOptions::Rdp(o) => (SshOptions::default(), o.clone()),
+        };
+        let (auth, key_path) = match &ssh.auth {
+            SshAuthMethod::Password => (AuthChoice::Password, String::new()),
+            SshAuthMethod::PublicKey { key_path } => (AuthChoice::Key, key_path.display().to_string()),
+        };
+        Self {
+            name: input(cx, "Display name", draft.name.clone()),
+            host: input(cx, "host.example or 192.0.2.10", draft.host.clone()),
+            port: input(cx, "Port", draft.port.to_string()),
+            username: input(cx, "User name", draft.username.clone()),
+            group: input(cx, "Group (optional)", group_name),
+            tags: input(cx, "Tags, comma separated", draft.tags.join(", ")),
+            secret: cx.new(|cx| TextInput::new(cx, "Leave empty to keep / not save").masked()),
+            key_path: input(cx, "/home/me/.ssh/id_ed25519", key_path),
+            term: input(cx, "TERM", ssh.term.clone()),
+            scrollback: input(cx, "Lines", ssh.scrollback_lines.to_string()),
+            timeout: input(
+                cx,
+                "Seconds",
+                match protocol {
+                    Protocol::Ssh => ssh.connect_timeout_secs.to_string(),
+                    Protocol::Rdp => rdp.connect_timeout_secs.to_string(),
+                },
+            ),
+            keepalive: input(cx, "Seconds (0 = off)", ssh.keepalive_interval_secs.to_string()),
+            width: input(cx, "Width", rdp.width.to_string()),
+            height: input(cx, "Height", rdp.height.to_string()),
+            domain: input(cx, "Domain (optional)", rdp.domain.clone().unwrap_or_default()),
+            state,
+            editing,
+            protocol,
+            auth,
+            security: rdp.security,
+            forget_secret: false,
+            confirm_delete: false,
+            error: None,
+            saving: false,
+        }
+    }
+
+    fn text(&self, input: &Entity<TextInput>, cx: &App) -> String {
+        input.read(cx).text().trim().to_owned()
+    }
+
+    fn number<T: std::str::FromStr>(
+        &self,
+        input: &Entity<TextInput>,
+        what: &str,
+        cx: &App,
+    ) -> Result<T, String> {
+        self.text(input, cx)
+            .parse::<T>()
+            .map_err(|_| format!("{what} must be a number"))
+    }
+
+    fn build_draft(&self, group_id: Option<GroupId>, cx: &App) -> Result<ProfileDraft, String> {
+        let options = match self.protocol {
+            Protocol::Ssh => ConnectionOptions::Ssh(SshOptions {
+                auth: match self.auth {
+                    AuthChoice::Password => SshAuthMethod::Password,
+                    AuthChoice::Key => SshAuthMethod::PublicKey {
+                        key_path: PathBuf::from(self.text(&self.key_path, cx)),
+                    },
+                },
+                connect_timeout_secs: self.number(&self.timeout, "The timeout", cx)?,
+                keepalive_interval_secs: self.number(&self.keepalive, "The keepalive interval", cx)?,
+                term: self.text(&self.term, cx),
+                scrollback_lines: self.number(&self.scrollback, "The scrollback", cx)?,
+            }),
+            Protocol::Rdp => ConnectionOptions::Rdp(RdpOptions {
+                width: self.number(&self.width, "The width", cx)?,
+                height: self.number(&self.height, "The height", cx)?,
+                domain: Some(self.text(&self.domain, cx)).filter(|d| !d.is_empty()),
+                security: self.security,
+                connect_timeout_secs: self.number(&self.timeout, "The timeout", cx)?,
+            }),
+        };
+        let draft = ProfileDraft {
+            name: self.text(&self.name, cx),
+            host: self.text(&self.host, cx),
+            port: self.number(&self.port, "The port", cx)?,
+            username: self.text(&self.username, cx),
+            group_id,
+            tags: self
+                .text(&self.tags, cx)
+                .split(',')
+                .map(str::trim)
+                .filter(|t| !t.is_empty())
+                .map(str::to_owned)
+                .collect(),
+            options,
+        };
+        draft.validate().map_err(|e| e.to_string())?;
+        Ok(draft)
+    }
+
+    pub(crate) fn save(&mut self, cx: &mut Context<Self>) {
+        if self.saving {
+            return;
+        }
+        let group_name = self.text(&self.group, cx);
+        let existing_group = self
+            .state
+            .read(cx)
+            .catalog
+            .groups
+            .iter()
+            .find(|g| g.name.eq_ignore_ascii_case(&group_name))
+            .cloned();
+        let new_group = (!group_name.is_empty() && existing_group.is_none()).then(|| ConnectionGroup {
+            id: GroupId::new(),
+            name: group_name.clone(),
+        });
+        if let Some(group) = &new_group
+            && let Err(err) = group.validate()
+        {
+            self.error = Some(format!("Group: {err}"));
+            cx.notify();
+            return;
+        }
+        let group_id = existing_group.map(|g| g.id).or(new_group.as_ref().map(|g| g.id));
+        let draft = match self.build_draft(group_id, cx) {
+            Ok(draft) => draft,
+            Err(err) => {
+                self.error = Some(err);
+                cx.notify();
+                return;
+            }
+        };
+        let typed_secret = self.secret.read(cx).text().to_owned();
+        let secret = if !typed_secret.is_empty() {
+            SecretUpdate::Set(SecretString::new(typed_secret))
+        } else if self.forget_secret {
+            SecretUpdate::Clear
+        } else {
+            SecretUpdate::Keep
+        };
+        self.secret.update(cx, |input, cx| input.clear(cx));
+        let id: Option<ProfileId> = self.editing.as_ref().map(|p| p.id);
+        self.saving = true;
+        self.error = None;
+        let editor = cx.entity().downgrade();
+        self.state.update(cx, |state, cx| {
+            let services = state.services.clone();
+            state.run_async(
+                cx,
+                async move {
+                    if let Some(group) = new_group {
+                        services.save_group(group).await?;
+                    }
+                    services.save_profile(id, draft, secret).await
+                },
+                move |state, result, cx| {
+                    match result {
+                        Ok(profile) => {
+                            state.notify_user(
+                                NoticeLevel::Info,
+                                format!("Profile “{}” saved.", profile.name),
+                                cx,
+                            );
+                            let _ = editor.update(cx, |_, cx| cx.emit(EditorEvent::Close));
+                        }
+                        Err(err) => {
+                            let _ = editor.update(cx, |editor, cx| {
+                                editor.saving = false;
+                                editor.error = Some(err.to_string());
+                                cx.notify();
+                            });
+                        }
+                    }
+                    state.reload_catalog(cx);
+                },
+            );
+        });
+        cx.notify();
+    }
+
+    fn delete(&mut self, cx: &mut Context<Self>) {
+        let Some(profile) = self.editing.clone() else {
+            return;
+        };
+        let editor = cx.entity().downgrade();
+        self.state.update(cx, |state, cx| {
+            let services = state.services.clone();
+            state.run_async(
+                cx,
+                async move { services.delete_profile(profile.id).await },
+                move |state, result, cx| {
+                    match result {
+                        Ok(()) => {
+                            state.notify_user(
+                                NoticeLevel::Info,
+                                format!("Profile “{}” deleted.", profile.name),
+                                cx,
+                            );
+                            let _ = editor.update(cx, |_, cx| cx.emit(EditorEvent::Close));
+                        }
+                        Err(err) => {
+                            state.notify_user(NoticeLevel::Error, format!("Delete failed: {err}"), cx)
+                        }
+                    }
+                    state.reload_catalog(cx);
+                },
+            );
+        });
+    }
+
+    fn set_protocol(&mut self, protocol: Protocol, cx: &mut Context<Self>) {
+        if self.protocol == protocol || self.editing.is_some() {
+            return;
+        }
+        self.protocol = protocol;
+        let port = protocol.default_port().to_string();
+        self.port.update(cx, |i, cx| i.set_text(port, cx));
+        let timeout = match protocol {
+            Protocol::Ssh => SshOptions::default().connect_timeout_secs,
+            Protocol::Rdp => RdpOptions::default().connect_timeout_secs,
+        };
+        self.timeout
+            .update(cx, |i, cx| i.set_text(timeout.to_string(), cx));
+        cx.notify();
+    }
+}
+
+fn section(title: &str) -> gpui::Div {
+    div()
+        .pt_3()
+        .text_sm()
+        .text_color(theme::muted())
+        .child(title.to_owned())
+}
+
+fn row() -> gpui::Div {
+    div().flex().flex_row().gap_2()
+}
+
+impl Render for ProfileEditor {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let title = match &self.editing {
+            Some(p) => format!("Edit profile — {}", p.name),
+            None => format!("New {} profile", self.protocol),
+        };
+        let has_saved = self.editing.as_ref().is_some_and(|p| p.has_saved_secret);
+        let secret_label = match (self.protocol, self.auth) {
+            (Protocol::Ssh, AuthChoice::Key) => "Key passphrase (saved in the system keychain)",
+            _ => "Password (saved in the system keychain)",
+        };
+
+        let mut form = div()
+            .id("profile-editor")
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p_4()
+            .size_full()
+            .overflow_y_scroll()
+            .text_color(theme::text())
+            .child(div().text_lg().child(title));
+
+        if self.editing.is_none() {
+            form = form.child(
+                row()
+                    .child(
+                        chip("proto-ssh", "SSH", self.protocol == Protocol::Ssh)
+                            .on_click(cx.listener(|this, _, _, cx| this.set_protocol(Protocol::Ssh, cx))),
+                    )
+                    .child(
+                        chip("proto-rdp", "RDP", self.protocol == Protocol::Rdp)
+                            .on_click(cx.listener(|this, _, _, cx| this.set_protocol(Protocol::Rdp, cx))),
+                    ),
+            );
+        }
+
+        form = form
+            .child(field("Name", self.name.clone()))
+            .child(
+                row()
+                    .child(div().flex_1().child(field("Host", self.host.clone())))
+                    .child(div().w(px(110.0)).child(field("Port", self.port.clone()))),
+            )
+            .child(field("User name", self.username.clone()))
+            .child(
+                row()
+                    .child(div().flex_1().child(field("Group", self.group.clone())))
+                    .child(div().flex_1().child(field("Tags", self.tags.clone()))),
+            );
+
+        match self.protocol {
+            Protocol::Ssh => {
+                form = form.child(section("Authentication")).child(
+                    row()
+                        .child(
+                            chip("auth-pw", "Password", self.auth == AuthChoice::Password).on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.auth = AuthChoice::Password;
+                                    cx.notify();
+                                }),
+                            ),
+                        )
+                        .child(
+                            chip("auth-key", "Private key", self.auth == AuthChoice::Key).on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.auth = AuthChoice::Key;
+                                    cx.notify();
+                                }),
+                            ),
+                        ),
+                );
+                if self.auth == AuthChoice::Key {
+                    form = form.child(field(
+                        "Private key file (OpenSSH format, mode 600)",
+                        self.key_path.clone(),
+                    ));
+                }
+                form = form
+                    .child(section("Terminal and network"))
+                    .child(
+                        row()
+                            .child(div().flex_1().child(field("TERM", self.term.clone())))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .child(field("Scrollback lines", self.scrollback.clone())),
+                            ),
+                    )
+                    .child(
+                        row()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .child(field("Connect timeout (s)", self.timeout.clone())),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .child(field("Keepalive (s)", self.keepalive.clone())),
+                            ),
+                    );
+            }
+            Protocol::Rdp => {
+                form = form
+                    .child(field("Domain", self.domain.clone()))
+                    .child(section("Display"))
+                    .child(
+                        row()
+                            .child(div().flex_1().child(field("Width", self.width.clone())))
+                            .child(div().flex_1().child(field("Height", self.height.clone()))),
+                    )
+                    .child(section("Security (certificates are always verified)"))
+                    .child(
+                        row()
+                            .child(
+                                chip(
+                                    "sec-neg",
+                                    "Negotiate",
+                                    self.security == RdpSecurityMode::Negotiate,
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.security = RdpSecurityMode::Negotiate;
+                                    cx.notify();
+                                })),
+                            )
+                            .child(
+                                chip("sec-nla", "NLA only", self.security == RdpSecurityMode::Nla).on_click(
+                                    cx.listener(|this, _, _, cx| {
+                                        this.security = RdpSecurityMode::Nla;
+                                        cx.notify();
+                                    }),
+                                ),
+                            )
+                            .child(
+                                chip("sec-tls", "TLS only", self.security == RdpSecurityMode::Tls).on_click(
+                                    cx.listener(|this, _, _, cx| {
+                                        this.security = RdpSecurityMode::Tls;
+                                        cx.notify();
+                                    }),
+                                ),
+                            ),
+                    )
+                    .child(field("Connect timeout (s)", self.timeout.clone()))
+                    .child(div().text_xs().text_color(theme::muted()).child(
+                        "Clipboard, drive, printer and audio redirection are not available in this version.",
+                    ));
+            }
+        }
+
+        form = form
+            .child(section("Secret"))
+            .child(field(secret_label, self.secret.clone()));
+        if has_saved {
+            form = form.child(
+                checkbox("forget-secret", "Forget the saved secret", self.forget_secret).on_click(
+                    cx.listener(|this, _, _, cx| {
+                        this.forget_secret = !this.forget_secret;
+                        cx.notify();
+                    }),
+                ),
+            );
+        }
+        if let Some(error) = &self.error {
+            form = form.child(div().text_sm().text_color(theme::danger()).child(error.clone()));
+        }
+
+        let mut actions = row()
+            .pt_3()
+            .child(
+                button("editor-save", if self.saving { "Saving…" } else { "Save" }, true)
+                    .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
+            )
+            .child(
+                button("editor-cancel", "Cancel", false).on_click(cx.listener(|_, _, _, cx| {
+                    cx.emit(EditorEvent::Close);
+                })),
+            );
+        if self.editing.is_some() {
+            actions = if self.confirm_delete {
+                actions
+                    .child(
+                        danger_button("editor-delete-confirm", "Confirm deletion")
+                            .on_click(cx.listener(|this, _, _, cx| this.delete(cx))),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme::muted())
+                            .child("Open sessions are not affected."),
+                    )
+            } else {
+                actions.child(button("editor-delete", "Delete…", false).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.confirm_delete = true;
+                        cx.notify();
+                    },
+                )))
+            };
+        }
+        form.child(actions)
+    }
+}

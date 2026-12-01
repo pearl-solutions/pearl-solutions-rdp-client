@@ -1,0 +1,42 @@
+[package]
+name = "rm-application"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Use cases: profiles, connections, trust decisions, import/export"
+
+[lib]
+name = "application"
+
+[features]
+default = ["rdp"]
+# Enables the FreeRDP-based RDP engine.
+rdp = ["rdp-engine/freerdp"]
+
+[dependencies]
+domain.workspace = true
+protocol-api.workspace = true
+session-manager.workspace = true
+terminal-engine.workspace = true
+ssh-engine.workspace = true
+sftp-engine.workspace = true
+rdp-engine = { workspace = true, default-features = false }
+storage.workspace = true
+credentials.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+thiserror.workspace = true
+time.workspace = true
+
+[dev-dependencies]
+session-manager = { workspace = true, features = ["testing"] }
+tokio = { workspace = true, features = ["test-util"] }
+tempfile.workspace = true
+russh.workspace = true
+rand = { version = "0.10", features = ["thread_rng"] }

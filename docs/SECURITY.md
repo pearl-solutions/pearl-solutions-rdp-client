@@ -1,0 +1,85 @@
+# Security
+
+## Threat model (summary)
+
+Protected against: theft of the profile database or configuration, secrets in
+logs or exports, spoofed SSH servers and changed host keys, untrusted RDP
+certificates, malicious terminal output, hostile SFTP file names, accidental
+device redirection or tunnels. Not protected against a compromised local
+machine or a malicious local administrator.
+
+## Properties
+
+### Secrets
+
+- Passwords and passphrases are stored only in the OS credential store
+  (`credentials` crate, `keyring` 3 with the Secret Service, Keychain and
+  Credential Manager backends). Entries are named `profile:<uuid>:<kind>` under
+  the service `remote-manager`; no host or user name is used.
+- SQLite only stores a `has_saved_secret` flag. Exports never contain secrets
+  and unknown fields (e.g. a smuggled `password`) are rejected on import.
+- `SecretString` zeroizes on drop and never prints its content. Secrets typed
+  for a session without saving are kept in memory for that session only (for
+  explicit reconnects).
+- Text fields marked as secret are masked and cannot be copied.
+- Errors from the credential store are mapped to categories without their
+  source (`keyring::Error::BadEncoding` carries raw bytes).
+
+### SSH
+
+- Every host key goes through the trust service: known and matching → accepted;
+  unknown → explicit decision (reject, accept once, accept and remember);
+  changed → blocked, with a separate, explicitly worded "replace" action.
+  Unanswered prompts are rejected after `prompt_timeout_secs`.
+- Algorithms: russh's safe defaults (Curve25519/ML-KEM, ChaCha20-Poly1305,
+  AES-GCM/CTR, SHA-2 MACs) without the SHA-1 `ssh-rsa` host key signature. No
+  silent downgrade.
+- Only a PTY and a login shell are requested; no command runs automatically.
+  No agent forwarding, X11 forwarding or tunnels.
+- Private key files readable by other users (Unix mode & 077) or larger than
+  64 KiB are refused.
+
+### Terminal
+
+- OSC 52 clipboard access is disabled; colour and size queries are not
+  answered. Titles are sanitized and bounded; automatic responses are bounded.
+- Bracketed paste strips escape characters from pasted text.
+- Terminal content is never logged.
+
+### RDP
+
+- Legacy RDP security is disabled; NLA and/or TLS only.
+- FreeRDP validates certificates against the system trust store. Certificates
+  it cannot validate are submitted to the trust service (same decisions as
+  SSH). FreeRDP's own certificate store is redirected to a private directory
+  and never written (accepted certificates are returned as "temporary").
+- `IgnoreCertificate` and `AutoAcceptCertificate` are forced off.
+- Clipboard, drive, printer, smart-card, serial/parallel, WebAuthn and audio
+  redirection, dynamic channels and gateway are disabled.
+- FreeRDP's console logging is disabled because it prints host names, ports and
+  user names; failures are reported through typed errors.
+- The FreeRDP client runs on its own thread; memory corruption inside FreeRDP
+  would still terminate the process (process isolation is a documented
+  follow-up, see ADR 0003).
+
+### SFTP
+
+- Remote names containing `/`, `\`, `:`, control characters, `.` or `..` are
+  hidden and refused. Downloads never overwrite local files (numbered names,
+  `.part` + atomic rename). Uploads use `CREATE|EXCLUDE` and never overwrite.
+
+### Logs
+
+- Structured `tracing` logs in the data directory (daily rotation, bounded
+  number of files). Logs carry session identifiers, protocol and failure
+  categories, never host names, user names, secrets or terminal content.
+
+### Local files
+
+- Data, configuration and log directories are created with mode 700 on Unix.
+- No local network listener is opened.
+
+## Reporting
+
+Report vulnerabilities privately to the project owner; do not open public
+issues with exploit details.

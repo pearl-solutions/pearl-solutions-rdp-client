@@ -1,0 +1,16 @@
+# Architecture decision records
+
+Each record states context, options, decision, consequences, risks and date.
+
+| # | Decision |
+|---|---|
+| [0001](0001-toolchain-and-gpui.md) | Rust stable, edition 2024, GPUI 0.2.2 from crates.io |
+| [0002](0002-freerdp-integration.md) | FreeRDP 3 through bindgen bindings in `rdp-ffi` |
+| [0003](0003-rdp-engine-thread.md) | One OS thread per RDP connection (no worker process yet) |
+| [0004](0004-rdp-frame-transport.md) | Dirty-rectangle copy into a shared BGRA frame buffer |
+| [0005](0005-terminal-engine.md) | `alacritty_terminal` for VT emulation |
+| [0006](0006-tokio-gpui-integration.md) | Tokio runtime owned by the app, bridged with channels and join handles |
+| [0007](0007-storage.md) | SQLite via rusqlite (bundled) with versioned SQL migrations |
+| [0008](0008-reconnection-policy.md) | Reconnection is always an explicit user action |
+| [0009](0009-credentials.md) | OS credential store through `keyring` 3 |
+| [0010](0010-platforms.md) | Linux x86_64 verified first; Windows/macOS pending |

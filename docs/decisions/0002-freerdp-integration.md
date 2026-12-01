@@ -1,0 +1,33 @@
+# 0002 — FreeRDP integration
+
+- Date: 2026-12-01
+- Status: accepted
+
+## Context
+RDP requires a mature implementation (NLA/CredSSP, TLS, codecs). `PLAN.md`
+selects FreeRDP behind a dedicated FFI crate.
+
+## Options
+1. Hand-written declarations of the FreeRDP structures.
+2. bindgen at build time against the installed headers.
+3. A Rust RDP implementation (IronRDP) — excluded by the plan.
+
+## Decision
+FreeRDP 3 (≥ 3.10 enforced, verified 3.32.2), found with pkg-config. `rdp-ffi` generates
+bindings with bindgen from the installed headers (allowlisted symbols only, with
+layout tests) and exposes a RAII `RdpClient`. Only the public client API is
+used (`freerdp_client_context_new`, settings setters, `freerdp_connect`, event
+handles, GDI, input). No FreeRDP call happens outside `rdp-ffi`.
+
+Security settings are forced: NLA/TLS only, certificate validation on, no
+auto-accept, every redirection and dynamic channel off, no auto-reconnect, a
+private configuration directory, FreeRDP console logs off.
+
+## Consequences
+Struct layouts always match the installed library. Building requires FreeRDP
+development files and libclang. Without dynamic channels the GFX pipeline is
+not used (classic bitmap updates): correct but less efficient.
+
+## Risks
+FreeRDP API/ABI changes between 3.x releases; packaging must ship FreeRDP on
+Windows/macOS (not done yet).

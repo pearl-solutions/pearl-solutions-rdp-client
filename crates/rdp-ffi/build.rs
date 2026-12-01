@@ -1,0 +1,109 @@
+//! Generates FreeRDP 3 bindings with bindgen from the system headers found
+//! through pkg-config. Only the symbols the engine needs are allowlisted.
+
+use std::env;
+use std::path::PathBuf;
+
+fn main() {
+    println!("cargo:rerun-if-changed=wrapper.h");
+    println!("cargo:rerun-if-changed=build.rs");
+
+    let mut include_paths = Vec::new();
+    // Conservative minimum: some settings used by the engine (e.g. WebAuthn
+    // redirection) do not exist in early 3.x releases. Verified with 3.32.2.
+    for (name, version) in [
+        ("winpr3", "3.10"),
+        ("freerdp3", "3.10"),
+        ("freerdp-client3", "3.10"),
+    ] {
+        let lib = pkg_config::Config::new()
+            .atleast_version(version)
+            .probe(name)
+            .unwrap_or_else(|err| {
+                panic!(
+                    "FreeRDP 3 development files are required ({name} >= {version}); \
+                     see docs/BUILDING.md. pkg-config error: {err}"
+                )
+            });
+        include_paths.extend(lib.include_paths);
+    }
+
+    let functions = [
+        "freerdp_client_context_new",
+        "freerdp_client_context_free",
+        "freerdp_connect",
+        "freerdp_disconnect",
+        "freerdp_abort_connect_context",
+        "freerdp_shall_disconnect_context",
+        "freerdp_get_event_handles",
+        "freerdp_check_event_handles",
+        "freerdp_get_last_error",
+        "freerdp_get_last_error_name",
+        "freerdp_get_version_string",
+        "freerdp_settings_set_string",
+        "freerdp_settings_set_uint32",
+        "freerdp_settings_set_bool",
+        "freerdp_settings_get_uint32",
+        "gdi_init",
+        "gdi_free",
+        "gdi_resize",
+        "freerdp_input_send_keyboard_event_ex",
+        "freerdp_input_send_unicode_keyboard_event",
+        "freerdp_input_send_mouse_event",
+        "WaitForMultipleObjects",
+        "CreateEventA",
+        "SetEvent",
+        "ResetEvent",
+        "CloseHandle",
+        "WLog_GetRoot",
+        "WLog_SetLogLevel",
+    ];
+    let types = [
+        "rdpClientContext",
+        "RDP_CLIENT_ENTRY_POINTS",
+        "RDP_CLIENT_ENTRY_POINTS_V1",
+        "freerdp",
+        "rdpContext",
+        "rdpGdi",
+        "gdiBitmap",
+        "GDI_DC",
+        "GDI_WND",
+        "GDI_RGN",
+        "rdpUpdate",
+    ];
+    let vars = [
+        "FreeRDP_.*",
+        "PTR_FLAGS_.*",
+        "KBD_FLAGS_.*",
+        "VERIFY_CERT_FLAG_.*",
+        "WLOG_.*",
+        "RDP_CLIENT_INTERFACE_VERSION",
+        "MAXIMUM_WAIT_OBJECTS",
+        "WAIT_FAILED",
+        "WAIT_TIMEOUT",
+    ];
+
+    let mut builder = bindgen::Builder::default()
+        .header("wrapper.h")
+        .parse_callbacks(Box::new(bindgen::CargoCallbacks::new()))
+        .derive_default(true)
+        .generate_comments(false)
+        .layout_tests(true);
+    for path in &include_paths {
+        builder = builder.clang_arg(format!("-I{}", path.display()));
+    }
+    for f in functions {
+        builder = builder.allowlist_function(f);
+    }
+    for t in types {
+        builder = builder.allowlist_type(t);
+    }
+    for v in vars {
+        builder = builder.allowlist_var(v);
+    }
+    let bindings = builder.generate().expect("failed to generate FreeRDP bindings");
+    let out = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR is set by cargo"));
+    bindings
+        .write_to_file(out.join("bindings.rs"))
+        .expect("failed to write FreeRDP bindings");
+}

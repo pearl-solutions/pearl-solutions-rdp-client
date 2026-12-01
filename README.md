@@ -1,0 +1,113 @@
+# Remote Manager
+
+Native desktop client for **RDP** and **SSH** sessions, written in Rust with
+[GPUI](https://www.gpui.rs/) for the interface, [russh](https://crates.io/crates/russh)
+for SSH/SFTP and [FreeRDP 3](https://www.freerdp.com/) for RDP.
+
+Sessions are owned by a session manager, not by tabs: switching tabs, sending
+a session to the background, moving it to another window or closing a window
+never disconnects it. Closing a session is always an explicit action.
+
+> Status: first implementation of the V1 scope described in [`PLAN.md`](PLAN.md).
+> Verified on Linux x86_64 only (see [Verification status](#verification-status)).
+
+## Features
+
+| Area | Implemented |
+|---|---|
+| Profiles | SSH and RDP profiles, groups, tags, validation, SQLite storage with versioned migrations |
+| Secrets | OS credential store only (Secret Service / Keychain / Credential Manager via `keyring`); never in SQLite, exports or logs |
+| SSH | Password and private-key authentication, encrypted keys (passphrase), strict host-key verification (unknown → explicit decision, changed → blocked unless explicitly replaced), keepalive, timeouts, PTY resize |
+| Terminal | `alacritty_terminal` VT engine: UTF-8, 16/256/true colour, wide characters, bounded scrollback, selection/copy, bracketed paste, OSC 52 disabled |
+| SFTP | Browse, download (never overwrites, `.part` + rename), upload (never overwrites), hostile remote names filtered |
+| RDP | FreeRDP 3 on a dedicated thread per session, NLA/TLS (legacy RDP security disabled), certificate verification with explicit trust decisions, frame rendering, keyboard (scancodes + Unicode), mouse and wheel, server-side desktop resize |
+| Sessions | Explicit connect / disconnect / reconnect / close, typed failures, bounded queues, background sessions, multiple windows |
+| Import/export | Versioned JSON, strict validation, size limits, no secrets |
+
+Not implemented in V1 (by design, see `PLAN.md`): RDP clipboard/drive/audio/printer
+redirection, RD Gateway, SSH agent, tunnels, jump hosts, automatic reconnection.
+
+## Quick start (Linux)
+
+```bash
+sudo apt-get install -y pkg-config clang libclang-dev cmake freerdp3-dev libdbus-1-dev \
+  libssl-dev libzstd-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
+  libx11-xcb-dev libxcb1-dev libfontconfig-dev libvulkan-dev libasound2-dev
+cargo run -p remote-manager --release
+```
+
+See [`docs/BUILDING.md`](docs/BUILDING.md) for details, other platforms and the
+test procedure.
+
+## Usage
+
+- **+ SSH / + RDP** creates a profile. Passwords typed in the editor are saved in
+  the system keychain; leave the field empty to be asked at connection time.
+- **Connect** opens a session in the current window. Unknown host keys and
+  untrusted certificates require an explicit decision.
+- In a session: **Disconnect** / **Reconnect**, **Send to background**,
+  **New window**, **Close session**. Terminal copy/paste: `Ctrl+Shift+C` /
+  `Ctrl+Shift+V`; scrollback: mouse wheel or `Shift+PageUp/PageDown`.
+- **Files** (SSH) opens the SFTP panel. Downloads go to the user's Downloads
+  directory.
+- **Trusted hosts** lists and forgets trusted SSH keys and RDP certificates.
+
+Configuration (optional): `config.toml` in the platform configuration directory
+(`~/.config/remotemanager/` on Linux):
+
+```toml
+[limits]
+max_sessions = 32
+prompt_timeout_secs = 300
+stop_timeout_secs = 5
+
+[logging]
+level = "info"   # or set REMOTE_MANAGER_LOG
+max_files = 7
+```
+
+## Repository layout
+
+| Crate | Role |
+|---|---|
+| `crates/domain` | Identifiers, profiles and validation, session state machine, secret type |
+| `crates/protocol-api` | Engine contracts: commands, events, surfaces, trust verification |
+| `crates/session-manager` | Session ownership and supervision |
+| `crates/terminal-engine` | Terminal state (alacritty_terminal) and key encoding |
+| `crates/ssh-engine` | SSH engine (russh) |
+| `crates/sftp-engine` | SFTP client (russh-sftp) |
+| `crates/rdp-ffi` | FreeRDP 3 bindings (bindgen) and RAII client |
+| `crates/rdp-engine` | RDP engine thread, frames and input |
+| `crates/storage` | SQLite storage and migrations |
+| `crates/credentials` | OS credential store |
+| `crates/application` | Use cases, trust service, import/export, window/tab model |
+| `crates/ui` | GPUI presentation |
+| `crates/app` | `remote-manager` binary |
+
+Documentation: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md),
+[`docs/SECURITY.md`](docs/SECURITY.md), [`docs/BUILDING.md`](docs/BUILDING.md),
+[`docs/DEPENDENCIES.md`](docs/DEPENDENCIES.md), decisions in
+[`docs/decisions/`](docs/decisions/).
+
+## Verification status
+
+Verified in this repository's environment (Ubuntu 24.04, x86_64):
+
+- `cargo fmt`, `cargo clippy --workspace --all-targets -D warnings`, `cargo test --workspace`;
+- SSH engine against an in-process russh server (host-key decisions, password and
+  key authentication, shell I/O, PTY resize, remote close, cancellation);
+- SFTP client against an in-memory SFTP server;
+- RDP engine against a local FreeRDP 3.32 shadow server (NLA, self-signed
+  certificate accepted/rejected, wrong password, frames, input, cancellation
+  during connect) with `scripts/rdp-shadow-test.sh`;
+- UI views on GPUI's headless test platform (profile creation, credential
+  prompt, session tab, background, explicit close).
+
+Not verified: connections to real Windows servers, Windows and macOS builds,
+packaging and signing, on-screen rendering on a physical display (GPUI did not
+present frames on the Xvfb/llvmpipe setup available here, including GPUI's own
+examples), Secret Service/Keychain integration on a desktop session.
+
+## Licence
+
+MIT — see [`LICENSE`](LICENSE). Third-party licences: [`docs/DEPENDENCIES.md`](docs/DEPENDENCIES.md).

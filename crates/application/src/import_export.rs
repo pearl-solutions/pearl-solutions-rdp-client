@@ -1,0 +1,366 @@
+//! Versioned JSON import/export of profiles and groups.
+//!
+//! * Exports never contain secrets (there is no option to include them).
+//! * Imports are size-limited, strictly validated (unknown fields are
+//!   rejected) and never overwrite existing profiles: a conflicting
+//!   identifier is replaced by a fresh one.
+
+use std::collections::HashSet;
+
+use domain::{ConnectionGroup, ConnectionOptions, ConnectionProfile, GroupId, ProfileDraft, ProfileId};
+use serde::{Deserialize, Serialize};
+use time::OffsetDateTime;
+
+/// Format identifier.
+pub const FORMAT: &str = "remote-manager.profiles";
+/// Current format version.
+pub const VERSION: u32 = 1;
+/// Maximum import file size.
+pub const MAX_IMPORT_BYTES: usize = 2 * 1024 * 1024;
+/// Maximum number of profiles in one file.
+pub const MAX_PROFILES: usize = 5000;
+/// Maximum number of groups in one file.
+pub const MAX_GROUPS: usize = 500;
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ExportFile {
+    format: String,
+    version: u32,
+    #[serde(default)]
+    groups: Vec<ExportGroup>,
+    #[serde(default)]
+    profiles: Vec<ExportProfile>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ExportGroup {
+    id: GroupId,
+    name: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ExportProfile {
+    id: ProfileId,
+    name: String,
+    host: String,
+    port: u16,
+    username: String,
+    #[serde(default)]
+    group_id: Option<GroupId>,
+    #[serde(default)]
+    tags: Vec<String>,
+    options: ConnectionOptions,
+}
+
+/// Serializes profiles and groups. Secrets are never included.
+pub fn export(
+    profiles: &[ConnectionProfile],
+    groups: &[ConnectionGroup],
+) -> Result<String, serde_json::Error> {
+    let file = ExportFile {
+        format: FORMAT.to_owned(),
+        version: VERSION,
+        groups: groups
+            .iter()
+            .map(|g| ExportGroup {
+                id: g.id,
+                name: g.name.clone(),
+            })
+            .collect(),
+        profiles: profiles
+            .iter()
+            .map(|p| ExportProfile {
+                id: p.id,
+                name: p.name.clone(),
+                host: p.host.clone(),
+                port: p.port,
+                username: p.username.clone(),
+                group_id: p.group_id,
+                tags: p.tags.clone(),
+                options: p.options.clone(),
+            })
+            .collect(),
+    };
+    serde_json::to_string_pretty(&file)
+}
+
+/// Import errors that reject the whole file.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ImportError {
+    /// The file is too large.
+    #[error("the file is larger than {MAX_IMPORT_BYTES} bytes")]
+    TooLarge,
+    /// Not valid JSON or unexpected structure.
+    #[error("the file is not a valid profile export: {0}")]
+    Malformed(String),
+    /// Wrong format identifier.
+    #[error("the file is not a Remote Manager profile export")]
+    WrongFormat,
+    /// Unsupported version.
+    #[error("unsupported export version {0}")]
+    UnsupportedVersion(u32),
+    /// Too many entries.
+    #[error("the file contains too many profiles or groups")]
+    TooManyEntries,
+}
+
+/// A rejected entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RejectedEntry {
+    /// Index of the profile in the file.
+    pub index: usize,
+    /// Reason (safe to display).
+    pub reason: String,
+}
+
+/// Result of parsing an import file.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ImportPlan {
+    /// Groups to create.
+    pub groups: Vec<ConnectionGroup>,
+    /// Valid profiles to create (fresh identifiers where needed).
+    pub profiles: Vec<ConnectionProfile>,
+    /// Profiles whose identifier conflicted and was replaced.
+    pub renamed_ids: usize,
+    /// Invalid profiles.
+    pub rejected: Vec<RejectedEntry>,
+}
+
+/// Parses and validates an import file against existing identifiers.
+pub fn plan_import(
+    bytes: &[u8],
+    existing_profiles: &HashSet<ProfileId>,
+    existing_groups: &HashSet<GroupId>,
+    now: OffsetDateTime,
+) -> Result<ImportPlan, ImportError> {
+    if bytes.len() > MAX_IMPORT_BYTES {
+        return Err(ImportError::TooLarge);
+    }
+    let file: ExportFile = serde_json::from_slice(bytes).map_err(|e| {
+        // serde_json messages contain positions, not file contents.
+        ImportError::Malformed(e.to_string().chars().take(200).collect())
+    })?;
+    if file.format != FORMAT {
+        return Err(ImportError::WrongFormat);
+    }
+    if file.version != VERSION {
+        return Err(ImportError::UnsupportedVersion(file.version));
+    }
+    if file.profiles.len() > MAX_PROFILES || file.groups.len() > MAX_GROUPS {
+        return Err(ImportError::TooManyEntries);
+    }
+
+    let mut plan = ImportPlan::default();
+    let mut known_groups: HashSet<GroupId> = existing_groups.clone();
+    for group in file.groups {
+        let group = ConnectionGroup {
+            id: group.id,
+            name: group.name,
+        };
+        if group.validate().is_ok() && known_groups.insert(group.id) {
+            plan.groups.push(group);
+        }
+    }
+
+    let mut used_ids: HashSet<ProfileId> = existing_profiles.clone();
+    for (index, entry) in file.profiles.into_iter().enumerate() {
+        let group_id = entry.group_id.filter(|g| known_groups.contains(g));
+        let draft = ProfileDraft {
+            name: entry.name,
+            host: entry.host,
+            port: entry.port,
+            username: entry.username,
+            group_id,
+            tags: entry.tags,
+            options: entry.options,
+        };
+        match draft.into_new_profile(now) {
+            Ok(mut profile) => {
+                if used_ids.contains(&entry.id) {
+                    plan.renamed_ids += 1;
+                } else {
+                    profile.id = entry.id;
+                }
+                used_ids.insert(profile.id);
+                plan.profiles.push(profile);
+            }
+            Err(err) => plan.rejected.push(RejectedEntry {
+                index,
+                reason: err.to_string(),
+            }),
+        }
+    }
+    Ok(plan)
+}
+
+#[cfg(test)]
+mod tests {
+    use domain::{RdpOptions, SshOptions};
+
+    use super::*;
+
+    fn profile(name: &str, options: ConnectionOptions) -> ConnectionProfile {
+        ProfileDraft {
+            name: name.into(),
+            host: "host.example.test".into(),
+            port: options.protocol().default_port(),
+            username: "user".into(),
+            group_id: None,
+            tags: vec!["t".into()],
+            options,
+        }
+        .into_new_profile(OffsetDateTime::UNIX_EPOCH)
+        .expect("valid")
+    }
+
+    #[test]
+    fn export_then_import_round_trips_without_secrets() {
+        let mut ssh = profile("ssh", ConnectionOptions::Ssh(SshOptions::default()));
+        ssh.has_saved_secret = true;
+        let group = ConnectionGroup {
+            id: GroupId::new(),
+            name: "Lab".into(),
+        };
+        ssh.group_id = Some(group.id);
+        let rdp = profile("rdp", ConnectionOptions::Rdp(RdpOptions::default()));
+        let json = export(&[ssh.clone(), rdp.clone()], std::slice::from_ref(&group)).expect("export");
+        // Only non-sensitive fields are written; the saved-secret flag is
+        // not part of the format.
+        assert!(!json.contains("secret"));
+        let value: serde_json::Value = serde_json::from_str(&json).expect("json");
+        let mut keys: Vec<_> = value["profiles"][0]
+            .as_object()
+            .expect("object")
+            .keys()
+            .cloned()
+            .collect();
+        keys.sort();
+        assert_eq!(
+            keys,
+            [
+                "group_id", "host", "id", "name", "options", "port", "tags", "username"
+            ]
+        );
+
+        let plan = plan_import(
+            json.as_bytes(),
+            &HashSet::new(),
+            &HashSet::new(),
+            OffsetDateTime::UNIX_EPOCH,
+        )
+        .expect("import");
+        assert_eq!(plan.groups, vec![group]);
+        assert_eq!(plan.profiles.len(), 2);
+        assert_eq!(plan.profiles[0].id, ssh.id);
+        assert_eq!(plan.profiles[0].group_id, ssh.group_id);
+        assert!(!plan.profiles[0].has_saved_secret);
+        assert!(plan.rejected.is_empty());
+    }
+
+    #[test]
+    fn conflicting_ids_get_new_ids() {
+        let p = profile("ssh", ConnectionOptions::Ssh(SshOptions::default()));
+        let json = export(std::slice::from_ref(&p), &[]).expect("export");
+        let existing: HashSet<_> = [p.id].into_iter().collect();
+        let plan = plan_import(
+            json.as_bytes(),
+            &existing,
+            &HashSet::new(),
+            OffsetDateTime::UNIX_EPOCH,
+        )
+        .expect("import");
+        assert_eq!(plan.renamed_ids, 1);
+        assert_ne!(plan.profiles[0].id, p.id);
+    }
+
+    #[test]
+    fn invalid_entries_are_reported_not_imported() {
+        let json = r#"{"format":"remote-manager.profiles","version":1,"profiles":[
+            {"id":"6f1c1f7e-3e1d-4b0a-9c55-2b0e8f0e7a10","name":"ok","host":"a.example.test","port":22,"username":"u",
+             "options":{"protocol":"ssh","auth":{"method":"password"},"connect_timeout_secs":10,"keepalive_interval_secs":0,"term":"xterm","scrollback_lines":10}},
+            {"id":"6f1c1f7e-3e1d-4b0a-9c55-2b0e8f0e7a11","name":"bad","host":"bad host","port":22,"username":"u",
+             "options":{"protocol":"ssh","auth":{"method":"password"},"connect_timeout_secs":10,"keepalive_interval_secs":0,"term":"xterm","scrollback_lines":10}},
+            {"id":"6f1c1f7e-3e1d-4b0a-9c55-2b0e8f0e7a12","name":"unknown group","host":"b.example.test","port":3389,"username":"",
+             "group_id":"6f1c1f7e-3e1d-4b0a-9c55-2b0e8f0e7aff",
+             "options":{"protocol":"rdp","width":1024,"height":768,"domain":null,"security":"nla","connect_timeout_secs":10}}
+        ]}"#;
+        let plan = plan_import(
+            json.as_bytes(),
+            &HashSet::new(),
+            &HashSet::new(),
+            OffsetDateTime::UNIX_EPOCH,
+        )
+        .expect("import");
+        assert_eq!(plan.profiles.len(), 2);
+        assert_eq!(plan.profiles[1].group_id, None);
+        assert_eq!(plan.rejected.len(), 1);
+        assert_eq!(plan.rejected[0].index, 1);
+    }
+
+    #[test]
+    fn malformed_files_are_rejected() {
+        let none = HashSet::new();
+        let groups = HashSet::new();
+        let now = OffsetDateTime::UNIX_EPOCH;
+        assert!(matches!(
+            plan_import(b"{", &none, &groups, now),
+            Err(ImportError::Malformed(_))
+        ));
+        assert!(matches!(
+            plan_import(b"[]", &none, &groups, now),
+            Err(ImportError::Malformed(_))
+        ));
+        assert_eq!(
+            plan_import(br#"{"format":"other","version":1}"#, &none, &groups, now),
+            Err(ImportError::WrongFormat)
+        );
+        assert_eq!(
+            plan_import(
+                br#"{"format":"remote-manager.profiles","version":9}"#,
+                &none,
+                &groups,
+                now
+            ),
+            Err(ImportError::UnsupportedVersion(9))
+        );
+        // Unknown fields (e.g. an attempt to smuggle a password) are refused.
+        assert!(matches!(
+            plan_import(
+                br#"{"format":"remote-manager.profiles","version":1,"password":"x"}"#,
+                &none,
+                &groups,
+                now
+            ),
+            Err(ImportError::Malformed(_))
+        ));
+    }
+
+    #[test]
+    fn oversized_files_are_rejected() {
+        let big = vec![b' '; MAX_IMPORT_BYTES + 1];
+        assert_eq!(
+            plan_import(&big, &HashSet::new(), &HashSet::new(), OffsetDateTime::UNIX_EPOCH),
+            Err(ImportError::TooLarge)
+        );
+    }
+
+    #[test]
+    fn too_many_profiles_are_rejected() {
+        let entry = r#"{"id":"6f1c1f7e-3e1d-4b0a-9c55-2b0e8f0e7a10","name":"n","host":"h","port":22,"username":"u","options":{"protocol":"ssh","auth":{"method":"password"},"connect_timeout_secs":10,"keepalive_interval_secs":0,"term":"xterm","scrollback_lines":1}}"#;
+        let list = vec![entry; MAX_PROFILES + 1].join(",");
+        let json = format!(r#"{{"format":"remote-manager.profiles","version":1,"profiles":[{list}]}}"#);
+        assert!(json.len() < MAX_IMPORT_BYTES);
+        assert_eq!(
+            plan_import(
+                json.as_bytes(),
+                &HashSet::new(),
+                &HashSet::new(),
+                OffsetDateTime::UNIX_EPOCH
+            ),
+            Err(ImportError::TooManyEntries)
+        );
+    }
+}

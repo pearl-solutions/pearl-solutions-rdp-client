@@ -1,0 +1,269 @@
+//! Typed contracts between the session manager and protocol engines.
+//!
+//! The session manager is protocol-agnostic: it starts an engine with
+//! [`SessionEngine::run`], forwards [`EngineCommand`]s to it and consumes
+//! [`EngineEvent`]s. Protocol-specific data that the UI renders (terminal
+//! grid, RDP frame buffer) is shared through a [`SessionSurface`] created
+//! before the engine starts, so a reconnect keeps the same surface.
+//!
+//! Large outputs are never queued: engines update the shared surface and
+//! raise a [`RenderSignal`], which coalesces notifications so that at most
+//! one "output ready" event per session is pending at any time.
+
+pub mod frame;
+pub mod trust;
+
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+use domain::{SessionFailure, SessionId, SessionStatus};
+use terminal_engine::TerminalEmulator;
+use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
+
+pub use frame::{FrameBuffer, SharedFrame};
+pub use trust::{RdpCertificate, SshHostKey, TrustOutcome, TrustVerifier};
+
+/// A boxed, sendable future.
+pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+/// Terminal state shared between the SSH engine (writer) and the UI
+/// (reader). Critical sections must stay short: no I/O while locked.
+pub type SharedTerminal = Arc<Mutex<TerminalEmulator>>;
+
+/// Capacity of the per-engine event channel. Events are small (no payload
+/// for output), so this only bounds bursts of state changes.
+pub const ENGINE_EVENT_CAPACITY: usize = 64;
+/// Capacity of the per-engine command channel. When it is full, input is
+/// rejected rather than buffered without bound.
+pub const ENGINE_COMMAND_CAPACITY: usize = 256;
+
+/// Coalescing "new output available" flag.
+#[derive(Debug, Default)]
+pub struct RenderSignal {
+    dirty: AtomicBool,
+}
+
+impl RenderSignal {
+    /// Marks the surface dirty. Returns `true` when it was clean, i.e. when
+    /// the caller must emit a notification.
+    pub fn mark(&self) -> bool {
+        !self.dirty.swap(true, Ordering::AcqRel)
+    }
+
+    /// Clears the flag. Called by the consumer *before* reading the surface
+    /// so that no update can be missed.
+    pub fn clear(&self) {
+        self.dirty.store(false, Ordering::Release);
+    }
+
+    /// Whether the surface changed since the last [`RenderSignal::clear`].
+    pub fn is_dirty(&self) -> bool {
+        self.dirty.load(Ordering::Acquire)
+    }
+}
+
+/// A bidirectional byte stream (e.g. an SSH channel).
+pub trait ByteStream: AsyncRead + AsyncWrite + Unpin + Send + 'static {}
+impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> ByteStream for T {}
+
+/// Opens additional channels on a connected SSH session (used for SFTP).
+pub trait ChannelOpener: Send + Sync {
+    /// Opens a session channel and starts the given subsystem.
+    fn open_subsystem(&self, name: &'static str) -> BoxFuture<'static, Result<Box<dyn ByteStream>, String>>;
+}
+
+/// What the UI renders for a session.
+#[derive(Clone)]
+pub enum SessionSurface {
+    /// Terminal-based session (SSH).
+    Terminal {
+        /// Terminal state.
+        terminal: SharedTerminal,
+        /// Coalescing output signal.
+        signal: Arc<RenderSignal>,
+        /// Opens extra channels while connected.
+        channels: Option<Arc<dyn ChannelOpener>>,
+    },
+    /// Graphical session (RDP).
+    Frame {
+        /// Frame buffer.
+        frame: SharedFrame,
+        /// Coalescing output signal.
+        signal: Arc<RenderSignal>,
+    },
+}
+
+impl SessionSurface {
+    /// The surface's render signal.
+    pub fn signal(&self) -> &Arc<RenderSignal> {
+        match self {
+            SessionSurface::Terminal { signal, .. } | SessionSurface::Frame { signal, .. } => signal,
+        }
+    }
+}
+
+impl std::fmt::Debug for SessionSurface {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            SessionSurface::Terminal { .. } => f.write_str("SessionSurface::Terminal"),
+            SessionSurface::Frame { .. } => f.write_str("SessionSurface::Frame"),
+        }
+    }
+}
+
+/// Mouse buttons for RDP input.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MouseButton {
+    /// Left button.
+    Left,
+    /// Right button.
+    Right,
+    /// Middle button.
+    Middle,
+}
+
+/// RDP input event, in remote desktop coordinates.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RdpInput {
+    /// Physical key by RDP scancode (set 1). `extended` sets KBDFLAGS_EXTENDED.
+    Key {
+        /// Scancode.
+        scancode: u8,
+        /// Extended key (E0 prefix).
+        extended: bool,
+        /// Pressed (`true`) or released.
+        down: bool,
+    },
+    /// Unicode character (layout-independent text input).
+    Unicode {
+        /// UTF-16 code unit.
+        code: u16,
+        /// Pressed (`true`) or released.
+        down: bool,
+    },
+    /// Pointer motion.
+    MouseMove {
+        /// X coordinate.
+        x: u16,
+        /// Y coordinate.
+        y: u16,
+    },
+    /// Button press or release.
+    MouseButton {
+        /// Button.
+        button: MouseButton,
+        /// Pressed (`true`) or released.
+        down: bool,
+        /// X coordinate.
+        x: u16,
+        /// Y coordinate.
+        y: u16,
+    },
+    /// Wheel rotation (positive = up/right), in wheel units (120 = 1 notch).
+    Wheel {
+        /// Rotation.
+        delta: i16,
+        /// Horizontal wheel.
+        horizontal: bool,
+        /// X coordinate.
+        x: u16,
+        /// Y coordinate.
+        y: u16,
+    },
+    /// Release every key and button (sent when the view loses focus).
+    ReleaseAll,
+}
+
+/// Command sent to a running engine.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EngineCommand {
+    /// Bytes for the remote terminal.
+    TerminalInput(Vec<u8>),
+    /// New terminal size, in cells.
+    TerminalResize {
+        /// Columns.
+        cols: u16,
+        /// Rows.
+        rows: u16,
+    },
+    /// RDP input.
+    Rdp(RdpInput),
+}
+
+/// Event emitted by an engine.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EngineEvent {
+    /// Requested status change. The session manager validates it against
+    /// the state machine.
+    Status(SessionStatus),
+    /// New output was written to the surface (coalesced by `RenderSignal`).
+    OutputReady,
+    /// The remote title changed.
+    TitleChanged(String),
+    /// The terminal bell rang.
+    Bell,
+}
+
+/// Runtime context handed to an engine.
+pub struct EngineContext {
+    /// Session identifier (for logs and trust prompts).
+    pub session_id: SessionId,
+    /// Events to the session manager.
+    pub events: mpsc::Sender<EngineEvent>,
+    /// Commands from the session manager.
+    pub commands: mpsc::Receiver<EngineCommand>,
+    /// Cancelled when the session is disconnected or closed. Engines must
+    /// stop promptly and release every resource.
+    pub cancel: CancellationToken,
+}
+
+impl EngineContext {
+    /// Sends a status event. Returns `false` when the session manager is
+    /// gone (the engine should then stop).
+    pub async fn status(&self, status: SessionStatus) -> bool {
+        self.events.send(EngineEvent::Status(status)).await.is_ok()
+    }
+}
+
+/// A protocol engine instance, started once.
+pub trait SessionEngine: Send + 'static {
+    /// Runs the engine until it disconnects, fails or is cancelled.
+    ///
+    /// Contract:
+    /// * report progress with `Status` events (`Resolving`, `Connecting`,
+    ///   `Authenticating`, `Connected`);
+    /// * on failure, send `Status(Failed(..))` before returning;
+    /// * when the remote side closes the session, send
+    ///   `Status(Disconnected)` before returning;
+    /// * when `cancel` fires, release resources and return without further
+    ///   status events.
+    fn run(self: Box<Self>, ctx: EngineContext) -> BoxFuture<'static, ()>;
+}
+
+/// Creates fresh engine instances for a session (initial connection and
+/// explicit reconnections). Secrets are fetched when `create` runs and are
+/// not kept by the factory.
+pub trait EngineFactory: Send + Sync + 'static {
+    /// Creates an engine. Errors are reported as session failures.
+    fn create(&self) -> BoxFuture<'static, Result<Box<dyn SessionEngine>, SessionFailure>>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn render_signal_coalesces() {
+        let signal = RenderSignal::default();
+        assert!(signal.mark());
+        assert!(!signal.mark());
+        assert!(signal.is_dirty());
+        signal.clear();
+        assert!(!signal.is_dirty());
+        assert!(signal.mark());
+    }
+}
