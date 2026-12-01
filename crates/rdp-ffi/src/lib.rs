@@ -377,7 +377,7 @@ impl RdpClient {
         };
         let set_bool = |key: FreeRDP_Settings_Keys_Bool, value: bool| -> Result<(), ClientError> {
             // SAFETY: valid settings pointer.
-            if unsafe { freerdp_settings_set_bool(settings, key, i32::from(value)) } == FALSE {
+            if unsafe { freerdp_settings_set_bool(settings, key, sys::BOOL::from(value)) } == FALSE {
                 return Err(ClientError::Settings);
             }
             Ok(())
@@ -554,7 +554,12 @@ impl RdpClient {
         }
         // SAFETY: connected client, valid input pointer.
         unsafe {
-            sys::freerdp_input_send_keyboard_event_ex(self.input(), i32::from(down), i32::from(repeat), code);
+            sys::freerdp_input_send_keyboard_event_ex(
+                self.input(),
+                sys::BOOL::from(down),
+                sys::BOOL::from(repeat),
+                code,
+            );
         }
     }
 
@@ -766,7 +771,7 @@ unsafe extern "C" fn verify_certificate_ex(
                 subject: cstr_to_string(subject),
                 issuer: cstr_to_string(issuer),
                 fingerprint: cstr_to_string(fingerprint),
-                name_mismatch: flags & sys::VERIFY_CERT_FLAG_MISMATCH != 0,
+                name_mismatch: flags & sys::RM_VERIFY_CERT_FLAG_MISMATCH != 0,
                 changed: false,
             }
         };
@@ -796,7 +801,7 @@ unsafe extern "C" fn verify_changed_certificate_ex(
                 subject: cstr_to_string(subject),
                 issuer: cstr_to_string(issuer),
                 fingerprint: cstr_to_string(new_fingerprint),
-                name_mismatch: flags & sys::VERIFY_CERT_FLAG_MISMATCH != 0,
+                name_mismatch: flags & sys::RM_VERIFY_CERT_FLAG_MISMATCH != 0,
                 changed: true,
             }
         };

@@ -76,6 +76,7 @@ fn main() {
         "PTR_FLAGS_.*",
         "KBD_FLAGS_.*",
         "VERIFY_CERT_FLAG_.*",
+        "RM_VERIFY_CERT_FLAG_.*",
         "WLOG_.*",
         "RDP_CLIENT_INTERFACE_VERSION",
         "MAXIMUM_WAIT_OBJECTS",
