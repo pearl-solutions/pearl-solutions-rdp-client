@@ -67,6 +67,12 @@ try {
     $ErrorActionPreference = 'Stop'
 }
 
+# A running copy locks its exe and DLLs: refuse before deleting anything.
+$running = Get-Process remote-manager -ErrorAction SilentlyContinue |
+    Where-Object { $_.Path -and $_.Path.StartsWith($stage, [StringComparison]::OrdinalIgnoreCase) }
+if ($running) {
+    throw "Remote Manager is running from $stage; close it and run the script again."
+}
 foreach ($old in @($stage, $zip)) {
     if (Test-Path $old) { Remove-Item -Recurse -Force $old }
 }
