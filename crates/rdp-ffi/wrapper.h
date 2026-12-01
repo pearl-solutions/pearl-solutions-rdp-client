@@ -5,6 +5,10 @@
 #include <freerdp/input.h>
 #include <freerdp/settings.h>
 #include <freerdp/error.h>
+#include <freerdp/event.h>
+#include <freerdp/client/disp.h>
+#include <winpr/collections.h>
+#include <winpr/winsock.h>
 #include <winpr/synch.h>
 #include <winpr/handle.h>
 #include <winpr/wlog.h>
@@ -13,3 +17,7 @@
  * RDP_VERIFY_CERT_FLAG since then; bindgen only exports the macro form as a
  * constant. Re-export the flags the engine needs so both forms bind. */
 static const uint32_t RM_VERIFY_CERT_FLAG_MISMATCH = VERIFY_CERT_FLAG_MISMATCH;
+
+/* On Windows winpr uses the SDK definition of WAIT_FAILED, a cast macro
+ * ((DWORD)0xFFFFFFFF) that bindgen does not export. */
+static const uint32_t RM_WAIT_FAILED = WAIT_FAILED;

@@ -620,7 +620,7 @@ async fn interactive_loop(
                         }
                     }
                 }
-                Some(EngineCommand::Rdp(_)) => {}
+                Some(EngineCommand::Rdp(_) | EngineCommand::RdpResize(_)) => {}
             },
             message = reader.wait() => match message {
                 Some(ChannelMsg::Data { data }) | Some(ChannelMsg::ExtendedData { data, .. }) => {

@@ -60,7 +60,7 @@ pub const ANSI: [Rgb; 16] = [
 /// Default foreground.
 pub const FOREGROUND: Rgb = Rgb::new(0xd8, 0xd8, 0xd8);
 /// Default background.
-pub const BACKGROUND: Rgb = Rgb::new(0x18, 0x18, 0x1b);
+pub const BACKGROUND: Rgb = Rgb::new(0x0f, 0x10, 0x13);
 /// Default cursor colour.
 pub const CURSOR: Rgb = Rgb::new(0xd8, 0xd8, 0xd8);
 

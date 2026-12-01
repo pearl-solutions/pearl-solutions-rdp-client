@@ -394,6 +394,30 @@ impl Services {
         self.blocking(move |store| store.delete_group(id)).await
     }
 
+    /// Moves a profile to `group` (`None` = ungrouped). Open sessions are
+    /// not affected. Fails with [`AppError::NotFound`] for an unknown
+    /// profile or group.
+    pub async fn move_profile_to_group(&self, id: ProfileId, group: Option<GroupId>) -> Result<(), AppError> {
+        let mut profile = self.profile(id).await?;
+        if profile.group_id == group {
+            return Ok(());
+        }
+        profile.group_id = group;
+        profile.updated_at = OffsetDateTime::now_utc();
+        let moved = self
+            .blocking(move |store| {
+                if let Some(group) = group
+                    && !store.list_groups()?.iter().any(|g| g.id == group)
+                {
+                    return Ok(false);
+                }
+                store.upsert_profile(&profile)?;
+                Ok(true)
+            })
+            .await?;
+        if moved { Ok(()) } else { Err(AppError::NotFound) }
+    }
+
     // ----- connections ----------------------------------------------------
 
     /// What must be asked before connecting to `id`.

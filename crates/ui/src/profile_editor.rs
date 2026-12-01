@@ -7,7 +7,9 @@ use domain::{
     ConnectionGroup, ConnectionOptions, ConnectionProfile, GroupId, ProfileDraft, ProfileId, Protocol,
     RdpOptions, RdpSecurityMode, SecretString, SshAuthMethod, SshOptions,
 };
-use gpui::{App, AppContext, Context, Entity, EventEmitter, SharedString, Window, div, prelude::*, px};
+use gpui::{
+    App, AppContext, Context, Entity, EventEmitter, FontWeight, SharedString, Window, div, prelude::*, px,
+};
 
 use crate::state::{AppState, NoticeLevel};
 use crate::text_input::TextInput;
@@ -63,9 +65,16 @@ fn input(cx: &mut App, placeholder: &str, text: impl Into<SharedString>) -> Enti
 }
 
 impl ProfileEditor {
-    /// Editor for a new profile.
-    pub fn new_profile(state: Entity<AppState>, protocol: Protocol, cx: &mut Context<Self>) -> Self {
-        Self::build(state, None, ProfileDraft::new(protocol), cx)
+    /// Editor for a new profile, optionally placed in `group`.
+    pub fn new_profile(
+        state: Entity<AppState>,
+        protocol: Protocol,
+        group: Option<GroupId>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut draft = ProfileDraft::new(protocol);
+        draft.group_id = group;
+        Self::build(state, None, draft, cx)
     }
 
     /// Editor for an existing profile.
@@ -315,14 +324,18 @@ impl ProfileEditor {
 
 fn section(title: &str) -> gpui::Div {
     div()
-        .pt_3()
-        .text_sm()
+        .mt_3()
+        .pb_1()
+        .border_b_1()
+        .border_color(theme::border())
+        .text_xs()
+        .font_weight(FontWeight::SEMIBOLD)
         .text_color(theme::muted())
-        .child(title.to_owned())
+        .child(title.to_uppercase())
 }
 
 fn row() -> gpui::Div {
-    div().flex().flex_row().gap_2()
+    div().flex().flex_row().items_end().gap_3()
 }
 
 impl Render for ProfileEditor {
@@ -338,19 +351,30 @@ impl Render for ProfileEditor {
         };
 
         let mut form = div()
-            .id("profile-editor")
             .flex()
             .flex_col()
-            .gap_2()
-            .p_4()
-            .size_full()
-            .overflow_y_scroll()
+            .gap_3()
+            .w_full()
+            .max_w(px(640.0))
+            .p_6()
+            .rounded_lg()
+            .bg(theme::panel())
+            .border_1()
+            .border_color(theme::border())
             .text_color(theme::text())
-            .child(div().text_lg().child(title));
+            .child(
+                div()
+                    .pb_1()
+                    .text_lg()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_center()
+                    .child(title),
+            );
 
         if self.editing.is_none() {
             form = form.child(
                 row()
+                    .justify_center()
                     .child(
                         chip("proto-ssh", "SSH", self.protocol == Protocol::Ssh)
                             .on_click(cx.listener(|this, _, _, cx| this.set_protocol(Protocol::Ssh, cx))),
@@ -434,8 +458,13 @@ impl Render for ProfileEditor {
                     .child(section("Display"))
                     .child(
                         row()
-                            .child(div().flex_1().child(field("Width", self.width.clone())))
-                            .child(div().flex_1().child(field("Height", self.height.clone()))),
+                            .child(div().flex_1().child(field("Initial width", self.width.clone())))
+                            .child(div().flex_1().child(field("Initial height", self.height.clone()))),
+                    )
+                    .child(
+                        div().text_xs().text_color(theme::muted()).child(
+                            "The resolution then follows the window size when the server supports it.",
+                        ),
                     )
                     .child(section("Security (certificates are always verified)"))
                     .child(
@@ -469,7 +498,7 @@ impl Render for ProfileEditor {
                             ),
                     )
                     .child(field("Connect timeout (s)", self.timeout.clone()))
-                    .child(div().text_xs().text_color(theme::muted()).child(
+                    .child(div().text_xs().text_center().text_color(theme::muted()).child(
                         "Clipboard, drive, printer and audio redirection are not available in this version.",
                     ));
             }
@@ -489,10 +518,25 @@ impl Render for ProfileEditor {
             );
         }
         if let Some(error) = &self.error {
-            form = form.child(div().text_sm().text_color(theme::danger()).child(error.clone()));
+            form = form.child(
+                div()
+                    .px_3()
+                    .py_2()
+                    .rounded_md()
+                    .bg(theme::danger_soft())
+                    .border_1()
+                    .border_color(theme::danger())
+                    .text_sm()
+                    .text_center()
+                    .text_color(theme::text())
+                    .child(error.clone()),
+            );
         }
 
         let mut actions = row()
+            .items_center()
+            .justify_center()
+            .flex_wrap()
             .pt_3()
             .child(
                 button("editor-save", if self.saving { "Saving…" } else { "Save" }, true)
@@ -525,6 +569,14 @@ impl Render for ProfileEditor {
                 )))
             };
         }
-        form.child(actions)
+        div()
+            .id("profile-editor")
+            .flex()
+            .flex_col()
+            .items_center()
+            .size_full()
+            .p_6()
+            .overflow_y_scroll()
+            .child(form.child(actions))
     }
 }

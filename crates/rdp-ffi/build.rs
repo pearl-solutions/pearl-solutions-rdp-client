@@ -57,6 +57,8 @@ fn main() {
         "CloseHandle",
         "WLog_GetRoot",
         "WLog_SetLogLevel",
+        "PubSub_Subscribe",
+        "WSAStartup",
     ];
     let types = [
         "rdpClientContext",
@@ -70,6 +72,11 @@ fn main() {
         "GDI_WND",
         "GDI_RGN",
         "rdpUpdate",
+        "DispClientContext",
+        "WSADATA",
+        "DISPLAY_CONTROL_MONITOR_LAYOUT",
+        "ChannelConnectedEventArgs",
+        "ChannelDisconnectedEventArgs",
     ];
     let vars = [
         "FreeRDP_.*",
@@ -77,11 +84,15 @@ fn main() {
         "KBD_FLAGS_.*",
         "VERIFY_CERT_FLAG_.*",
         "RM_VERIFY_CERT_FLAG_.*",
+        "RM_WAIT_FAILED",
         "WLOG_.*",
         "RDP_CLIENT_INTERFACE_VERSION",
         "MAXIMUM_WAIT_OBJECTS",
         "WAIT_FAILED",
         "WAIT_TIMEOUT",
+        "DISP_DVC_CHANNEL_NAME",
+        "DISPLAY_CONTROL_MONITOR_PRIMARY",
+        "CHANNEL_RC_OK",
     ];
 
     let mut builder = bindgen::Builder::default()

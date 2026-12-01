@@ -10,12 +10,16 @@
 //!   resource;
 //! * frames are copied (dirty rectangle only) into the shared
 //!   [`protocol_api::FrameBuffer`]; notifications are coalesced by the
-//!   [`protocol_api::RenderSignal`].
+//!   [`protocol_api::RenderSignal`];
+//! * view size changes (`EngineCommand::RdpResize`) go through a
+//!   latest-wins slot and are debounced ([`resize`]) before being sent on
+//!   the Display Control channel (dynamic resolution, ADR 0011).
 //!
 //! A crash inside FreeRDP (memory corruption) would still take the process
 //! down: process isolation is a documented follow-up, not implemented.
 
 pub mod keymap;
+pub mod resize;
 
 use std::path::PathBuf;
 use std::sync::Arc;

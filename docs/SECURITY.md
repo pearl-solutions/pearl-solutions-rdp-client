@@ -55,7 +55,9 @@ machine or a malicious local administrator.
   and never written (accepted certificates are returned as "temporary").
 - `IgnoreCertificate` and `AutoAcceptCertificate` are forced off.
 - Clipboard, drive, printer, smart-card, serial/parallel, WebAuthn and audio
-  redirection, dynamic channels and gateway are disabled.
+  redirection, the GFX pipeline and gateway are disabled. The only dynamic
+  channel enabled is Display Control (dynamic resolution, ADR 0011), which
+  sends the requested desktop size and nothing else.
 - FreeRDP's console logging is disabled because it prints host names, ports and
   user names; failures are reported through typed errors.
 - The FreeRDP client runs on its own thread; memory corruption inside FreeRDP

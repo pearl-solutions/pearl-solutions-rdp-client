@@ -81,10 +81,56 @@ notarization (see `PLAN.md` §12).
 
 ### Windows
 
-Not verified. Expected requirements: FreeRDP 3 development files reachable by
-pkg-config (e.g. vcpkg), GPUI's platform requirements, and the native
-credential store (built in). Packaging and signing are not implemented yet
-(see `PLAN.md` §12).
+Verified on Windows 11 x64 with Visual Studio 2022 Build Tools (MSVC), Rust
+stable, LLVM 23 and FreeRDP 3.32.2 from vcpkg. The debug build compiles, the
+unit tests pass and the app starts. Connections to a real RDP server were not
+tested.
+
+```powershell
+winget install --id NASM.NASM -e      # assembler for aws-lc (russh crypto)
+winget install --id LLVM.LLVM -e      # libclang for bindgen
+winget install --id Kitware.CMake -e
+git clone https://github.com/microsoft/vcpkg.git C:\dev\vcpkg
+C:\dev\vcpkg\bootstrap-vcpkg.bat -disableMetrics
+C:\dev\vcpkg\vcpkg install "freerdp[client]:x64-windows-release" pkgconf:x64-windows-release
+```
+
+Set these variables in every shell that builds or runs the app (adapt the
+vcpkg path):
+
+```powershell
+$v = "C:\dev\vcpkg\installed\x64-windows-release"
+$env:PKG_CONFIG = "$v\tools\pkgconf\pkgconf.exe"
+$env:PKG_CONFIG_PATH = "$v\lib\pkgconfig"
+$env:LIBCLANG_PATH = "C:\Program Files\LLVM\bin"
+$env:Path = "$env:LOCALAPPDATA\bin\NASM;$v\bin;$env:Path"
+cargo run -p remote-manager
+```
+
+- `$v\bin` must be on `PATH` at run time: it holds the FreeRDP, WinPR and
+  OpenSSL DLLs.
+- Without NASM, `aws-lc-sys` fails with "NASM command not found". Setting
+  `AWS_LC_SYS_PREBUILT_NASM=1` uses the objects shipped with the crate
+  instead.
+- `x64-windows-release` builds only the release variant of the native
+  libraries, which halves the vcpkg build time.
+
+#### Portable folder
+
+```powershell
+.\scripts\package-windows.ps1
+```
+
+The script builds the release binary and writes `dist\RemoteManager\`:
+`remote-manager.exe`, the vcpkg DLLs (FreeRDP, WinPR, OpenSSL, zlib, cJSON)
+and their licence notices in `licenses\`. Release builds open no console
+window; diagnostics go to the log files. Pass `-VcpkgInstalled` when
+`PKG_CONFIG_PATH` is not set.
+
+Not done: installer (MSI/EXE), code signing, Start menu entry. The folder was
+started only on the build machine; on another PC, OpenSSL's legacy provider
+(MD4 for NTLM) may also need `OPENSSL_MODULES` pointing to the folder (not
+verified).
 
 ## Build and run
 

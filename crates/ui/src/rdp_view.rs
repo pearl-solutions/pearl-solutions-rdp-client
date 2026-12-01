@@ -1,6 +1,10 @@
 //! Remote desktop view: displays the shared frame buffer (scaled to fit)
 //! and forwards keyboard and mouse input.
 //!
+//! The view also reports its size in device pixels; the engine asks the
+//! server to match it (dynamic resolution) when the server supports it.
+//! Otherwise the remote desktop keeps its size and is scaled down to fit.
+//!
 //! A texture is rebuilt only when the frame changed *and* the view is
 //! rendered; the previous texture is released explicitly so the GPU atlas
 //! does not grow.
@@ -17,7 +21,9 @@ use gpui::{
     ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, RenderImage,
     ScrollDelta, ScrollWheelEvent, SharedString, Window, canvas, div, fill, point, prelude::*, px, size,
 };
-use protocol_api::{EngineCommand, MouseButton as RdpButton, RdpInput, RenderSignal, SharedFrame};
+use protocol_api::{
+    DisplaySize, EngineCommand, MouseButton as RdpButton, RdpInput, RenderSignal, SharedFrame,
+};
 use rdp_engine::keymap::scancode_for_key;
 
 use crate::theme;
@@ -33,6 +39,7 @@ pub struct RdpView {
     image_generation: u64,
     frame_size: (u32, u32),
     target: Rc<Cell<Option<Bounds<Pixels>>>>,
+    requested_size: Rc<Cell<Option<DisplaySize>>>,
     modifiers: Modifiers,
     scancode_keys: HashSet<String>,
     was_focused: bool,
@@ -57,6 +64,7 @@ impl RdpView {
             image_generation: 0,
             frame_size: (0, 0),
             target: Rc::new(Cell::new(None)),
+            requested_size: Rc::new(Cell::new(None)),
             modifiers: Modifiers::default(),
             scancode_keys: HashSet::new(),
             was_focused: false,
@@ -244,6 +252,29 @@ impl Focusable for RdpView {
     }
 }
 
+/// Remote desktop size matching a view of `bounds` on a display with the
+/// given scale factor (device pixels, scale factor in percent).
+fn display_size_for(bounds: Bounds<Pixels>, scale_factor: f32) -> Option<DisplaySize> {
+    let scale = if scale_factor.is_finite() && scale_factor > 0.0 {
+        scale_factor
+    } else {
+        1.0
+    };
+    let width = f32::from(bounds.size.width) * scale;
+    let height = f32::from(bounds.size.height) * scale;
+    if !(width.is_finite() && height.is_finite()) || width < 1.0 || height < 1.0 {
+        return None;
+    }
+    Some(
+        DisplaySize {
+            width: width.round() as u32,
+            height: height.round() as u32,
+            scale_percent: (scale * 100.0).round() as u32,
+        }
+        .normalized(),
+    )
+}
+
 fn fit(bounds: Bounds<Pixels>, (fw, fh): (u32, u32)) -> Bounds<Pixels> {
     if fw == 0 || fh == 0 {
         return bounds;
@@ -275,8 +306,22 @@ impl Render for RdpView {
         let image = self.image.clone();
         let frame_size = self.frame_size;
         let target = Rc::clone(&self.target);
+        let requested_size = Rc::clone(&self.requested_size);
+        let services = self.services.clone();
+        let session = self.session;
         let area = canvas(
-            move |bounds, _, _| {
+            move |bounds, window, _| {
+                // Report size changes only; the engine debounces them. A
+                // failed send (session not active) is retried next frame.
+                if let Some(size) = display_size_for(bounds, window.scale_factor())
+                    && requested_size.get() != Some(size)
+                    && services
+                        .sessions()
+                        .send(session, EngineCommand::RdpResize(size))
+                        .is_ok()
+                {
+                    requested_size.set(Some(size));
+                }
                 let rect = fit(bounds, frame_size);
                 target.set(Some(rect));
                 rect
@@ -307,5 +352,34 @@ impl Render for RdpView {
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .on_scroll_wheel(cx.listener(Self::on_scroll))
             .child(area)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn bounds(width: f32, height: f32) -> Bounds<Pixels> {
+        Bounds::new(point(px(10.0), px(20.0)), size(px(width), px(height)))
+    }
+
+    #[test]
+    fn display_size_uses_device_pixels() {
+        let size = display_size_for(bounds(1000.0, 600.0), 1.5).expect("size");
+        assert_eq!((size.width, size.height, size.scale_percent), (1500, 900, 150));
+    }
+
+    #[test]
+    fn display_size_is_normalized() {
+        let size = display_size_for(bounds(1001.0, 50.0), 1.0).expect("size");
+        assert_eq!((size.width, size.height, size.scale_percent), (1000, 200, 100));
+    }
+
+    #[test]
+    fn empty_or_invalid_views_request_nothing() {
+        assert_eq!(display_size_for(bounds(0.0, 600.0), 1.0), None);
+        assert_eq!(display_size_for(bounds(800.0, f32::NAN), 1.0), None);
+        let fallback = display_size_for(bounds(800.0, 600.0), f32::NAN).expect("size");
+        assert_eq!(fallback.scale_percent, 100);
     }
 }

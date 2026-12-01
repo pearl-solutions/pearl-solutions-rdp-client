@@ -1,6 +1,10 @@
 //! Remote Manager entry point: paths, logging, storage, credential store,
 //! Tokio runtime and GPUI application.
 
+// Release builds on Windows are GUI applications: no console window opens
+// next to the main window. Diagnostics go to the log files.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;

@@ -4,11 +4,11 @@
 //! views). Sessions live in the session manager; dropping a view or a
 //! window never closes a session.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
 
 use application::{AppEvent, Catalog, Services, TransferId, TrustDecision, TrustPrompt, WindowId, Workspace};
-use domain::{SessionId, SessionSnapshot};
+use domain::{GroupId, ProfileId, SessionId, SessionSnapshot, SessionStatus};
 use gpui::{AnyWindowHandle, App, AppContext, Context, Entity};
 use protocol_api::SessionSurface;
 use session_manager::SessionEvent;
@@ -99,6 +99,9 @@ pub struct AppState {
     pub transfers: HashMap<TransferId, TransferInfo>,
     /// Set when the last window asks to close while sessions are open.
     pub pending_quit_request: Option<WindowId>,
+    /// Collapsed sidebar groups (`None` = the "Ungrouped" section). Shared
+    /// by every window; not persisted.
+    pub collapsed_groups: HashSet<Option<GroupId>>,
     next_notice: u64,
 }
 
@@ -116,6 +119,7 @@ impl AppState {
             notices: Vec::new(),
             transfers: HashMap::new(),
             pending_quit_request: None,
+            collapsed_groups: HashSet::new(),
             next_notice: 1,
         }
     }
@@ -209,7 +213,6 @@ impl AppState {
     }
 
     /// Existing view of a session (without creating one).
-    #[cfg(test)]
     pub fn existing_view(&self, id: SessionId) -> Option<SessionView> {
         self.views.get(&id).cloned()
     }
@@ -343,5 +346,32 @@ impl AppState {
     /// Number of sessions that are not closed.
     pub fn open_session_count(&self) -> usize {
         self.sessions.len()
+    }
+
+    /// Whether a sidebar group is collapsed.
+    pub fn is_group_collapsed(&self, group: Option<GroupId>) -> bool {
+        self.collapsed_groups.contains(&group)
+    }
+
+    /// Expands or collapses a sidebar group.
+    pub fn toggle_group(&mut self, group: Option<GroupId>, cx: &mut Context<Self>) {
+        if !self.collapsed_groups.remove(&group) {
+            self.collapsed_groups.insert(group);
+        }
+        cx.notify();
+    }
+
+    /// The most relevant open session of a profile: a connected one first,
+    /// then one in progress, then any other.
+    pub fn profile_session(&self, profile: ProfileId) -> Option<&SessionInfo> {
+        let rank = |status: &SessionStatus| match status {
+            SessionStatus::Connected => 0,
+            status if status.is_active() => 1,
+            _ => 2,
+        };
+        self.sessions
+            .iter()
+            .filter(|s| s.snapshot.profile_id == profile && !s.snapshot.status.is_terminal())
+            .min_by_key(|s| rank(&s.snapshot.status))
     }
 }

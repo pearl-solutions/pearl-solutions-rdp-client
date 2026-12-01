@@ -3,21 +3,23 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc as std_mpsc;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Instant;
 
 use domain::{FailureKind, RdpSecurityMode, SessionFailure, SessionId, SessionStatus};
 use protocol_api::{
-    EngineCommand, EngineContext, EngineEvent, MouseButton, RdpCertificate, RdpInput, RenderSignal,
-    SharedFrame, TrustOutcome, TrustVerifier,
+    DisplaySize, EngineCommand, EngineContext, EngineEvent, MouseButton, RdpCertificate, RdpInput,
+    RenderSignal, SharedFrame, TrustOutcome, TrustVerifier,
 };
 use rdp_ffi::{
-    AbortHandle, CertificateInfo, ClientCallbacks, ClientConfig, ConnectError, FrameUpdate, ProcessOutcome,
-    RdpClient, SecurityMode, WakeHandle,
+    AbortHandle, CertificateInfo, ClientCallbacks, ClientConfig, ConnectError, DisplayLayout, DisplayOutcome,
+    FrameUpdate, ProcessOutcome, RdpClient, SecurityMode, WakeHandle,
 };
 use tokio::runtime::Handle;
 use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
 
+use crate::resize::ResizeDebouncer;
 use crate::{RdpConnectRequest, RdpEngine, wheel_flags};
 
 /// Capacity of the input queue between the async side and the RDP thread.
@@ -31,6 +33,10 @@ struct Controls {
     wake: Option<WakeHandle>,
 }
 
+/// Latest view size requested by the UI. Only the newest value matters, so
+/// a single slot replaces a queue (bounded by construction).
+type ResizeSlot = Arc<Mutex<Option<DisplaySize>>>;
+
 pub(crate) async fn run(engine: RdpEngine, mut ctx: EngineContext) {
     if !ctx.status(SessionStatus::Connecting).await {
         return;
@@ -39,6 +45,7 @@ pub(crate) async fn run(engine: RdpEngine, mut ctx: EngineContext) {
     let cancelled = Arc::new(AtomicBool::new(false));
     let controls = Arc::new(Mutex::new(Controls::default()));
     let (input_tx, input_rx) = std_mpsc::sync_channel::<RdpInput>(INPUT_QUEUE_CAPACITY);
+    let resize_slot = ResizeSlot::default();
     let (done_tx, done_rx) = oneshot::channel::<()>();
 
     let thread = {
@@ -47,10 +54,15 @@ pub(crate) async fn run(engine: RdpEngine, mut ctx: EngineContext) {
         let controls = Arc::clone(&controls);
         let cancel = cancel.clone();
         let session_id = ctx.session_id;
+        let resize_slot = Arc::clone(&resize_slot);
         std::thread::Builder::new()
             .name("rdp-session".to_owned())
             .spawn(move || {
-                thread_main(engine, session_id, events, input_rx, cancelled, cancel, controls);
+                let channels = ThreadChannels {
+                    inputs: input_rx,
+                    resize: resize_slot,
+                };
+                thread_main(engine, session_id, events, channels, cancelled, cancel, controls);
                 let _ = done_tx.send(());
             })
     };
@@ -89,6 +101,12 @@ pub(crate) async fn run(engine: RdpEngine, mut ctx: EngineContext) {
                     if input_tx.try_send(input).is_err() {
                         debug!(session = %ctx.session_id, "rdp input queue full; event dropped");
                     }
+                    if let Some(wake) = &controls.lock().unwrap_or_else(PoisonError::into_inner).wake {
+                        wake.wake();
+                    }
+                }
+                Some(EngineCommand::RdpResize(size)) => {
+                    *resize_slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(size);
                     if let Some(wake) = &controls.lock().unwrap_or_else(PoisonError::into_inner).wake {
                         wake.wake();
                     }
@@ -273,11 +291,52 @@ fn send_status(events: &mpsc::Sender<EngineEvent>, status: SessionStatus) {
     let _ = events.blocking_send(EngineEvent::Status(status));
 }
 
+/// Receiving ends used by the RDP thread.
+struct ThreadChannels {
+    inputs: std_mpsc::Receiver<RdpInput>,
+    resize: ResizeSlot,
+}
+
+/// Sends a debounced view size to the server once dynamic resolution is
+/// available. Requests made before that are kept and sent when it is.
+fn apply_resize(
+    client: &mut RdpClient,
+    session_id: SessionId,
+    slot: &ResizeSlot,
+    debouncer: &mut ResizeDebouncer,
+) {
+    let now = Instant::now();
+    if let Some(size) = slot.lock().unwrap_or_else(PoisonError::into_inner).take() {
+        debouncer.request(size, now);
+    }
+    let Some(size) = debouncer.due(now) else {
+        return;
+    };
+    let layout = DisplayLayout {
+        width: size.width,
+        height: size.height,
+        scale_percent: size.scale_percent,
+    };
+    match client.send_display_layout(layout) {
+        DisplayOutcome::Sent => {
+            debug!(session = %session_id, width = size.width, height = size.height, "rdp resolution requested");
+            debouncer.sent(size);
+        }
+        // Retried on the next iteration; servers without dynamic
+        // resolution keep their size and the view scales the image.
+        DisplayOutcome::NotReady => {}
+        DisplayOutcome::Failed => {
+            debug!(session = %session_id, "rdp resolution request rejected");
+            debouncer.sent(size);
+        }
+    }
+}
+
 fn thread_main(
     engine: RdpEngine,
     session_id: SessionId,
     events: mpsc::Sender<EngineEvent>,
-    inputs: std_mpsc::Receiver<RdpInput>,
+    channels: ThreadChannels,
     cancelled: Arc<AtomicBool>,
     cancel: CancellationToken,
     controls: Arc<Mutex<Controls>>,
@@ -343,13 +402,15 @@ fn thread_main(
     info!(session = %session_id, "rdp session connected");
     send_status(&events, SessionStatus::Connected);
 
+    let mut debouncer = ResizeDebouncer::default();
     loop {
         if cancelled.load(Ordering::SeqCst) {
             break;
         }
-        while let Ok(input) = inputs.try_recv() {
+        while let Ok(input) = channels.inputs.try_recv() {
             apply_input(&mut client, input);
         }
+        apply_resize(&mut client, session_id, &channels.resize, &mut debouncer);
         match client.process(PROCESS_TIMEOUT_MS) {
             ProcessOutcome::Running => {}
             ProcessOutcome::Disconnected(reason) => {

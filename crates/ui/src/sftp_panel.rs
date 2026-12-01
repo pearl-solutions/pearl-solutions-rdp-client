@@ -178,12 +178,14 @@ impl Render for SftpPanel {
                     .id(("sftp-entry", index))
                     .flex()
                     .flex_row()
-                    .justify_between()
                     .items_center()
+                    .gap_2()
+                    .mx_1()
                     .px_2()
-                    .py(px(2.0))
+                    .min_h(px(28.0))
+                    .rounded_md()
                     .hover(|s| s.bg(theme::surface()))
-                    .child(div().text_sm().overflow_hidden().child(label))
+                    .child(div().flex_1().min_w(px(0.0)).text_sm().truncate().child(label))
                     .child(if is_dir {
                         div().text_xs().text_color(theme::muted()).child("open")
                     } else {
@@ -212,6 +214,7 @@ impl Render for SftpPanel {
         let mut panel = div()
             .flex()
             .flex_col()
+            .flex_none()
             .w(px(320.0))
             .h_full()
             .border_l_1()
@@ -223,8 +226,12 @@ impl Render for SftpPanel {
                     .flex()
                     .flex_row()
                     .gap_1()
-                    .p_2()
+                    .px_2()
+                    .h(px(40.0))
+                    .flex_none()
                     .items_center()
+                    .border_b_1()
+                    .border_color(theme::border())
                     .child(
                         small_button("sftp-up", "Up").on_click(cx.listener(move |this, _, _, cx| {
                             if let Some(parent) = parent.clone() {
@@ -246,10 +253,11 @@ impl Render for SftpPanel {
             )
             .child(
                 div()
-                    .px_2()
-                    .pb_1()
+                    .px_3()
+                    .py_1()
                     .text_xs()
                     .text_color(theme::muted())
+                    .truncate()
                     .child(path),
             )
             .child(list)
@@ -257,7 +265,7 @@ impl Render for SftpPanel {
                 div()
                     .flex()
                     .flex_col()
-                    .gap_1()
+                    .gap_2()
                     .p_2()
                     .border_t_1()
                     .border_color(theme::border())
@@ -272,6 +280,7 @@ impl Render for SftpPanel {
                 div()
                     .p_2()
                     .text_xs()
+                    .text_center()
                     .text_color(if *ok { theme::muted() } else { theme::danger() })
                     .child(message.clone()),
             );

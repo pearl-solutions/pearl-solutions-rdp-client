@@ -178,6 +178,40 @@ pub enum RdpInput {
     ReleaseAll,
 }
 
+/// Remote desktop size requested by an RDP view (dynamic resolution,
+/// MS-RDPEDISP). Sizes are in device pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DisplaySize {
+    /// Width in pixels.
+    pub width: u32,
+    /// Height in pixels.
+    pub height: u32,
+    /// Desktop scale factor in percent (100 = no scaling).
+    pub scale_percent: u32,
+}
+
+impl DisplaySize {
+    /// Smallest width and height accepted by MS-RDPEDISP.
+    pub const MIN_SIDE: u32 = 200;
+    /// Largest width and height accepted by MS-RDPEDISP.
+    pub const MAX_SIDE: u32 = 8192;
+    /// Smallest desktop scale factor accepted by MS-RDPEDISP.
+    pub const MIN_SCALE: u32 = 100;
+    /// Largest desktop scale factor accepted by MS-RDPEDISP.
+    pub const MAX_SCALE: u32 = 500;
+
+    /// Clamps the size to the ranges MS-RDPEDISP accepts: each side in
+    /// `200..=8192`, an even width, and a scale factor in `100..=500`.
+    pub fn normalized(self) -> Self {
+        let width = self.width.clamp(Self::MIN_SIDE, Self::MAX_SIDE) & !1;
+        Self {
+            width,
+            height: self.height.clamp(Self::MIN_SIDE, Self::MAX_SIDE),
+            scale_percent: self.scale_percent.clamp(Self::MIN_SCALE, Self::MAX_SCALE),
+        }
+    }
+}
+
 /// Command sent to a running engine.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EngineCommand {
@@ -192,6 +226,10 @@ pub enum EngineCommand {
     },
     /// RDP input.
     Rdp(RdpInput),
+    /// New size of the view showing an RDP session. The engine asks the
+    /// server to change the desktop resolution when it supports it; the
+    /// latest request wins.
+    RdpResize(DisplaySize),
 }
 
 /// Event emitted by an engine.
@@ -265,5 +303,34 @@ mod tests {
         signal.clear();
         assert!(!signal.is_dirty());
         assert!(signal.mark());
+    }
+
+    fn size(width: u32, height: u32, scale_percent: u32) -> DisplaySize {
+        DisplaySize {
+            width,
+            height,
+            scale_percent,
+        }
+    }
+
+    #[test]
+    fn display_size_in_range_is_kept() {
+        assert_eq!(size(1920, 1080, 150).normalized(), size(1920, 1080, 150));
+    }
+
+    #[test]
+    fn display_size_is_clamped_to_protocol_limits() {
+        assert_eq!(size(0, 0, 0).normalized(), size(200, 200, 100));
+        assert_eq!(
+            size(u32::MAX, u32::MAX, u32::MAX).normalized(),
+            size(8192, 8192, 500)
+        );
+        assert_eq!(size(199, 10_000, 99).normalized(), size(200, 8192, 100));
+    }
+
+    #[test]
+    fn display_width_is_even() {
+        assert_eq!(size(1281, 801, 100).normalized(), size(1280, 801, 100));
+        assert_eq!(size(201, 300, 100).normalized().width, 200);
     }
 }

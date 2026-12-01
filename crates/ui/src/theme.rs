@@ -1,46 +1,75 @@
 //! Colours and fonts.
+//!
+//! A dark palette with three surface levels (background, panel, surface)
+//! and soft tints for selected, error and warning states. Hard-coded
+//! colours in views should come from here so the theme stays consistent.
 
 use domain::SessionStatus;
 use gpui::{Hsla, Rgba, rgb};
 
-/// Window background.
+/// Window background (content area, active tab).
 pub fn background() -> Rgba {
-    rgb(0x1e1f22)
+    rgb(0x0f1013)
 }
 
 /// Sidebar and bars background.
 pub fn panel() -> Rgba {
-    rgb(0x2b2d30)
+    rgb(0x16171b)
 }
 
-/// Raised surface (dialogs, hovered rows).
+/// Raised surface (dialogs, secondary buttons).
 pub fn surface() -> Rgba {
-    rgb(0x393b40)
+    rgb(0x1f2126)
+}
+
+/// Hovered rows and secondary buttons.
+pub fn surface_hover() -> Rgba {
+    rgb(0x2a2d33)
 }
 
 /// Borders.
 pub fn border() -> Rgba {
-    rgb(0x43454a)
+    rgb(0x2a2c32)
 }
 
 /// Main text.
 pub fn text() -> Rgba {
-    rgb(0xdfe1e5)
+    rgb(0xe4e6eb)
 }
 
 /// Secondary text.
 pub fn muted() -> Rgba {
-    rgb(0x9da0a8)
+    rgb(0x8a8f99)
 }
 
 /// Accent (primary buttons, active tab).
 pub fn accent() -> Rgba {
-    rgb(0x3574f0)
+    rgb(0x4a7dff)
+}
+
+/// Hovered accent.
+pub fn accent_hover() -> Rgba {
+    rgb(0x6390ff)
+}
+
+/// Background of selected options.
+pub fn accent_soft() -> Rgba {
+    rgb(0x1a2847)
+}
+
+/// Text selection highlight in text fields.
+pub fn selection() -> Rgba {
+    gpui::rgba(0x4a7dff55)
 }
 
 /// Danger (destructive actions, changed keys).
 pub fn danger() -> Rgba {
-    rgb(0xdb5c5c)
+    rgb(0xe5534b)
+}
+
+/// Background of error notices and failure banners.
+pub fn danger_soft() -> Rgba {
+    rgb(0x2e1618)
 }
 
 /// Warning.
@@ -50,12 +79,17 @@ pub fn warning() -> Rgba {
 
 /// Success.
 pub fn success() -> Rgba {
-    rgb(0x5fb865)
+    rgb(0x4fbf6a)
 }
 
 /// Text field background.
 pub fn input() -> Rgba {
-    rgb(0x1a1b1e)
+    rgb(0x0b0c0e)
+}
+
+/// Dimmed backdrop behind modal dialogs.
+pub fn backdrop() -> Rgba {
+    gpui::rgba(0x000000b3)
 }
 
 /// Colour of a session status indicator.

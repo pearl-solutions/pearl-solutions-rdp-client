@@ -164,7 +164,7 @@ impl SessionEngine for MockEngine {
                                 term.resize(cols, rows);
                             }
                         }
-                        Some(EngineCommand::Rdp(_)) => {}
+                        Some(EngineCommand::Rdp(_) | EngineCommand::RdpResize(_)) => {}
                     }
                 }
             }

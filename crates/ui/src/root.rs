@@ -1,13 +1,20 @@
 //! Root view of a window: profile sidebar, session tabs, content area and
 //! dialogs.
+//!
+//! The session content uses all the space below the tab bar. The status of
+//! a session is shown on its tab and on its connection in the sidebar; its
+//! actions are in a menu opened from the tab ("⋯" or right click).
+
+mod sidebar;
 
 use application::{
     ConnectCredentials, CredentialNeed, TrustDecision, TrustPrompt, TrustReason, TrustSubject, WindowId,
 };
-use domain::{ConnectionProfile, Protocol, SecretString, SessionId, SessionStatus};
+use domain::{ConnectionProfile, GroupId, Protocol, SecretString, SessionId, SessionStatus};
 use gpui::{
-    AnyElement, App, AppContext, Bounds, Context, Entity, FocusHandle, Focusable, SharedString, Subscription,
-    WeakEntity, Window, WindowBounds, WindowOptions, div, prelude::*, px, size,
+    AnyElement, App, AppContext, Bounds, Context, Entity, FocusHandle, Focusable, FontWeight, MouseButton,
+    MouseDownEvent, Pixels, Point, SharedString, Subscription, WeakEntity, Window, WindowBounds,
+    WindowOptions, anchored, deferred, div, prelude::*, px, size,
 };
 use storage::KnownHost;
 
@@ -15,7 +22,7 @@ use crate::profile_editor::{EditorEvent, ProfileEditor};
 use crate::state::{AppState, NoticeLevel, SessionView};
 use crate::text_input::{Submitted, TextInput};
 use crate::theme;
-use crate::widgets::{button, checkbox, danger_button, small_button};
+use crate::widgets::{button, checkbox, danger_button, small_button, tooltip};
 
 pub(crate) enum Dialog {
     Credentials {
@@ -34,7 +41,28 @@ pub(crate) enum Dialog {
     },
     KnownHosts(Option<Vec<KnownHost>>),
     Quit,
+    /// Creates (`group: None`) or renames a group.
+    GroupName {
+        group: Option<GroupId>,
+        name: Entity<TextInput>,
+        error: Option<String>,
+        _submit: Subscription,
+    },
+    DeleteGroup {
+        id: GroupId,
+        name: String,
+        count: usize,
+    },
 }
+
+/// Actions menu of a session, opened at `position` (window coordinates).
+pub(crate) struct SessionMenu {
+    pub(crate) session: SessionId,
+    position: Point<Pixels>,
+}
+
+/// Width of the session menu.
+const MENU_WIDTH: f32 = 220.0;
 
 /// Root view of one window.
 pub struct RootView {
@@ -42,6 +70,7 @@ pub struct RootView {
     state: Entity<AppState>,
     pub(crate) editor: Option<Entity<ProfileEditor>>,
     pub(crate) dialog: Option<Dialog>,
+    pub(crate) session_menu: Option<SessionMenu>,
     focus_handle: FocusHandle,
     focus_active: bool,
     _subscriptions: Vec<Subscription>,
@@ -158,6 +187,7 @@ impl RootView {
             state,
             editor: None,
             dialog: None,
+            session_menu: None,
             focus_handle: cx.focus_handle(),
             focus_active: false,
             _subscriptions: vec![observe],
@@ -180,9 +210,9 @@ impl RootView {
         cx.notify();
     }
 
-    pub(crate) fn new_profile(&mut self, protocol: Protocol, cx: &mut Context<Self>) {
+    pub(crate) fn new_profile(&mut self, protocol: Protocol, group: Option<GroupId>, cx: &mut Context<Self>) {
         let state = self.state.clone();
-        let editor = cx.new(|cx| ProfileEditor::new_profile(state, protocol, cx));
+        let editor = cx.new(|cx| ProfileEditor::new_profile(state, protocol, group, cx));
         self.open_editor(editor, cx);
     }
 
@@ -290,6 +320,22 @@ impl RootView {
         self.editor = None;
         self.focus_active = true;
         cx.notify();
+    }
+
+    fn disconnect_session(&mut self, id: SessionId, cx: &mut Context<Self>) {
+        let result = self.state.read(cx).services.sessions().disconnect(id);
+        if let Err(err) = result {
+            self.state
+                .update(cx, |s, cx| s.notify_user(NoticeLevel::Error, err.to_string(), cx));
+        }
+    }
+
+    fn reconnect_session(&mut self, id: SessionId, cx: &mut Context<Self>) {
+        let result = self.state.read(cx).services.sessions().reconnect(id);
+        if let Err(err) = result {
+            self.state
+                .update(cx, |s, cx| s.notify_user(NoticeLevel::Error, err.to_string(), cx));
+        }
     }
 
     pub(crate) fn detach(&mut self, session: SessionId, cx: &mut Context<Self>) {
@@ -449,193 +495,6 @@ impl RootView {
 
     // ----- rendering --------------------------------------------------------
 
-    fn render_sidebar(&self, cx: &mut Context<Self>) -> AnyElement {
-        let state = self.state.read(cx);
-        let catalog = state.catalog.clone();
-        let detached: Vec<(SessionId, String, SessionStatus)> = state
-            .workspace
-            .detached()
-            .iter()
-            .filter_map(|id| state.session(*id))
-            .map(|s| (s.snapshot.id, s.label(), s.snapshot.status.clone()))
-            .collect();
-
-        let mut list = div()
-            .id("profile-list")
-            .flex()
-            .flex_col()
-            .flex_1()
-            .overflow_y_scroll()
-            .gap(px(1.0));
-
-        let mut groups: Vec<(Option<String>, Vec<&ConnectionProfile>)> = Vec::new();
-        for group in &catalog.groups {
-            let members: Vec<_> = catalog
-                .profiles
-                .iter()
-                .filter(|p| p.group_id == Some(group.id))
-                .collect();
-            if !members.is_empty() {
-                groups.push((Some(group.name.clone()), members));
-            }
-        }
-        let ungrouped: Vec<_> = catalog
-            .profiles
-            .iter()
-            .filter(|p| {
-                p.group_id
-                    .is_none_or(|g| !catalog.groups.iter().any(|x| x.id == g))
-            })
-            .collect();
-        if !ungrouped.is_empty() {
-            groups.push((None, ungrouped));
-        }
-        if catalog.profiles.is_empty() {
-            list = list.child(
-                div()
-                    .p_3()
-                    .text_sm()
-                    .text_color(theme::muted())
-                    .child("No profile yet. Create one with “+ SSH” or “+ RDP”."),
-            );
-        }
-        for (group_name, profiles) in groups {
-            list = list.child(
-                div()
-                    .px_3()
-                    .pt_2()
-                    .text_xs()
-                    .text_color(theme::muted())
-                    .child(group_name.unwrap_or_else(|| "Ungrouped".into()).to_uppercase()),
-            );
-            for profile in profiles {
-                let edit_profile = profile.clone();
-                let connect_profile = profile.clone();
-                let id = profile.id;
-                list = list.child(
-                    div()
-                        .id(SharedString::from(format!("profile-{id}")))
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .justify_between()
-                        .px_3()
-                        .py_1()
-                        .hover(|s| s.bg(theme::surface()))
-                        .cursor_pointer()
-                        .on_click(
-                            cx.listener(move |this, _, _, cx| this.edit_profile(edit_profile.clone(), cx)),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .overflow_hidden()
-                                .child(
-                                    div()
-                                        .text_sm()
-                                        .text_color(theme::text())
-                                        .child(profile.name.clone()),
-                                )
-                                .child(div().text_xs().text_color(theme::muted()).child(format!(
-                                    "{} · {}",
-                                    profile.protocol(),
-                                    profile.host
-                                ))),
-                        )
-                        .child(
-                            small_button(SharedString::from(format!("connect-{id}")), "Connect").on_click(
-                                cx.listener(move |this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    this.connect(connect_profile.clone(), cx);
-                                }),
-                            ),
-                        ),
-                );
-            }
-        }
-
-        let mut background = div().flex().flex_col();
-        if !detached.is_empty() {
-            background = background.child(
-                div()
-                    .px_3()
-                    .pt_2()
-                    .text_xs()
-                    .text_color(theme::muted())
-                    .child("BACKGROUND SESSIONS"),
-            );
-            for (id, label, status) in detached {
-                background = background.child(
-                    div()
-                        .id(SharedString::from(format!("bg-{id}")))
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap_2()
-                        .px_3()
-                        .py_1()
-                        .cursor_pointer()
-                        .hover(|s| s.bg(theme::surface()))
-                        .on_click(cx.listener(move |this, _, _, cx| this.activate(id, cx)))
-                        .child(
-                            div()
-                                .w(px(8.0))
-                                .h(px(8.0))
-                                .rounded_full()
-                                .bg(theme::status_color(&status)),
-                        )
-                        .child(div().text_sm().text_color(theme::text()).child(label)),
-                );
-            }
-        }
-
-        div()
-            .flex()
-            .flex_col()
-            .w(px(270.0))
-            .h_full()
-            .bg(theme::panel())
-            .border_r_1()
-            .border_color(theme::border())
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .flex_wrap()
-                    .gap_1()
-                    .p_2()
-                    .child(
-                        button("new-ssh", "+ SSH", true).on_click(cx.listener(|this, _, _, cx| {
-                            this.new_profile(Protocol::Ssh, cx);
-                        })),
-                    )
-                    .child(
-                        button("new-rdp", "+ RDP", true).on_click(cx.listener(|this, _, _, cx| {
-                            this.new_profile(Protocol::Rdp, cx);
-                        })),
-                    )
-                    .child(
-                        small_button("import", "Import").on_click(cx.listener(|this, _, _, cx| {
-                            this.open_transfer(false, cx);
-                        })),
-                    )
-                    .child(
-                        small_button("export", "Export").on_click(cx.listener(|this, _, _, cx| {
-                            this.open_transfer(true, cx);
-                        })),
-                    )
-                    .child(small_button("known-hosts", "Trusted hosts").on_click(cx.listener(
-                        |this, _, _, cx| {
-                            this.open_known_hosts(cx);
-                        },
-                    ))),
-            )
-            .child(list)
-            .child(background)
-            .into_any_element()
-    }
-
     fn render_tabs(&self, cx: &mut Context<Self>) -> AnyElement {
         let state = self.state.read(cx);
         let tabs = state
@@ -647,7 +506,8 @@ impl RootView {
             .id("tab-bar")
             .flex()
             .flex_row()
-            .h(px(34.0))
+            .flex_none()
+            .h(px(36.0))
             .bg(theme::panel())
             .border_b_1()
             .border_color(theme::border())
@@ -662,41 +522,62 @@ impl RootView {
                     .id(SharedString::from(format!("tab-{id}")))
                     .flex()
                     .flex_row()
+                    .flex_none()
                     .items_center()
+                    .justify_center()
                     .gap_2()
-                    .px_3()
+                    .h_full()
+                    .pl_3()
+                    .pr_1()
+                    .min_w(px(120.0))
                     .max_w(px(260.0))
-                    .border_r_1()
-                    .border_color(theme::border())
                     .bg(if active {
                         theme::background()
                     } else {
                         theme::panel()
                     })
-                    .border_t_2()
-                    .border_color(if active { theme::accent() } else { theme::border() })
+                    .when(active, |s| s.border_b_2().border_color(theme::accent()))
+                    .when(!active, |s| s.border_b_2().border_color(theme::panel()))
+                    .hover(|s| s.bg(theme::background()))
                     .cursor_pointer()
+                    .tooltip(tooltip(info.snapshot.status.to_string()))
                     .on_click(cx.listener(move |this, _, _, cx| this.activate(id, cx)))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                            this.open_session_menu(id, event.position, cx);
+                        }),
+                    )
+                    .child(status_dot(&info.snapshot.status))
                     .child(
                         div()
-                            .w(px(8.0))
-                            .h(px(8.0))
-                            .rounded_full()
-                            .bg(theme::status_color(&info.snapshot.status)),
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .text_sm()
+                            .text_color(if active { theme::text() } else { theme::muted() })
+                            .truncate()
+                            .child(info.label()),
                     )
                     .child(
-                        div()
-                            .text_sm()
-                            .text_color(theme::text())
-                            .overflow_hidden()
-                            .child(info.label()),
+                        tab_icon(SharedString::from(format!("tab-menu-{id}")), "⋯")
+                            .tooltip(tooltip("Session actions"))
+                            .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
+                                cx.stop_propagation();
+                                this.open_session_menu(id, event.position(), cx);
+                            })),
                     )
                     .child(
                         div()
                             .id(SharedString::from(format!("tab-close-{id}")))
-                            .px_1()
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .justify_center()
+                            .w(px(20.0))
+                            .h(px(20.0))
+                            .rounded_sm()
                             .text_color(theme::muted())
-                            .hover(|s| s.text_color(theme::text()))
+                            .hover(|s| s.bg(theme::surface_hover()).text_color(theme::text()))
                             .child("×")
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
@@ -709,115 +590,218 @@ impl RootView {
         bar.into_any_element()
     }
 
-    fn render_session_header(&self, id: SessionId, view: &SessionView, cx: &mut Context<Self>) -> AnyElement {
+    /// Banner shown only when a session is not connected (failure or
+    /// disconnection), with the actions to recover. Connected sessions use
+    /// the whole area.
+    fn render_status_banner(&self, id: SessionId, cx: &mut Context<Self>) -> Option<AnyElement> {
         let state = self.state.read(cx);
-        let Some(info) = state.session(id) else {
-            return div().into_any_element();
+        let status = state.session(id)?.snapshot.status.clone();
+        let (text, failed) = match &status {
+            SessionStatus::Failed(failure) => (failure.to_string(), true),
+            SessionStatus::Disconnected => ("Disconnected.".to_owned(), false),
+            _ => return None,
         };
+        Some(
+            div()
+                .flex()
+                .flex_row()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .gap_3()
+                .px_4()
+                .py_2()
+                .bg(if failed {
+                    theme::danger_soft()
+                } else {
+                    theme::panel()
+                })
+                .border_b_1()
+                .border_color(if failed { theme::danger() } else { theme::border() })
+                .text_sm()
+                .text_color(theme::text())
+                .child(div().min_w(px(0.0)).text_center().child(text))
+                .when(status.can_reconnect(), |row| {
+                    row.child(
+                        small_button("banner-reconnect", "Reconnect").on_click(cx.listener(
+                            move |this, _, _, cx| {
+                                this.reconnect_session(id, cx);
+                            },
+                        )),
+                    )
+                })
+                .child(
+                    small_button("banner-close", "Close").on_click(cx.listener(move |this, _, _, cx| {
+                        this.dialog = Some(Dialog::CloseSession(id));
+                        cx.notify();
+                    })),
+                )
+                .into_any_element(),
+        )
+    }
+
+    /// The actions menu of a session, with a transparent backdrop that
+    /// closes it on any click outside.
+    fn render_session_menu(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let menu = self.session_menu.as_ref()?;
+        let id = menu.session;
+        let state = self.state.read(cx);
+        let info = state.session(id)?;
         let status = info.snapshot.status.clone();
-        let mut header = div()
+        let label = info.label();
+        let terminal = match state.existing_view(id) {
+            Some(SessionView::Terminal(t)) => Some(t),
+            _ => None,
+        };
+
+        let mut items = div()
+            .id("session-menu")
+            .occlude()
             .flex()
-            .flex_row()
-            .items_center()
-            .gap_2()
-            .px_3()
-            .py_1()
+            .flex_col()
+            .w(px(MENU_WIDTH))
+            .p_1()
+            .rounded_lg()
             .bg(theme::panel())
-            .border_b_1()
+            .border_1()
             .border_color(theme::border())
+            .shadow_lg()
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.session_menu = None;
+                cx.notify();
+            }))
             .child(
                 div()
-                    .w(px(8.0))
-                    .h(px(8.0))
-                    .rounded_full()
-                    .bg(theme::status_color(&status)),
-            )
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(theme::text())
-                    .child(status.to_string()),
-            )
-            .child(div().flex_1());
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .px_2()
+                    .pt_1()
+                    .pb_2()
+                    .mb_1()
+                    .border_b_1()
+                    .border_color(theme::border())
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme::text())
+                            .truncate()
+                            .child(label),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
+                            .text_xs()
+                            .text_color(theme::status_color(&status))
+                            .child(status_dot(&status))
+                            .child(status.to_string()),
+                    ),
+            );
+
         if status.is_active() {
-            header = header.child(small_button("disconnect", "Disconnect").on_click(cx.listener(
-                move |this, _, _, cx| {
-                    let result = this.state.read(cx).services.sessions().disconnect(id);
-                    if let Err(err) = result {
-                        this.state
-                            .update(cx, |s, cx| s.notify_user(NoticeLevel::Error, err.to_string(), cx));
-                    }
-                },
-            )));
+            items = items.child(
+                menu_item("menu-disconnect", "Disconnect", false).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        this.session_menu = None;
+                        this.disconnect_session(id, cx);
+                        cx.notify();
+                    },
+                )),
+            );
         }
         if status.can_reconnect() {
-            header = header.child(small_button("reconnect", "Reconnect").on_click(cx.listener(
-                move |this, _, _, cx| {
-                    let result = this.state.read(cx).services.sessions().reconnect(id);
-                    if let Err(err) = result {
-                        this.state
-                            .update(cx, |s, cx| s.notify_user(NoticeLevel::Error, err.to_string(), cx));
-                    }
-                },
-            )));
+            items = items.child(
+                menu_item("menu-reconnect", "Reconnect", false).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        this.session_menu = None;
+                        this.reconnect_session(id, cx);
+                        cx.notify();
+                    },
+                )),
+            );
         }
-        if let SessionView::Terminal(terminal) = view {
-            let t = terminal.clone();
-            header = header
-                .child(small_button("copy", "Copy").on_click(cx.listener({
-                    let t = t.clone();
-                    move |_, _, _, cx| t.update(cx, |v, cx| v.copy_selection(cx))
-                })))
-                .child(small_button("paste", "Paste").on_click(cx.listener({
-                    let t = t.clone();
-                    move |_, _, _, cx| t.update(cx, |v, cx| v.paste(cx))
-                })));
+        if let Some(terminal) = terminal {
+            let copy = terminal.clone();
+            let paste = terminal.clone();
+            items = items
+                .child(
+                    menu_item("menu-copy", "Copy  (Ctrl+Shift+C)", false).on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            this.session_menu = None;
+                            copy.update(cx, |v, cx| v.copy_selection(cx));
+                            cx.notify();
+                        },
+                    )),
+                )
+                .child(
+                    menu_item("menu-paste", "Paste  (Ctrl+Shift+V)", false).on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            this.session_menu = None;
+                            paste.update(cx, |v, cx| v.paste(cx));
+                            cx.notify();
+                        },
+                    )),
+                );
             if terminal.read(cx).sftp_available() && status == SessionStatus::Connected {
                 let label = if terminal.read(cx).sftp_open() {
                     "Hide files"
                 } else {
-                    "Files"
+                    "Files (SFTP)"
                 };
-                header = header.child(small_button("files", label).on_click(cx.listener(
-                    move |_, _, _, cx| {
-                        t.update(cx, |v, cx| v.toggle_sftp(cx));
+                items = items.child(menu_item("menu-files", label, false).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        this.session_menu = None;
+                        terminal.update(cx, |v, cx| v.toggle_sftp(cx));
+                        cx.notify();
                     },
                 )));
             }
         }
-        header
-            .child(small_button("detach", "Send to background").on_click(cx.listener(
-                move |this, _, _, cx| {
-                    this.detach(id, cx);
-                },
-            )))
+        items = items
+            .child(menu_separator())
             .child(
-                small_button("new-window", "New window").on_click(cx.listener(move |this, _, _, cx| {
-                    this.move_to_new_window(id, cx);
-                })),
+                menu_item("menu-detach", "Send to background", false).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        this.session_menu = None;
+                        this.detach(id, cx);
+                        cx.notify();
+                    },
+                )),
             )
             .child(
-                small_button("close", "Close session").on_click(cx.listener(move |this, _, _, cx| {
-                    this.dialog = Some(Dialog::CloseSession(id));
-                    cx.notify();
-                })),
+                menu_item("menu-window", "Move to a new window", false).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        this.session_menu = None;
+                        this.move_to_new_window(id, cx);
+                        cx.notify();
+                    },
+                )),
             )
-            .into_any_element()
-    }
+            .child(menu_separator())
+            .child(
+                menu_item("menu-close", "Close session…", true).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        this.session_menu = None;
+                        this.dialog = Some(Dialog::CloseSession(id));
+                        cx.notify();
+                    },
+                )),
+            );
 
-    fn render_failure(&self, id: SessionId, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let state = self.state.read(cx);
-        let SessionStatus::Failed(failure) = &state.session(id)?.snapshot.status else {
-            return None;
-        };
+        let _ = window;
         Some(
-            div()
-                .p_3()
-                .bg(gpui::rgb(0x3a2222))
-                .text_sm()
-                .text_color(theme::text())
-                .child(failure.to_string())
-                .into_any_element(),
+            deferred(
+                anchored()
+                    .position(menu.position)
+                    .snap_to_window_with_margin(px(8.0))
+                    .child(items),
+            )
+            .with_priority(1)
+            .into_any_element(),
         )
     }
 
@@ -828,11 +812,40 @@ impl RootView {
             .size_full()
             .items_center()
             .justify_center()
-            .gap_2()
-            .text_color(theme::muted())
-            .child(div().text_xl().text_color(theme::text()).child("Remote Manager"))
-            .child("Select a profile and press Connect, or create a new profile.")
-            .child("Sessions keep running when you switch tabs or send them to the background.")
+            .p_6()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap_3()
+                    .max_w(px(460.0))
+                    .px_8()
+                    .py_8()
+                    .rounded_lg()
+                    .bg(theme::panel())
+                    .border_1()
+                    .border_color(theme::border())
+                    .text_center()
+                    .child(
+                        div()
+                            .text_xl()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme::text())
+                            .child("Remote Manager"),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(theme::muted())
+                            .child("Select a profile and press Connect, or create a new profile."),
+                    )
+                    .child(
+                        div().text_xs().text_color(theme::muted()).child(
+                            "Sessions keep running when you switch tabs or send them to the background.",
+                        ),
+                    ),
+            )
             .into_any_element()
     }
 
@@ -896,11 +909,19 @@ impl RootView {
                 )
             }
         };
-        let mut body = div().flex().flex_col().gap_1();
+        let mut body = div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .p_3()
+            .rounded_md()
+            .bg(theme::background())
+            .border_1()
+            .border_color(theme::border());
         for line in lines {
             body = body.child(div().text_sm().child(line));
         }
-        let mut actions = div().flex().flex_row().gap_2().pt_3().child(
+        let mut actions = actions_row().child(
             button("trust-reject", "Reject (do not connect)", !changed).on_click(cx.listener(
                 |this, _, _, cx| {
                     this.state
@@ -936,7 +957,13 @@ impl RootView {
         }
         modal(
             title,
-            body.child(actions).into_any_element(),
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(body)
+                .child(actions)
+                .into_any_element(),
             if changed {
                 theme::danger()
             } else {
@@ -958,6 +985,8 @@ impl RootView {
                 let mut body = div().flex().flex_col().gap_2().child(
                     div()
                         .text_sm()
+                        .text_center()
+                        .text_color(theme::muted())
                         .child(format!("{} ({})", profile.name, profile.host)),
                 );
                 if *need == CredentialNeed::UsernameAndPassword {
@@ -981,10 +1010,7 @@ impl RootView {
                         )),
                     )
                     .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .gap_2()
+                        actions_row()
                             .child(button("cred-connect", "Connect", true).on_click(cx.listener(
                                 |this, _, _, cx| {
                                     this.submit_credentials(cx);
@@ -1013,15 +1039,12 @@ impl RootView {
                     .flex()
                     .flex_col()
                     .gap_2()
-                    .child(div().text_sm().child(format!("Close “{label}”?")))
-                    .child(div().text_xs().text_color(theme::muted()).child(
+                    .child(div().text_sm().text_center().child(format!("Close “{label}”?")))
+                    .child(div().text_xs().text_center().text_color(theme::muted()).child(
                         "Closing ends the remote session. Sending it to the background keeps it connected.",
                     ))
                     .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .gap_2()
+                        actions_row()
                             .child(
                                 danger_button("close-confirm", "Close session").on_click(cx.listener(
                                     move |this, _, _, cx| {
@@ -1067,13 +1090,16 @@ impl RootView {
                     .flex()
                     .flex_col()
                     .gap_2()
-                    .child(div().text_xs().text_color(theme::muted()).child(hint))
-                    .child(path.clone())
                     .child(
                         div()
-                            .flex()
-                            .flex_row()
-                            .gap_2()
+                            .text_xs()
+                            .text_center()
+                            .text_color(theme::muted())
+                            .child(hint),
+                    )
+                    .child(path.clone())
+                    .child(
+                        actions_row()
                             .child(button("transfer-run", action, true).on_click(cx.listener(
                                 |this, _, _, cx| {
                                     this.run_transfer(cx);
@@ -1097,11 +1123,22 @@ impl RootView {
                     .max_h(px(420.0))
                     .overflow_y_scroll();
                 match hosts {
-                    None => body = body.child(div().text_sm().child("Loading…")),
+                    None => {
+                        body = body.child(
+                            div()
+                                .py_4()
+                                .text_sm()
+                                .text_center()
+                                .text_color(theme::muted())
+                                .child("Loading…"),
+                        )
+                    }
                     Some(hosts) if hosts.is_empty() => {
                         body = body.child(
                             div()
+                                .py_4()
                                 .text_sm()
+                                .text_center()
                                 .text_color(theme::muted())
                                 .child("No trusted server yet."),
                         );
@@ -1138,13 +1175,98 @@ impl RootView {
                         }
                     }
                 }
-                let content = div().flex().flex_col().gap_2().child(body).child(
-                    button("hosts-close", "Close", false).on_click(cx.listener(|this, _, _, cx| {
-                        this.dialog = None;
-                        cx.notify();
-                    })),
-                );
+                let content = div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(body)
+                    .child(
+                        actions_row().child(button("hosts-close", "Close", false).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.dialog = None;
+                                cx.notify();
+                            },
+                        ))),
+                    );
                 modal("Trusted servers", content.into_any_element(), theme::accent())
+            }
+            Dialog::GroupName {
+                group, name, error, ..
+            } => {
+                let title = if group.is_some() {
+                    "Rename group"
+                } else {
+                    "New group"
+                };
+                let mut body = div().flex().flex_col().gap_2().child(name.clone());
+                if let Some(error) = error {
+                    body = body.child(
+                        div()
+                            .text_xs()
+                            .text_center()
+                            .text_color(theme::danger())
+                            .child(error.clone()),
+                    );
+                }
+                body = body.child(
+                    actions_row()
+                        .child(
+                            button(
+                                "group-save",
+                                if group.is_some() { "Rename" } else { "Create" },
+                                true,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| this.submit_group_dialog(cx))),
+                        )
+                        .child(button("group-cancel", "Cancel", false).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.dialog = None;
+                                cx.notify();
+                            },
+                        ))),
+                );
+                modal(title, body.into_any_element(), theme::accent())
+            }
+            Dialog::DeleteGroup { id, name, count } => {
+                let id = *id;
+                let detail = match count {
+                    0 => "The group is empty.".to_owned(),
+                    1 => "Its connection is kept and becomes ungrouped.".to_owned(),
+                    n => format!("Its {n} connections are kept and become ungrouped."),
+                };
+                let body = div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_center()
+                            .child(format!("Delete the group “{name}”?")),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_center()
+                            .text_color(theme::muted())
+                            .child(detail),
+                    )
+                    .child(
+                        actions_row()
+                            .child(
+                                danger_button("group-delete-confirm", "Delete group")
+                                    .on_click(cx.listener(move |this, _, _, cx| this.delete_group(id, cx))),
+                            )
+                            .child(
+                                button("group-delete-cancel", "Cancel", false).on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.dialog = None;
+                                        cx.notify();
+                                    },
+                                )),
+                            ),
+                    );
+                modal("Delete group", body.into_any_element(), theme::warning())
             }
             Dialog::Quit => {
                 let count = self.state.read(cx).open_session_count();
@@ -1152,14 +1274,11 @@ impl RootView {
                     .flex()
                     .flex_col()
                     .gap_2()
-                    .child(div().text_sm().child(format!(
+                    .child(div().text_sm().text_center().child(format!(
                         "{count} session(s) are open. Quitting closes all of them."
                     )))
                     .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .gap_2()
+                        actions_row()
                             .child(
                                 danger_button("quit-confirm", "Close all sessions and quit")
                                     .on_click(cx.listener(|this, _, _, cx| this.quit_all(cx))),
@@ -1178,40 +1297,66 @@ impl RootView {
 
     fn render_notices(&self, cx: &mut Context<Self>) -> AnyElement {
         let state = self.state.read(cx);
-        let mut column = div().flex().flex_col().gap_1().p_2();
+        let mut column = div().flex().flex_col().flex_none().gap_1().px_3();
         let transfers: Vec<_> = state.transfers.values().cloned().collect();
-        for transfer in transfers {
-            column = column.child(div().text_xs().text_color(theme::muted()).child(format!(
-                "{}: {} / {} bytes",
-                transfer.name,
-                transfer.done,
-                transfer.total.map(|t| t.to_string()).unwrap_or_else(|| "?".into())
-            )));
+        let notices = state.notices.clone();
+        if !transfers.is_empty() || !notices.is_empty() {
+            column = column.py_2();
         }
-        for notice in state.notices.clone() {
+        for transfer in transfers {
+            column = column.child(
+                div()
+                    .text_xs()
+                    .text_center()
+                    .text_color(theme::muted())
+                    .child(format!(
+                        "{}: {} / {} bytes",
+                        transfer.name,
+                        transfer.done,
+                        transfer
+                            .total
+                            .map(|t| t.to_string())
+                            .unwrap_or_else(|| "?".into())
+                    )),
+            );
+        }
+        for notice in notices {
             let id = notice.id;
+            let (bg, edge) = match notice.level {
+                NoticeLevel::Info => (theme::surface(), theme::border()),
+                NoticeLevel::Error => (theme::danger_soft(), theme::danger()),
+            };
             column = column.child(
                 div()
                     .id(SharedString::from(format!("notice-{id}")))
                     .flex()
                     .flex_row()
                     .items_center()
-                    .justify_between()
                     .gap_2()
-                    .px_3()
+                    .min_h(px(36.0))
+                    .pl_4()
+                    .pr_2()
                     .py_1()
-                    .rounded_sm()
-                    .bg(match notice.level {
-                        NoticeLevel::Info => theme::surface(),
-                        NoticeLevel::Error => gpui::rgb(0x5a2a2a),
-                    })
+                    .rounded_md()
+                    .bg(bg)
+                    .border_1()
+                    .border_color(edge)
                     .text_sm()
                     .text_color(theme::text())
-                    .child(notice.text)
+                    .child(div().flex_1().min_w(px(0.0)).text_center().child(notice.text))
                     .child(
                         div()
                             .id(SharedString::from(format!("notice-close-{id}")))
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .justify_center()
+                            .w(px(22.0))
+                            .h(px(22.0))
+                            .rounded_sm()
                             .cursor_pointer()
+                            .text_color(theme::muted())
+                            .hover(|s| s.bg(theme::surface_hover()).text_color(theme::text()))
                             .child("×")
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.state.update(cx, |s, cx| s.dismiss_notice(id, cx));
@@ -1232,25 +1377,136 @@ fn modal(title: &str, body: AnyElement, accent: gpui::Rgba) -> AnyElement {
         .flex()
         .items_center()
         .justify_center()
-        .bg(gpui::rgba(0x0000_0099))
+        .bg(theme::backdrop())
         .child(
             div()
                 .id("modal")
                 .occlude()
                 .flex()
                 .flex_col()
-                .gap_2()
-                .w(px(560.0))
-                .p_4()
-                .rounded_md()
+                .w(px(540.0))
+                .rounded_lg()
+                .overflow_hidden()
                 .bg(theme::panel())
                 .border_1()
-                .border_color(accent)
+                .border_color(theme::border())
+                .shadow_lg()
                 .text_color(theme::text())
-                .child(div().text_lg().child(title.to_owned()))
-                .child(body),
+                // Thin accent strip: blue for regular dialogs, amber or
+                // red for warnings and security decisions.
+                .child(div().h(px(3.0)).w_full().bg(accent))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_4()
+                        .px_6()
+                        .pt_5()
+                        .pb_6()
+                        .child(
+                            div()
+                                .text_lg()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_center()
+                                .child(title.to_owned()),
+                        )
+                        .child(body),
+                ),
         )
         .into_any_element()
+}
+
+/// Item of the session menu.
+fn menu_item(id: &'static str, label: &'static str, danger: bool) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .flex()
+        .flex_row()
+        .items_center()
+        .h(px(28.0))
+        .px_2()
+        .rounded_md()
+        .text_sm()
+        .text_color(if danger { theme::danger() } else { theme::text() })
+        .cursor_pointer()
+        .hover(|s| s.bg(theme::surface_hover()))
+        .child(label)
+}
+
+fn menu_separator() -> gpui::Div {
+    div().h(px(1.0)).my_1().mx_1().bg(theme::border())
+}
+
+/// Small square button of a tab.
+fn tab_icon(id: impl Into<gpui::ElementId>, glyph: &'static str) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id.into())
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .w(px(20.0))
+        .h(px(20.0))
+        .rounded_sm()
+        .text_color(theme::muted())
+        .hover(|s| s.bg(theme::surface_hover()).text_color(theme::text()))
+        .child(glyph)
+}
+
+/// A centred, wrapping row of dialog buttons.
+fn actions_row() -> gpui::Div {
+    div()
+        .flex()
+        .flex_row()
+        .flex_wrap()
+        .justify_center()
+        .gap_2()
+        .pt_2()
+}
+
+/// Small uppercase heading of a sidebar section.
+fn section_label(text: impl Into<SharedString>) -> gpui::Div {
+    div()
+        .px_4()
+        .pt_3()
+        .pb_1()
+        .text_xs()
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(theme::muted())
+        .child(text.into())
+}
+
+/// Coloured dot showing a session status.
+fn status_dot(status: &SessionStatus) -> gpui::Div {
+    div()
+        .flex_none()
+        .w(px(8.0))
+        .h(px(8.0))
+        .rounded_full()
+        .bg(theme::status_color(status))
+}
+
+/// Square protocol badge shown before a profile name.
+fn protocol_badge(protocol: Protocol) -> gpui::Div {
+    let label = match protocol {
+        Protocol::Ssh => "SSH",
+        Protocol::Rdp => "RDP",
+    };
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .w(px(34.0))
+        .h(px(22.0))
+        .rounded_sm()
+        .bg(theme::surface())
+        .border_1()
+        .border_color(theme::border())
+        .text_xs()
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(theme::muted())
+        .child(label)
 }
 
 impl Focusable for RootView {
@@ -1296,13 +1552,9 @@ impl Render for RootView {
                 SessionView::Terminal(v) => v.clone().into_any_element(),
                 SessionView::Rdp(v) => v.clone().into_any_element(),
             };
-            let mut column = div()
-                .flex()
-                .flex_col()
-                .size_full()
-                .child(self.render_session_header(*id, view, cx));
-            if let Some(failure) = self.render_failure(*id, cx) {
-                column = column.child(failure);
+            let mut column = div().flex().flex_col().size_full();
+            if let Some(banner) = self.render_status_banner(*id, cx) {
+                column = column.child(banner);
             }
             column
                 .child(div().flex_1().overflow_hidden().child(body))
@@ -1339,6 +1591,8 @@ impl Render for RootView {
             );
         if let Some(overlay) = overlay {
             root = root.child(overlay);
+        } else if let Some(menu) = self.render_session_menu(window, cx) {
+            root = root.child(menu);
         }
         root
     }

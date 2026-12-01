@@ -119,7 +119,7 @@ impl Harness {
             listener.local_addr().expect("addr").port()
         };
         self.root
-            .update(cx, |root, cx| root.new_profile(Protocol::Ssh, cx));
+            .update(cx, |root, cx| root.new_profile(Protocol::Ssh, None, cx));
         cx.run_until_parked();
         let editor = self
             .root
@@ -253,5 +253,106 @@ fn connect_with_saved_password_opens_session_without_dialog(cx: &mut TestAppCont
         s.workspace.window(h.window_id).cloned().expect("window")
     });
     assert_eq!(tabs.active, Some(session));
+    h.shutdown();
+}
+
+/// Opens the group dialog (create or rename), types `name` and submits it.
+fn submit_group_name(root: &Entity<RootView>, cx: &mut VisualTestContext, name: &str) {
+    let input = root.read_with(cx, |r, _| match &r.dialog {
+        Some(Dialog::GroupName { name, .. }) => name.clone(),
+        _ => panic!("group dialog not open"),
+    });
+    input.update(cx, |i, cx| i.set_text(name.to_owned(), cx));
+    root.update(cx, |root, cx| root.submit_group_dialog(cx));
+}
+
+#[gpui::test]
+fn groups_organize_connections_without_losing_them(cx: &mut TestAppContext) {
+    let (h, cx) = Harness::new(cx, "groups");
+    let (state, root) = (h.state.clone(), h.root.clone());
+    let profile = h.create_ssh_profile(cx, "");
+
+    // Create a group.
+    root.update(cx, |root, cx| root.open_group_dialog(None, cx));
+    submit_group_name(&root, cx, "Servers");
+    wait_until(cx, "group created", |cx| {
+        state.read_with(cx, |s, _| s.catalog.groups.len() == 1)
+    });
+    assert!(root.read_with(cx, |r, _| r.dialog.is_none()));
+    let group = state.read_with(cx, |s, _| s.catalog.groups[0].clone());
+    assert_eq!(group.name, "Servers");
+
+    // A second group with the same name (any case) is refused in place.
+    root.update(cx, |root, cx| root.open_group_dialog(None, cx));
+    submit_group_name(&root, cx, "servers");
+    cx.run_until_parked();
+    assert!(root.read_with(cx, |r, _| matches!(
+        &r.dialog,
+        Some(Dialog::GroupName { error: Some(_), .. })
+    )));
+    root.update(cx, |root, _| root.dialog = None);
+
+    // Move the connection into the group (what a drop does).
+    root.update(cx, |root, cx| root.move_profile(profile.id, Some(group.id), cx));
+    wait_until(cx, "profile moved", |cx| {
+        state.read_with(cx, |s, _| s.catalog.profiles[0].group_id == Some(group.id))
+    });
+
+    // Collapse and expand; the sidebar renders in both states.
+    state.update(cx, |s, cx| s.toggle_group(Some(group.id), cx));
+    cx.run_until_parked();
+    assert!(state.read_with(cx, |s, _| s.is_group_collapsed(Some(group.id))));
+    state.update(cx, |s, cx| s.toggle_group(Some(group.id), cx));
+    cx.run_until_parked();
+    assert!(!state.read_with(cx, |s, _| s.is_group_collapsed(Some(group.id))));
+
+    // Rename.
+    root.update(cx, |root, cx| root.open_group_dialog(Some(group.clone()), cx));
+    submit_group_name(&root, cx, "Production");
+    wait_until(cx, "group renamed", |cx| {
+        state.read_with(cx, |s, _| {
+            s.catalog.groups.first().is_some_and(|g| g.name == "Production")
+        })
+    });
+    assert_eq!(state.read_with(cx, |s, _| s.catalog.groups[0].id), group.id);
+
+    // Delete: the connection is kept and becomes ungrouped.
+    root.update(cx, |root, cx| root.delete_group(group.id, cx));
+    wait_until(cx, "group deleted", |cx| {
+        state.read_with(cx, |s, _| s.catalog.groups.is_empty())
+    });
+    let profiles = state.read_with(cx, |s, _| s.catalog.profiles.clone());
+    assert_eq!(profiles.len(), 1);
+    assert_eq!(profiles[0].group_id, None);
+    h.shutdown();
+}
+
+#[gpui::test]
+fn session_menu_and_status_render_without_header_bar(cx: &mut TestAppContext) {
+    let (h, cx) = Harness::new(cx, "session-menu");
+    let profile = h.create_ssh_profile(cx, "saved-test-secret");
+    h.root.update(cx, |root, cx| root.connect(profile.clone(), cx));
+    let session = h.wait_refused_session(cx);
+
+    // The sidebar reports the session of the profile.
+    let status = h.state.read_with(cx, |s, _| {
+        s.profile_session(profile.id)
+            .map(|info| info.snapshot.status.clone())
+    });
+    assert!(matches!(status, Some(SessionStatus::Failed(_))));
+
+    // The actions menu opens and renders, then closes without touching the
+    // session.
+    h.root.update(cx, |root, cx| {
+        root.open_session_menu(session, gpui::point(gpui::px(100.0), gpui::px(40.0)), cx)
+    });
+    cx.run_until_parked();
+    assert!(h.root.read_with(cx, |r, _| r.session_menu.is_some()));
+    h.root.update(cx, |root, cx| {
+        root.session_menu = None;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(h.services.sessions().snapshot(session).is_some());
     h.shutdown();
 }

@@ -387,3 +387,81 @@ async fn typed_password_can_be_remembered() {
     // Accept-once did not store the host key.
     assert!(services.known_hosts().await.expect("hosts").is_empty());
 }
+
+#[tokio::test]
+async fn profiles_move_between_groups() {
+    let (services, _events, _creds, _dir) = services();
+    let profile = services
+        .save_profile(None, ssh_draft(22), SecretUpdate::Keep)
+        .await
+        .expect("save");
+    let group = ConnectionGroup {
+        id: GroupId::new(),
+        name: "Servers".into(),
+    };
+    services.save_group(group.clone()).await.expect("group");
+
+    services
+        .move_profile_to_group(profile.id, Some(group.id))
+        .await
+        .expect("move");
+    assert_eq!(
+        services.load().await.expect("load").profiles[0].group_id,
+        Some(group.id)
+    );
+
+    // Moving to the same group is a no-op.
+    services
+        .move_profile_to_group(profile.id, Some(group.id))
+        .await
+        .expect("same group");
+
+    services
+        .move_profile_to_group(profile.id, None)
+        .await
+        .expect("ungroup");
+    assert_eq!(services.load().await.expect("load").profiles[0].group_id, None);
+}
+
+#[tokio::test]
+async fn moving_to_unknown_group_or_profile_fails() {
+    let (services, _events, _creds, _dir) = services();
+    let profile = services
+        .save_profile(None, ssh_draft(22), SecretUpdate::Keep)
+        .await
+        .expect("save");
+    assert!(matches!(
+        services
+            .move_profile_to_group(profile.id, Some(GroupId::new()))
+            .await,
+        Err(AppError::NotFound)
+    ));
+    assert_eq!(services.load().await.expect("load").profiles[0].group_id, None);
+    assert!(matches!(
+        services.move_profile_to_group(ProfileId::new(), None).await,
+        Err(AppError::NotFound)
+    ));
+}
+
+#[tokio::test]
+async fn deleting_a_group_keeps_its_profiles() {
+    let (services, _events, _creds, _dir) = services();
+    let profile = services
+        .save_profile(None, ssh_draft(22), SecretUpdate::Keep)
+        .await
+        .expect("save");
+    let group = ConnectionGroup {
+        id: GroupId::new(),
+        name: "Temp".into(),
+    };
+    services.save_group(group.clone()).await.expect("group");
+    services
+        .move_profile_to_group(profile.id, Some(group.id))
+        .await
+        .expect("move");
+    services.delete_group(group.id).await.expect("delete group");
+    let catalog = services.load().await.expect("load");
+    assert!(catalog.groups.is_empty());
+    assert_eq!(catalog.profiles.len(), 1);
+    assert_eq!(catalog.profiles[0].group_id, None);
+}

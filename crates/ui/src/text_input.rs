@@ -624,7 +624,7 @@ impl Element for TextElement {
                             bounds.bottom(),
                         ),
                     ),
-                    gpui::rgba(0x3574f066),
+                    theme::selection(),
                 )),
                 None,
             )
@@ -702,12 +702,14 @@ impl Render for TextInput {
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .w_full()
-            .px_2()
-            .py_1()
-            .rounded_sm()
+            .h(px(32.0))
+            .items_center()
+            .px_3()
+            .rounded_md()
             .border_1()
             .border_color(if focused { theme::accent() } else { theme::border() })
             .bg(theme::input())
+            .text_sm()
             .text_color(theme::text())
             .overflow_hidden()
             .child(TextElement { input: cx.entity() })

@@ -15,12 +15,12 @@ never disconnects it. Closing a session is always an explicit action.
 
 | Area | Implemented |
 |---|---|
-| Profiles | SSH and RDP profiles, groups, tags, validation, SQLite storage with versioned migrations |
+| Profiles | SSH and RDP profiles, collapsible groups in the sidebar (create, rename, delete, drag a connection onto a group), tags, validation, SQLite storage with versioned migrations |
 | Secrets | OS credential store only (Secret Service / Keychain / Credential Manager via `keyring`); never in SQLite, exports or logs |
 | SSH | Password and private-key authentication, encrypted keys (passphrase), strict host-key verification (unknown → explicit decision, changed → blocked unless explicitly replaced), keepalive, timeouts, PTY resize |
 | Terminal | `alacritty_terminal` VT engine: UTF-8, 16/256/true colour, wide characters, bounded scrollback, selection/copy, bracketed paste, OSC 52 disabled |
 | SFTP | Browse, download (never overwrites, `.part` + rename), upload (never overwrites), hostile remote names filtered |
-| RDP | FreeRDP 3 on a dedicated thread per session, NLA/TLS (legacy RDP security disabled), certificate verification with explicit trust decisions, frame rendering, keyboard (scancodes + Unicode), mouse and wheel, server-side desktop resize |
+| RDP | FreeRDP 3 on a dedicated thread per session, NLA/TLS (legacy RDP security disabled), certificate verification with explicit trust decisions, frame rendering, keyboard (scancodes + Unicode), mouse and wheel, server-side desktop resize, dynamic resolution following the window size (Display Control channel; servers without it keep the profile size, scaled to fit) |
 | Sessions | Explicit connect / disconnect / reconnect / close, typed failures, bounded queues, background sessions, multiple windows |
 | Import/export | Versioned JSON, strict validation, size limits, no secrets |
 
@@ -107,7 +107,12 @@ macOS (Apple Silicon, Homebrew FreeRDP 3.34): release build, start-up and
 on-screen rendering of the main window and profile form; build notes in
 [`docs/BUILDING.md`](docs/BUILDING.md#macos).
 
-Not verified: connections to real Windows servers, the Windows build, Intel
+Windows 11 x64 (MSVC, FreeRDP 3.32.2 from vcpkg): debug build, unit tests,
+start-up and on-screen rendering of the main window and profile form; build
+notes in [`docs/BUILDING.md`](docs/BUILDING.md#windows).
+
+Not verified: connections to real Windows servers (including dynamic
+resolution), Intel
 Macs, packaging and signing, on-screen rendering on a physical Linux display
 (GPUI did not present frames on the Xvfb/llvmpipe setup available here,
 including GPUI's own examples), Secret Service/Keychain integration on a
