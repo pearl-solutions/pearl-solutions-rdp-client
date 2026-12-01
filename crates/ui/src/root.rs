@@ -539,7 +539,7 @@ impl RootView {
             let Some(info) = state.session(id) else {
                 continue;
             };
-            let active = tabs.active == Some(id) && self.editor.is_none();
+            let active = tabs.active == Some(id);
             bar = bar.child(
                 div()
                     .id(SharedString::from(format!("tab-{id}")))
@@ -1348,14 +1348,21 @@ impl RootView {
         }
     }
 
-    fn render_notices(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_notices(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let state = self.state.read(cx);
-        let mut column = div().flex().flex_col().flex_none().gap_1().px_3();
         let transfers: Vec<_> = state.transfers.values().cloned().collect();
         let notices = state.notices.clone();
-        if !transfers.is_empty() || !notices.is_empty() {
-            column = column.py_2();
+        if transfers.is_empty() && notices.is_empty() {
+            return None;
         }
+        let mut column = div()
+            .absolute()
+            .bottom_3()
+            .right_3()
+            .w(px(380.0))
+            .flex()
+            .flex_col()
+            .gap_1();
         for transfer in transfers {
             column = column.child(
                 div()
@@ -1417,7 +1424,7 @@ impl RootView {
                     ),
             );
         }
-        column.into_any_element()
+        Some(column.into_any_element())
     }
 }
 
@@ -1591,9 +1598,9 @@ impl Render for RootView {
         };
         window.set_window_title(&title);
 
-        let content: AnyElement = if let Some(editor) = &self.editor {
-            editor.clone().into_any_element()
-        } else if let Some((id, view)) = &active_view {
+        // The connection form opens in front of the session, which keeps
+        // its size (no RDP resolution change).
+        let content: AnyElement = if let Some((id, view)) = &active_view {
             if self.focus_active {
                 self.focus_active = false;
                 match view {
@@ -1620,7 +1627,18 @@ impl Render for RootView {
         let overlay: Option<AnyElement> = match (&prompt, &self.dialog) {
             (Some(prompt), _) => Some(self.render_prompt(prompt, cx)),
             (None, Some(dialog)) => Some(self.render_dialog(dialog, cx)),
-            (None, None) => None,
+            (None, None) => self.editor.clone().map(|editor| {
+                div()
+                    .id("editor-backdrop")
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full()
+                    .occlude()
+                    .bg(theme::backdrop())
+                    .child(editor)
+                    .into_any_element()
+            }),
         };
 
         let mut root = div()
@@ -1639,9 +1657,13 @@ impl Render for RootView {
                     .flex_1()
                     .h_full()
                     .child(self.render_tabs(cx))
-                    .child(div().flex_1().overflow_hidden().child(content))
-                    .child(self.render_notices(cx)),
+                    .child(div().flex_1().overflow_hidden().child(content)),
             );
+        // Notices float over the content instead of taking a row of the
+        // layout: showing or hiding one never resizes the session.
+        if let Some(notices) = self.render_notices(cx) {
+            root = root.child(notices);
+        }
         if let Some(overlay) = overlay {
             root = root.child(overlay);
         } else if let Some(menu) = self.render_session_menu(window, cx) {

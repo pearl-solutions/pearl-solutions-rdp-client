@@ -15,6 +15,9 @@ use crate::text_input::{Submitted, TextInput};
 use crate::theme;
 use crate::widgets::{button, small_button, tooltip};
 
+/// Protocol preselected in the new connection form (SSH is one click away).
+const DEFAULT_PROTOCOL: Protocol = Protocol::Rdp;
+
 /// Left padding of rows inside a group.
 const NESTED_INDENT: f32 = 22.0;
 
@@ -142,7 +145,7 @@ impl RootView {
                         div()
                             .text_xs()
                             .text_color(theme::muted())
-                            .child("Create one with “+ SSH” or “+ RDP”."),
+                            .child("Create one with “+ New connection”."),
                     ),
             );
         }
@@ -242,20 +245,11 @@ impl RootView {
                     .border_b_1()
                     .border_color(theme::border())
                     .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .gap_2()
-                            .child(button("new-ssh", "+ SSH", true).flex_1().on_click(cx.listener(
-                                |this, _, _, cx| {
-                                    this.new_profile(Protocol::Ssh, None, cx);
-                                },
-                            )))
-                            .child(button("new-rdp", "+ RDP", true).flex_1().on_click(cx.listener(
-                                |this, _, _, cx| {
-                                    this.new_profile(Protocol::Rdp, None, cx);
-                                },
-                            ))),
+                        button("new-connection", "+ New connection", true)
+                            .w_full()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.new_profile(DEFAULT_PROTOCOL, None, cx);
+                            })),
                     )
                     .child(
                         div()
@@ -332,7 +326,7 @@ impl RootView {
                         .tooltip(tooltip("New connection in this group"))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
-                            this.new_profile(Protocol::Ssh, Some(group.id), cx);
+                            this.new_profile(DEFAULT_PROTOCOL, Some(group.id), cx);
                         })),
                 )
                 .child(
@@ -478,7 +472,6 @@ impl RootView {
             .map(|s| (s.snapshot.id, s.snapshot.status.clone()));
         let shown_here = session.as_ref().is_some_and(|(sid, _)| {
             state.workspace.window(self.window_id).and_then(|w| w.active) == Some(*sid)
-                && self.editor.is_none()
         });
         let id = profile.id;
         let hover_group = SharedString::from(format!("profile-row-{id}"));

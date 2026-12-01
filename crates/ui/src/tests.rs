@@ -365,3 +365,43 @@ fn session_menu_and_status_render_without_header_bar(cx: &mut TestAppContext) {
     assert!(h.root.read_with(cx, |r, _| r.sidebar_open));
     h.shutdown();
 }
+
+#[gpui::test]
+fn connection_form_opens_in_front_and_notices_float(cx: &mut TestAppContext) {
+    let (h, cx) = Harness::new(cx, "form-overlay");
+    let profile = h.create_ssh_profile(cx, "saved-test-secret");
+    h.root.update(cx, |root, cx| root.connect(profile.clone(), cx));
+    let session = h.wait_refused_session(cx);
+
+    // The form opens over the session: the tab stays active.
+    h.root
+        .update(cx, |root, cx| root.new_profile(Protocol::Rdp, None, cx));
+    cx.run_until_parked();
+    assert!(h.root.read_with(cx, |r, _| r.editor.is_some()));
+    let active = h
+        .state
+        .read_with(cx, |s, _| s.workspace.window(h.window_id).and_then(|w| w.active));
+    assert_eq!(active, Some(session));
+    h.root.update(cx, |root, cx| {
+        root.editor = None;
+        cx.notify();
+    });
+
+    // Information notices disappear by themselves; errors stay.
+    let texts = |cx: &mut VisualTestContext| -> Vec<String> {
+        h.state
+            .read_with(cx, |s, _| s.notices.iter().map(|n| n.text.clone()).collect())
+    };
+    h.state.update(cx, |s, cx| {
+        s.notify_user(crate::state::NoticeLevel::Info, "test info", cx);
+        s.notify_user(crate::state::NoticeLevel::Error, "test error", cx);
+    });
+    cx.run_until_parked();
+    assert!(texts(cx).contains(&"test info".to_owned()));
+    cx.executor().advance_clock(Duration::from_secs(7));
+    cx.run_until_parked();
+    let after = texts(cx);
+    assert!(!after.contains(&"test info".to_owned()));
+    assert!(after.contains(&"test error".to_owned()));
+    h.shutdown();
+}

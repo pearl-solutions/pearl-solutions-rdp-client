@@ -341,8 +341,8 @@ fn row() -> gpui::Div {
 impl Render for ProfileEditor {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let title = match &self.editing {
-            Some(p) => format!("Edit profile — {}", p.name),
-            None => format!("New {} profile", self.protocol),
+            Some(p) => format!("Edit connection — {}", p.name),
+            None => "New connection".to_owned(),
         };
         let has_saved = self.editing.as_ref().is_some_and(|p| p.has_saved_secret);
         let secret_label = match (self.protocol, self.auth) {
@@ -361,14 +361,34 @@ impl Render for ProfileEditor {
             .bg(theme::panel())
             .border_1()
             .border_color(theme::border())
+            .shadow_lg()
             .text_color(theme::text())
             .child(
                 div()
+                    .relative()
                     .pb_1()
                     .text_lg()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_center()
-                    .child(title),
+                    .child(title)
+                    .child(
+                        div()
+                            .id("editor-close")
+                            .absolute()
+                            .top_0()
+                            .right_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .w(px(28.0))
+                            .h(px(28.0))
+                            .rounded_md()
+                            .text_color(theme::muted())
+                            .cursor_pointer()
+                            .hover(|s| s.bg(theme::surface_hover()).text_color(theme::text()))
+                            .child("×")
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(EditorEvent::Close))),
+                    ),
             );
 
         if self.editing.is_none() {
@@ -575,7 +595,8 @@ impl Render for ProfileEditor {
             .flex_col()
             .items_center()
             .size_full()
-            .p_6()
+            .px_6()
+            .py_10()
             .overflow_y_scroll()
             .child(form.child(actions))
     }

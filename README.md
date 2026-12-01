@@ -41,13 +41,18 @@ test procedure.
 
 ## Usage
 
-- **+ SSH / + RDP** creates a profile. Passwords typed in the editor are saved in
-  the system keychain; leave the field empty to be asked at connection time.
-- **Connect** opens a session in the current window. Unknown host keys and
-  untrusted certificates require an explicit decision.
-- In a session: **Disconnect** / **Reconnect**, **Send to background**,
-  **New window**, **Close session**. Terminal copy/paste: `Ctrl+Shift+C` /
-  `Ctrl+Shift+V`; scrollback: mouse wheel or `Shift+PageUp/PageDown`.
+- **+ New connection** opens the connection form in front of the window;
+  choose SSH or RDP at the top. Passwords typed in the form are saved in the
+  system keychain; leave the field empty to be asked at connection time.
+- **+ Group** creates a group; drag a connection onto a group to move it.
+- **Connect** opens a session in a tab. Unknown host keys and untrusted
+  certificates require an explicit decision.
+- **«** in the tab bar hides the connections list, so the session uses the
+  whole window; **»** shows it again.
+- Session actions are in the tab menu (**⋯** or right click): **Disconnect** /
+  **Reconnect**, **Send to background**, **Move to a new window**, **Close
+  session**. Terminal copy/paste: `Ctrl+Shift+C` / `Ctrl+Shift+V`; scrollback:
+  mouse wheel or `Shift+PageUp/PageDown`.
 - **Files** (SSH) opens the SFTP panel. Downloads go to the user's Downloads
   directory.
 - **Trusted hosts** lists and forgets trusted SSH keys and RDP certificates.

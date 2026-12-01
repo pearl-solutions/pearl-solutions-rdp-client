@@ -6,6 +6,7 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
+use std::time::Duration;
 
 use application::{AppEvent, Catalog, Services, TransferId, TrustDecision, TrustPrompt, WindowId, Workspace};
 use domain::{GroupId, ProfileId, SessionId, SessionSnapshot, SessionStatus};
@@ -18,6 +19,8 @@ use crate::terminal_view::TerminalView;
 
 /// Maximum number of notices kept.
 const MAX_NOTICES: usize = 6;
+/// How long an information notice stays visible.
+const INFO_NOTICE_LIFETIME: Duration = Duration::from_secs(6);
 
 /// Severity of a notice.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -159,6 +162,14 @@ impl AppState {
         });
         if self.notices.len() > MAX_NOTICES {
             self.notices.remove(0);
+        }
+        // Information disappears by itself; errors stay until dismissed.
+        if level == NoticeLevel::Info {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(INFO_NOTICE_LIFETIME).await;
+                let _ = this.update(cx, |state, cx| state.dismiss_notice(id, cx));
+            })
+            .detach();
         }
         cx.notify();
     }
