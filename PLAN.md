@@ -8,6 +8,32 @@
 
 ---
 
+## Implementation status (2026-12-01)
+
+The V1 scope below is implemented in the workspace described in `README.md`
+and `docs/ARCHITECTURE.md`. Decisions taken during implementation are recorded
+in `docs/decisions/` (ADR 0001–0010). Summary:
+
+- **Done and tested (Linux x86_64):** domain model and session state machine,
+  Session Manager (one supervisor per session, bounded queues, explicit
+  disconnect/reconnect/close), SQLite storage with versioned migrations, OS
+  credential store abstraction, SSH engine (host-key trust decisions, password
+  and key auth, PTY shell), terminal (alacritty_terminal), SFTP browse/transfer,
+  RDP engine (FreeRDP 3 on a dedicated thread, NLA/TLS, certificate trust,
+  frames, input), import/export, window/tab model with background sessions and
+  multiple windows, GPUI interface.
+- **Phase gates:** session survival across tab switch/move/detach/window close
+  is covered by `application::workspace` tests; SSH integration tests run
+  against an in-process server; RDP end-to-end tests run against a local
+  FreeRDP shadow server (`scripts/rdp-shadow-test.sh`).
+- **Not done / not verified:** real Windows servers, Windows and macOS builds,
+  installers and signing (§12), RDP clipboard and other redirections, RD
+  Gateway, SSH agent and tunnels (phase 6), RDP process isolation (ADR 0003),
+  performance benchmarks on reference machines (§7.3), on-screen rendering on a
+  physical display.
+
+---
+
 ## 1. Vision et objectifs
 
 Construire une application native qui permet de :

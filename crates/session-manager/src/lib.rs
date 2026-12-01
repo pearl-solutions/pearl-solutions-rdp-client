@@ -1,0 +1,553 @@
+//! Session Manager: owns the lifecycle and state of every session.
+//!
+//! * Each session is supervised by exactly one Tokio task, the only code
+//!   allowed to change its status. Status changes requested by engines are
+//!   validated against the domain state machine; invalid ones are ignored
+//!   and logged.
+//! * Views (tabs, windows) only hold [`SessionId`]s. Nothing in this crate
+//!   knows about views: hiding, moving or detaching a view cannot end a
+//!   session. Only [`SessionManager::disconnect`] and
+//!   [`SessionManager::close`] stop an engine.
+//! * A failing or panicking engine only affects its own session.
+//! * Every queue is bounded: engine commands are rejected when the engine
+//!   cannot keep up, status events apply backpressure to the supervisor,
+//!   and output notifications are coalesced by the engines.
+
+#[cfg(any(test, feature = "testing"))]
+pub mod testing;
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use domain::{FailureKind, ProfileId, Protocol, SessionFailure, SessionId, SessionSnapshot, SessionStatus};
+use protocol_api::{
+    ENGINE_COMMAND_CAPACITY, ENGINE_EVENT_CAPACITY, EngineCommand, EngineContext, EngineEvent, EngineFactory,
+    SessionSurface,
+};
+use time::OffsetDateTime;
+use tokio::runtime::Handle;
+use tokio::sync::mpsc;
+use tokio::task::JoinHandle;
+use tokio_util::sync::CancellationToken;
+use tokio_util::task::TaskTracker;
+use tracing::{debug, info, warn};
+
+/// Session manager limits.
+#[derive(Debug, Clone)]
+pub struct SessionManagerConfig {
+    /// Maximum number of sessions (in any state but `Closed`).
+    pub max_sessions: usize,
+    /// Time allowed for an engine to stop after cancellation.
+    pub stop_timeout: Duration,
+}
+
+impl Default for SessionManagerConfig {
+    fn default() -> Self {
+        Self {
+            max_sessions: 32,
+            stop_timeout: Duration::from_secs(5),
+        }
+    }
+}
+
+/// Event sent to the presentation layer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SessionEvent {
+    /// A session was created.
+    Opened(SessionSnapshot),
+    /// A session changed status.
+    StatusChanged {
+        /// Session.
+        id: SessionId,
+        /// New status.
+        status: SessionStatus,
+    },
+    /// New output is available on the session surface.
+    OutputReady {
+        /// Session.
+        id: SessionId,
+    },
+    /// The remote title changed.
+    TitleChanged {
+        /// Session.
+        id: SessionId,
+        /// Sanitized title.
+        title: String,
+    },
+    /// The terminal bell rang.
+    Bell {
+        /// Session.
+        id: SessionId,
+    },
+    /// The session reached `Closed` and was removed.
+    Removed {
+        /// Session.
+        id: SessionId,
+    },
+}
+
+/// Recommended capacity of the session event channel.
+pub const SESSION_EVENT_CAPACITY: usize = 1024;
+
+/// Errors returned by the session manager.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ManagerError {
+    /// The maximum number of sessions is reached.
+    #[error("the maximum number of sessions ({0}) is reached")]
+    LimitReached(usize),
+    /// Unknown session.
+    #[error("unknown session")]
+    NotFound,
+    /// The engine input queue is full; the input was dropped.
+    #[error("the session is busy; input was dropped")]
+    Busy,
+    /// The operation is not valid in the current state.
+    #[error("operation not allowed while the session is {0}")]
+    InvalidState(&'static str),
+    /// The session is closing or the manager is shutting down.
+    #[error("the session is closing")]
+    Closing,
+}
+
+/// Parameters for [`SessionManager::open`].
+pub struct OpenSession {
+    /// Profile the session is opened from.
+    pub profile_id: ProfileId,
+    /// Display title.
+    pub title: String,
+    /// Protocol.
+    pub protocol: Protocol,
+    /// Shared surface rendered by the UI.
+    pub surface: SessionSurface,
+    /// Creates engines (initial connection and explicit reconnections).
+    pub factory: Arc<dyn EngineFactory>,
+}
+
+enum Control {
+    Forward(EngineCommand),
+    Disconnect,
+    Reconnect,
+}
+
+const CONTROL_CAPACITY: usize = ENGINE_COMMAND_CAPACITY;
+
+struct SessionEntry {
+    snapshot: SessionSnapshot,
+    surface: SessionSurface,
+    control: mpsc::Sender<Control>,
+    close: CancellationToken,
+}
+
+struct Inner {
+    sessions: Mutex<HashMap<SessionId, SessionEntry>>,
+    events: mpsc::Sender<SessionEvent>,
+    config: SessionManagerConfig,
+    runtime: Handle,
+    tracker: TaskTracker,
+    shutting_down: CancellationToken,
+}
+
+impl Inner {
+    fn sessions(&self) -> MutexGuard<'_, HashMap<SessionId, SessionEntry>> {
+        self.sessions.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn update_snapshot(&self, id: SessionId, update: impl FnOnce(&mut SessionSnapshot)) {
+        if let Some(entry) = self.sessions().get_mut(&id) {
+            update(&mut entry.snapshot);
+        }
+    }
+
+    async fn emit(&self, event: SessionEvent) {
+        // The UI may already be gone during shutdown; that is not an error.
+        let _ = self.events.send(event).await;
+    }
+}
+
+/// Owns all sessions. Cheap to clone.
+#[derive(Clone)]
+pub struct SessionManager {
+    inner: Arc<Inner>,
+}
+
+impl std::fmt::Debug for SessionManager {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SessionManager")
+            .field("sessions", &self.inner.sessions().len())
+            .finish()
+    }
+}
+
+impl SessionManager {
+    /// Creates a manager. Events are sent on `events`; `runtime` runs the
+    /// supervisors and engines.
+    pub fn new(config: SessionManagerConfig, events: mpsc::Sender<SessionEvent>, runtime: Handle) -> Self {
+        Self {
+            inner: Arc::new(Inner {
+                sessions: Mutex::new(HashMap::new()),
+                events,
+                config,
+                runtime,
+                tracker: TaskTracker::new(),
+                shutting_down: CancellationToken::new(),
+            }),
+        }
+    }
+
+    /// Creates a session and starts connecting it. Never blocks.
+    pub fn open(&self, request: OpenSession) -> Result<SessionId, ManagerError> {
+        if self.inner.shutting_down.is_cancelled() {
+            return Err(ManagerError::Closing);
+        }
+        let id = SessionId::new();
+        let (control_tx, control_rx) = mpsc::channel(CONTROL_CAPACITY);
+        let close = CancellationToken::new();
+        let snapshot = SessionSnapshot {
+            id,
+            profile_id: request.profile_id,
+            title: request.title,
+            protocol: request.protocol,
+            status: SessionStatus::Created,
+            started_at: None,
+            last_activity: None,
+        };
+        {
+            let mut sessions = self.inner.sessions();
+            if sessions.len() >= self.inner.config.max_sessions {
+                return Err(ManagerError::LimitReached(self.inner.config.max_sessions));
+            }
+            sessions.insert(
+                id,
+                SessionEntry {
+                    snapshot: snapshot.clone(),
+                    surface: request.surface,
+                    control: control_tx,
+                    close: close.clone(),
+                },
+            );
+        }
+        info!(session = %id, protocol = %request.protocol, "session opened");
+        let supervisor = Supervisor {
+            id,
+            inner: Arc::clone(&self.inner),
+            factory: request.factory,
+            status: SessionStatus::Created,
+            engine: None,
+        };
+        let inner = Arc::clone(&self.inner);
+        self.inner.tracker.spawn_on(
+            async move {
+                inner.emit(SessionEvent::Opened(snapshot)).await;
+                supervisor.run(control_rx, close).await;
+            },
+            &self.inner.runtime,
+        );
+        Ok(id)
+    }
+
+    /// Snapshot of a session.
+    pub fn snapshot(&self, id: SessionId) -> Option<SessionSnapshot> {
+        self.inner.sessions().get(&id).map(|e| e.snapshot.clone())
+    }
+
+    /// Snapshots of every session.
+    pub fn list(&self) -> Vec<SessionSnapshot> {
+        let mut list: Vec<_> = self
+            .inner
+            .sessions()
+            .values()
+            .map(|e| e.snapshot.clone())
+            .collect();
+        list.sort_by_key(|s| (s.started_at, s.id));
+        list
+    }
+
+    /// Number of sessions.
+    pub fn len(&self) -> usize {
+        self.inner.sessions().len()
+    }
+
+    /// Whether there is no session.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Surface of a session.
+    pub fn surface(&self, id: SessionId) -> Option<SessionSurface> {
+        self.inner.sessions().get(&id).map(|e| e.surface.clone())
+    }
+
+    fn control(&self, id: SessionId) -> Result<(mpsc::Sender<Control>, SessionStatus), ManagerError> {
+        let sessions = self.inner.sessions();
+        let entry = sessions.get(&id).ok_or(ManagerError::NotFound)?;
+        if entry.close.is_cancelled() {
+            return Err(ManagerError::Closing);
+        }
+        Ok((entry.control.clone(), entry.snapshot.status.clone()))
+    }
+
+    /// Sends a command to the session engine. Fails with
+    /// [`ManagerError::Busy`] instead of buffering without bound.
+    pub fn send(&self, id: SessionId, command: EngineCommand) -> Result<(), ManagerError> {
+        let (control, status) = self.control(id)?;
+        if !status.is_active() {
+            return Err(ManagerError::InvalidState(status.name()));
+        }
+        control
+            .try_send(Control::Forward(command))
+            .map_err(|err| match err {
+                mpsc::error::TrySendError::Full(_) => ManagerError::Busy,
+                mpsc::error::TrySendError::Closed(_) => ManagerError::Closing,
+            })
+    }
+
+    /// Disconnects the transport but keeps the session (and its surface)
+    /// so that it can be reconnected explicitly.
+    pub fn disconnect(&self, id: SessionId) -> Result<(), ManagerError> {
+        let (control, status) = self.control(id)?;
+        if !status.is_active() {
+            return Err(ManagerError::InvalidState(status.name()));
+        }
+        control
+            .try_send(Control::Disconnect)
+            .map_err(|_| ManagerError::Busy)
+    }
+
+    /// Reconnects a disconnected or failed session (explicit user action).
+    pub fn reconnect(&self, id: SessionId) -> Result<(), ManagerError> {
+        let (control, status) = self.control(id)?;
+        if !status.can_reconnect() {
+            return Err(ManagerError::InvalidState(status.name()));
+        }
+        control
+            .try_send(Control::Reconnect)
+            .map_err(|_| ManagerError::Busy)
+    }
+
+    /// Closes a session: stops its engine, releases its resources and
+    /// removes it. Idempotent.
+    pub fn close(&self, id: SessionId) -> Result<(), ManagerError> {
+        let sessions = self.inner.sessions();
+        let entry = sessions.get(&id).ok_or(ManagerError::NotFound)?;
+        entry.close.cancel();
+        Ok(())
+    }
+
+    /// Closes every session and waits (up to `timeout`) for all supervisors
+    /// to finish. Returns `true` when everything stopped in time.
+    pub async fn shutdown(&self, timeout: Duration) -> bool {
+        self.inner.shutting_down.cancel();
+        for entry in self.inner.sessions().values() {
+            entry.close.cancel();
+        }
+        self.inner.tracker.close();
+        tokio::time::timeout(timeout, self.inner.tracker.wait())
+            .await
+            .is_ok()
+    }
+}
+
+struct RunningEngine {
+    commands: mpsc::Sender<EngineCommand>,
+    events: mpsc::Receiver<EngineEvent>,
+    cancel: CancellationToken,
+    join: JoinHandle<()>,
+}
+
+enum Wake {
+    Close,
+    Control(Option<Control>),
+    Engine(Option<EngineEvent>),
+}
+
+struct Supervisor {
+    id: SessionId,
+    inner: Arc<Inner>,
+    factory: Arc<dyn EngineFactory>,
+    status: SessionStatus,
+    engine: Option<RunningEngine>,
+}
+
+impl Supervisor {
+    async fn run(mut self, mut control: mpsc::Receiver<Control>, close: CancellationToken) {
+        self.start_engine().await;
+        loop {
+            let wake = tokio::select! {
+                biased;
+                () = close.cancelled() => Wake::Close,
+                ctrl = control.recv() => Wake::Control(ctrl),
+                event = next_event(&mut self.engine) => Wake::Engine(event),
+            };
+            match wake {
+                Wake::Close | Wake::Control(None) => break,
+                Wake::Control(Some(ctrl)) => self.handle_control(ctrl).await,
+                Wake::Engine(Some(event)) => self.handle_event(event).await,
+                Wake::Engine(None) => self.engine_finished().await,
+            }
+        }
+        self.set_status(SessionStatus::Closing).await;
+        self.stop_engine().await;
+        self.set_status(SessionStatus::Closed).await;
+        self.inner.sessions().remove(&self.id);
+        self.inner.emit(SessionEvent::Removed { id: self.id }).await;
+        info!(session = %self.id, "session closed");
+    }
+
+    async fn start_engine(&mut self) {
+        let engine = match self.factory.create().await {
+            Ok(engine) => engine,
+            Err(failure) => {
+                warn!(session = %self.id, kind = ?failure.kind, "engine creation failed");
+                self.set_status(SessionStatus::Failed(failure)).await;
+                return;
+            }
+        };
+        let (cmd_tx, cmd_rx) = mpsc::channel(ENGINE_COMMAND_CAPACITY);
+        let (event_tx, event_rx) = mpsc::channel(ENGINE_EVENT_CAPACITY);
+        let cancel = CancellationToken::new();
+        let ctx = EngineContext {
+            session_id: self.id,
+            events: event_tx,
+            commands: cmd_rx,
+            cancel: cancel.clone(),
+        };
+        let join = self.inner.runtime.spawn(engine.run(ctx));
+        self.engine = Some(RunningEngine {
+            commands: cmd_tx,
+            events: event_rx,
+            cancel,
+            join,
+        });
+    }
+
+    async fn stop_engine(&mut self) {
+        let Some(engine) = self.engine.take() else {
+            return;
+        };
+        engine.cancel.cancel();
+        drop(engine.commands);
+        drop(engine.events);
+        let mut join = engine.join;
+        if tokio::time::timeout(self.inner.config.stop_timeout, &mut join)
+            .await
+            .is_err()
+        {
+            warn!(session = %self.id, "engine did not stop in time; aborting its task");
+            join.abort();
+        }
+    }
+
+    async fn handle_control(&mut self, ctrl: Control) {
+        match ctrl {
+            Control::Forward(command) => {
+                if let Some(engine) = &self.engine
+                    && engine.commands.try_send(command).is_err()
+                {
+                    debug!(session = %self.id, "engine command dropped (queue full or engine stopped)");
+                }
+            }
+            Control::Disconnect => {
+                if self.status.is_active() {
+                    self.stop_engine().await;
+                    self.set_status(SessionStatus::Disconnected).await;
+                }
+            }
+            Control::Reconnect => {
+                if self.status.can_reconnect() {
+                    self.stop_engine().await;
+                    self.set_status(SessionStatus::Reconnecting).await;
+                    self.start_engine().await;
+                }
+            }
+        }
+    }
+
+    async fn handle_event(&mut self, event: EngineEvent) {
+        match event {
+            EngineEvent::Status(status) => self.set_status(status).await,
+            EngineEvent::OutputReady => {
+                let now = OffsetDateTime::now_utc();
+                self.inner
+                    .update_snapshot(self.id, |s| s.last_activity = Some(now));
+                self.inner.emit(SessionEvent::OutputReady { id: self.id }).await;
+            }
+            EngineEvent::TitleChanged(title) => {
+                self.inner
+                    .emit(SessionEvent::TitleChanged { id: self.id, title })
+                    .await;
+            }
+            EngineEvent::Bell => self.inner.emit(SessionEvent::Bell { id: self.id }).await,
+        }
+    }
+
+    /// The engine dropped its event sender: it returned or panicked.
+    async fn engine_finished(&mut self) {
+        let Some(engine) = self.engine.take() else {
+            return;
+        };
+        let outcome = tokio::time::timeout(self.inner.config.stop_timeout, engine.join).await;
+        let panicked = matches!(&outcome, Ok(Err(err)) if err.is_panic());
+        if panicked {
+            warn!(session = %self.id, "engine panicked");
+            self.set_status(SessionStatus::Failed(SessionFailure::new(
+                FailureKind::Internal,
+                "the protocol engine stopped unexpectedly",
+            )))
+            .await;
+            return;
+        }
+        match self.status {
+            SessionStatus::Connected => self.set_status(SessionStatus::Disconnected).await,
+            ref status if status.is_active() || *status == SessionStatus::Created => {
+                self.set_status(SessionStatus::Failed(SessionFailure::new(
+                    FailureKind::Protocol,
+                    "the connection ended before it was established",
+                )))
+                .await;
+            }
+            _ => {}
+        }
+    }
+
+    async fn set_status(&mut self, next: SessionStatus) {
+        if self.status == next {
+            return;
+        }
+        match self.status.transition(next) {
+            Ok(next) => {
+                debug!(session = %self.id, from = self.status.name(), to = next.name(), "status");
+                if let SessionStatus::Failed(failure) = &next {
+                    info!(session = %self.id, kind = ?failure.kind, "session failed");
+                }
+                let connected_now = next == SessionStatus::Connected;
+                self.status = next.clone();
+                let now = OffsetDateTime::now_utc();
+                self.inner.update_snapshot(self.id, |s| {
+                    s.status = next.clone();
+                    if connected_now {
+                        s.started_at = Some(now);
+                        s.last_activity = Some(now);
+                    }
+                });
+                self.inner
+                    .emit(SessionEvent::StatusChanged {
+                        id: self.id,
+                        status: next,
+                    })
+                    .await;
+            }
+            Err(err) => warn!(session = %self.id, %err, "ignored invalid status transition"),
+        }
+    }
+}
+
+async fn next_event(engine: &mut Option<RunningEngine>) -> Option<EngineEvent> {
+    match engine {
+        Some(engine) => engine.events.recv().await,
+        None => std::future::pending().await,
+    }
+}
+
+#[cfg(test)]
+mod tests;

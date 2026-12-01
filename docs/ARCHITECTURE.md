@@ -1,0 +1,87 @@
+# Architecture
+
+This document describes the implemented architecture. The reference plan is
+[`PLAN.md`](../PLAN.md); decisions are recorded in [`decisions/`](decisions/).
+
+## Layers
+
+```text
+crates/app            binary: paths, logging, config, Tokio runtime, wiring
+crates/ui             GPUI views (no network, no storage, no decoding)
+crates/application    use cases (Services), trust service, import/export, window/tab model
+crates/session-manager  owns sessions: one supervisor task per session
+crates/protocol-api   contracts between the session manager and engines
+crates/ssh-engine, sftp-engine, rdp-engine (+ rdp-ffi)   protocol engines
+crates/terminal-engine   VT state (alacritty_terminal)
+crates/storage, credentials   SQLite and OS credential store
+crates/domain         types and rules, no I/O
+```
+
+`domain` depends on nothing project-specific. The UI only talks to
+`application::Services` and the `SessionManager` through typed calls; results
+come back as events.
+
+## Threads
+
+| Thread | Work |
+|---|---|
+| UI thread (GPUI) | layout, painting, input handling; never blocks |
+| Tokio workers (2–4) | SSH engines, SFTP, session supervisors, trust prompts; SQLite and keychain calls via `spawn_blocking` |
+| One OS thread per RDP connection | FreeRDP connect, event loop, GDI decoding, frame copies |
+
+UI → services: futures are spawned on the Tokio runtime and their `JoinHandle`
+is awaited by a GPUI task. Services → UI: two bounded `tokio::sync::mpsc`
+channels (session events, application events) consumed by GPUI tasks.
+
+## Sessions
+
+- `SessionManager::open` registers a session (`Created`) and spawns its
+  **supervisor**, the only code that changes its status. Engine status
+  requests are validated against `domain::SessionStatus::can_transition_to`;
+  invalid requests are logged and ignored.
+- Engines implement `protocol_api::SessionEngine::run` and are created by an
+  `EngineFactory` (initial connection and explicit reconnect). Secrets are
+  resolved when the engine is created.
+- The **surface** (terminal state or frame buffer) is created before the engine
+  and survives reconnects. Engines write to it and raise a `RenderSignal`; at
+  most one `OutputReady` notification is pending per session (coalescing), so
+  output never queues without bound.
+- Views (tabs) reference sessions by `SessionId`. `application::Workspace`
+  maps windows to tabs; detaching, moving, switching or closing a window only
+  changes this model. A closing window moves its sessions to the background;
+  the last window asks before closing sessions.
+- Explicit operations: `disconnect` (stop transport, keep session),
+  `reconnect` (only from `Disconnected`/`Failed`), `close` (stop and remove).
+- A panicking engine marks only its session `Failed(Internal)`. An engine that
+  does not stop within `stop_timeout` is aborted.
+
+## Bounded queues and backpressure
+
+| Queue | Bound | When full |
+|---|---|---|
+| UI → engine commands | 256 | input rejected (`ManagerError::Busy`) |
+| Engine → supervisor events | 64 | engine waits (status events are never dropped) |
+| Supervisor → UI session events | 1024 | supervisor waits |
+| Output notifications | 1 pending per session | coalesced |
+| SSH write queue | 256 chunks of ≤ 64 KiB | input dropped with a warning |
+| RDP input queue | 512 | event dropped |
+| Terminal scrollback | profile setting (≤ 100 000 lines) | oldest lines dropped |
+| SFTP transfers | 32 KiB chunks | streaming, no full-file buffering |
+
+## Rendering
+
+- Terminal: the view takes a snapshot under a short lock and paints styled
+  runs on a fixed cell grid. Hidden tabs are not rendered; their sessions keep
+  reading from the network.
+- RDP: FreeRDP's GDI decodes into its primary buffer; `EndPaint` copies the
+  dirty rectangle into the shared BGRA `FrameBuffer`. When visible, the view
+  builds a GPUI texture from it (one copy per rendered change) and releases the
+  previous texture explicitly.
+
+## Storage
+
+SQLite (`profiles.sqlite3` in the data directory): `connection_profiles`,
+`connection_groups`, `profile_tags`, `known_hosts`, `app_settings`,
+`schema_migrations`. Connection options are a typed, versioned JSON blob.
+Rows failing validation are skipped when loading. A database created by a newer
+version is refused.

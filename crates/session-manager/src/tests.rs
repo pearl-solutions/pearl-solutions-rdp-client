@@ -1,0 +1,287 @@
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+
+use super::testing::{MockBehavior, MockFactory};
+use super::*;
+
+const WAIT: Duration = Duration::from_secs(5);
+
+struct Harness {
+    manager: SessionManager,
+    events: mpsc::Receiver<SessionEvent>,
+}
+
+impl Harness {
+    fn new(config: SessionManagerConfig) -> Self {
+        let (tx, rx) = mpsc::channel(SESSION_EVENT_CAPACITY);
+        Self {
+            manager: SessionManager::new(config, tx, Handle::current()),
+            events: rx,
+        }
+    }
+
+    fn open(&self, factory: &Arc<MockFactory>) -> Result<SessionId, ManagerError> {
+        self.manager.open(OpenSession {
+            profile_id: ProfileId::new(),
+            title: "mock".into(),
+            protocol: Protocol::Ssh,
+            surface: factory.surface(),
+            factory: Arc::clone(factory) as Arc<dyn EngineFactory>,
+        })
+    }
+
+    /// Waits until `id` reaches a status matching `pred`; returns it.
+    async fn wait_status(&mut self, id: SessionId, pred: impl Fn(&SessionStatus) -> bool) -> SessionStatus {
+        let fut = async {
+            loop {
+                match self.events.recv().await {
+                    Some(SessionEvent::StatusChanged { id: got, status }) if got == id && pred(&status) => {
+                        return status;
+                    }
+                    Some(_) => {}
+                    None => panic!("event channel closed"),
+                }
+            }
+        };
+        tokio::time::timeout(WAIT, fut).await.expect("status in time")
+    }
+
+    async fn wait_removed(&mut self, id: SessionId) {
+        let fut = async {
+            loop {
+                match self.events.recv().await {
+                    Some(SessionEvent::Removed { id: got }) if got == id => return,
+                    Some(_) => {}
+                    None => panic!("event channel closed"),
+                }
+            }
+        };
+        tokio::time::timeout(WAIT, fut).await.expect("removed in time");
+    }
+}
+
+fn is_connected(s: &SessionStatus) -> bool {
+    *s == SessionStatus::Connected
+}
+
+#[tokio::test]
+async fn session_connects_and_closes_explicitly() {
+    let mut h = Harness::new(SessionManagerConfig::default());
+    let factory = MockFactory::new(MockBehavior::Echo);
+    let id = h.open(&factory).expect("open");
+    h.wait_status(id, is_connected).await;
+    assert_eq!(factory.stats.running.load(Ordering::SeqCst), 1);
+    assert!(h.manager.snapshot(id).and_then(|s| s.started_at).is_some());
+
+    h.manager.close(id).expect("close");
+    h.wait_status(id, |s| *s == SessionStatus::Closing).await;
+    h.wait_status(id, |s| *s == SessionStatus::Closed).await;
+    h.wait_removed(id).await;
+    assert!(h.manager.snapshot(id).is_none());
+    assert_eq!(factory.stats.running.load(Ordering::SeqCst), 0);
+    // Closing twice reports an unknown session, never panics.
+    assert_eq!(h.manager.close(id), Err(ManagerError::NotFound));
+}
+
+#[tokio::test]
+async fn input_reaches_engine_and_output_is_signalled() {
+    let mut h = Harness::new(SessionManagerConfig::default());
+    let factory = MockFactory::new(MockBehavior::Echo);
+    let id = h.open(&factory).expect("open");
+    h.wait_status(id, is_connected).await;
+    h.manager
+        .send(id, EngineCommand::TerminalInput(b"hello".to_vec()))
+        .expect("send");
+    let got = tokio::time::timeout(WAIT, async {
+        loop {
+            if let Some(SessionEvent::OutputReady { id: got }) = h.events.recv().await {
+                return got;
+            }
+        }
+    })
+    .await
+    .expect("output");
+    assert_eq!(got, id);
+    let Some(SessionSurface::Terminal { terminal, signal, .. }) = h.manager.surface(id) else {
+        panic!("terminal surface");
+    };
+    signal.clear();
+    let text = terminal.lock().expect("lock").snapshot().lines[0].text();
+    assert!(text.starts_with("hello"));
+}
+
+#[tokio::test]
+async fn remote_close_disconnects_and_explicit_reconnect_works() {
+    let mut h = Harness::new(SessionManagerConfig::default());
+    let factory = MockFactory::new(MockBehavior::Echo);
+    let id = h.open(&factory).expect("open");
+    h.wait_status(id, is_connected).await;
+    h.manager
+        .send(id, EngineCommand::TerminalInput(b"exit".to_vec()))
+        .expect("send");
+    h.wait_status(id, |s| *s == SessionStatus::Disconnected).await;
+    // No automatic reconnection.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(factory.stats.created.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        h.manager.send(id, EngineCommand::TerminalInput(b"x".to_vec())),
+        Err(ManagerError::InvalidState("disconnected"))
+    );
+
+    h.manager.reconnect(id).expect("reconnect");
+    h.wait_status(id, |s| *s == SessionStatus::Reconnecting).await;
+    h.wait_status(id, is_connected).await;
+    assert_eq!(factory.stats.created.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn explicit_disconnect_keeps_the_session() {
+    let mut h = Harness::new(SessionManagerConfig::default());
+    let factory = MockFactory::new(MockBehavior::Echo);
+    let id = h.open(&factory).expect("open");
+    h.wait_status(id, is_connected).await;
+    h.manager.disconnect(id).expect("disconnect");
+    h.wait_status(id, |s| *s == SessionStatus::Disconnected).await;
+    assert_eq!(factory.stats.running.load(Ordering::SeqCst), 0);
+    assert!(h.manager.snapshot(id).is_some());
+    assert!(h.manager.surface(id).is_some());
+    assert_eq!(
+        h.manager.disconnect(id),
+        Err(ManagerError::InvalidState("disconnected"))
+    );
+}
+
+#[tokio::test]
+async fn reconnect_is_refused_while_connected() {
+    let mut h = Harness::new(SessionManagerConfig::default());
+    let factory = MockFactory::new(MockBehavior::Echo);
+    let id = h.open(&factory).expect("open");
+    h.wait_status(id, is_connected).await;
+    assert_eq!(
+        h.manager.reconnect(id),
+        Err(ManagerError::InvalidState("connected"))
+    );
+}
+
+#[tokio::test]
+async fn authentication_failure_is_typed_and_isolated() {
+    let mut h = Harness::new(SessionManagerConfig::default());
+    let good = MockFactory::new(MockBehavior::Echo);
+    let bad = MockFactory::new(MockBehavior::FailAuth);
+    let good_id = h.open(&good).expect("open");
+    h.wait_status(good_id, is_connected).await;
+    let bad_id = h.open(&bad).expect("open");
+    let status = h
+        .wait_status(bad_id, |s| matches!(s, SessionStatus::Failed(_)))
+        .await;
+    let SessionStatus::Failed(failure) = status else {
+        unreachable!()
+    };
+    assert_eq!(failure.kind, FailureKind::Authentication);
+    assert_eq!(
+        h.manager.snapshot(good_id).map(|s| s.status),
+        Some(SessionStatus::Connected)
+    );
+
+    // Retry after fixing the cause.
+    bad.set_behavior(MockBehavior::Echo);
+    h.manager.reconnect(bad_id).expect("reconnect");
+    h.wait_status(bad_id, is_connected).await;
+}
+
+#[tokio::test]
+async fn engine_panic_fails_only_its_session() {
+    let mut h = Harness::new(SessionManagerConfig::default());
+    let good = MockFactory::new(MockBehavior::Echo);
+    let crashing = MockFactory::new(MockBehavior::Panic);
+    let good_id = h.open(&good).expect("open");
+    h.wait_status(good_id, is_connected).await;
+    let crash_id = h.open(&crashing).expect("open");
+    let status = h
+        .wait_status(crash_id, |s| matches!(s, SessionStatus::Failed(_)))
+        .await;
+    assert!(matches!(status, SessionStatus::Failed(f) if f.kind == FailureKind::Internal));
+    assert_eq!(
+        h.manager.snapshot(good_id).map(|s| s.status),
+        Some(SessionStatus::Connected)
+    );
+    h.manager
+        .send(good_id, EngineCommand::TerminalInput(b"still alive".to_vec()))
+        .expect("other session still usable");
+}
+
+#[tokio::test]
+async fn vanishing_engine_is_reported_as_failure() {
+    let mut h = Harness::new(SessionManagerConfig::default());
+    let factory = MockFactory::new(MockBehavior::Vanish);
+    let id = h.open(&factory).expect("open");
+    let status = h.wait_status(id, |s| matches!(s, SessionStatus::Failed(_))).await;
+    assert!(matches!(status, SessionStatus::Failed(f) if f.kind == FailureKind::Protocol));
+    h.manager.close(id).expect("close");
+    h.wait_removed(id).await;
+}
+
+#[tokio::test]
+async fn session_limit_is_enforced() {
+    let h = Harness::new(SessionManagerConfig {
+        max_sessions: 2,
+        ..SessionManagerConfig::default()
+    });
+    let factory = MockFactory::new(MockBehavior::Echo);
+    h.open(&factory).expect("first");
+    h.open(&factory).expect("second");
+    assert_eq!(h.open(&factory), Err(ManagerError::LimitReached(2)));
+}
+
+#[tokio::test]
+async fn hanging_engine_is_aborted_on_close() {
+    let mut h = Harness::new(SessionManagerConfig {
+        stop_timeout: Duration::from_millis(100),
+        ..SessionManagerConfig::default()
+    });
+    let factory = MockFactory::new(MockBehavior::Hang);
+    let id = h.open(&factory).expect("open");
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    h.manager.close(id).expect("close");
+    h.wait_removed(id).await;
+    // The aborted task dropped its guard.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(factory.stats.running.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn many_sessions_open_and_close_concurrently() {
+    let mut h = Harness::new(SessionManagerConfig {
+        max_sessions: 64,
+        ..SessionManagerConfig::default()
+    });
+    let factory = MockFactory::new(MockBehavior::Echo);
+    let ids: Vec<_> = (0..40).map(|_| h.open(&factory).expect("open")).collect();
+    for id in &ids {
+        h.wait_status(*id, is_connected).await;
+    }
+    assert_eq!(h.manager.len(), 40);
+    assert!(h.manager.shutdown(WAIT).await);
+    assert!(h.manager.is_empty());
+    assert_eq!(factory.stats.running.load(Ordering::SeqCst), 0);
+    // No new session after shutdown.
+    assert_eq!(h.open(&factory), Err(ManagerError::Closing));
+}
+
+#[tokio::test]
+async fn input_queue_is_bounded() {
+    let mut h = Harness::new(SessionManagerConfig::default());
+    let factory = MockFactory::new(MockBehavior::Echo);
+    let id = h.open(&factory).expect("open");
+    h.wait_status(id, is_connected).await;
+    // Flood without yielding: the control queue must reject instead of
+    // growing without bound.
+    let mut busy = false;
+    for _ in 0..(CONTROL_CAPACITY * 4) {
+        if h.manager.send(id, EngineCommand::TerminalInput(vec![b'a'])) == Err(ManagerError::Busy) {
+            busy = true;
+            break;
+        }
+    }
+    assert!(busy, "the queue should report Busy when full");
+}

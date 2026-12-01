@@ -1,0 +1,79 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/domain",
+    "crates/protocol-api",
+    "crates/session-manager",
+    "crates/terminal-engine",
+    "crates/ssh-engine",
+    "crates/sftp-engine",
+    "crates/rdp-ffi",
+    "crates/rdp-engine",
+    "crates/storage",
+    "crates/credentials",
+    "crates/application",
+    "crates/ui",
+    "crates/app",
+]
+default-members = [
+    "crates/domain",
+    "crates/protocol-api",
+    "crates/session-manager",
+    "crates/terminal-engine",
+    "crates/ssh-engine",
+    "crates/sftp-engine",
+    "crates/rdp-engine",
+    "crates/storage",
+    "crates/credentials",
+    "crates/application",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+license = "MIT"
+publish = false
+
+[workspace.dependencies]
+domain = { path = "crates/domain", package = "rm-domain" }
+protocol-api = { path = "crates/protocol-api", package = "rm-protocol-api" }
+session-manager = { path = "crates/session-manager", package = "rm-session-manager" }
+terminal-engine = { path = "crates/terminal-engine", package = "rm-terminal-engine" }
+ssh-engine = { path = "crates/ssh-engine", package = "rm-ssh-engine" }
+sftp-engine = { path = "crates/sftp-engine", package = "rm-sftp-engine" }
+rdp-ffi = { path = "crates/rdp-ffi", package = "rm-rdp-ffi" }
+rdp-engine = { path = "crates/rdp-engine", package = "rm-rdp-engine", default-features = false }
+storage = { path = "crates/storage", package = "rm-storage" }
+credentials = { path = "crates/credentials", package = "rm-credentials" }
+application = { path = "crates/application", package = "rm-application", default-features = false }
+ui = { path = "crates/ui", package = "rm-ui" }
+
+anyhow = "1.0"
+thiserror = "2.0"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+tracing-appender = "0.2"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+toml = "0.9"
+uuid = { version = "1.18", features = ["v4", "serde"] }
+time = { version = "0.3", features = ["serde", "formatting", "parsing", "macros"] }
+tokio = { version = "1.47", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util"] }
+tokio-util = { version = "0.7", features = ["rt"] }
+zeroize = { version = "1.8", features = ["derive"] }
+russh = "0.65"
+russh-sftp = "2"
+alacritty_terminal = "0.26"
+rusqlite = { version = "0.43", features = ["bundled"] }
+keyring = { version = "3.6", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust"] }
+gpui = "0.2.2"
+directories = "6"
+sha2 = "0.10"
+base64 = "0.22"
+tempfile = "3"
+
+# GPUI 0.2.2 pulls `xattr 0.2.3` (through `zed-async-tar`), which no longer
+# compiles against current `libc` on Linux. See third_party/README.md.
+[patch.crates-io]
+xattr = { path = "third_party/xattr" }

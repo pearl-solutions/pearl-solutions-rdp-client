@@ -1,0 +1,26 @@
+[package]
+name = "rm-ssh-engine"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "SSH transport and interactive shell sessions (russh)"
+
+[lib]
+name = "ssh_engine"
+
+[dependencies]
+domain.workspace = true
+protocol-api.workspace = true
+terminal-engine.workspace = true
+russh.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+session-manager = { workspace = true, features = ["testing"] }
+tokio = { workspace = true, features = ["test-util"] }
+tokio-util.workspace = true
+tempfile.workspace = true
+rand = { version = "0.10", features = ["thread_rng"] }

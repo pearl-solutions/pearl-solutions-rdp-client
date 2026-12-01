@@ -1,0 +1,420 @@
+//! FreeRDP-backed implementation (feature `freerdp`).
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc as std_mpsc;
+use std::sync::{Arc, Mutex, PoisonError};
+
+use domain::{FailureKind, RdpSecurityMode, SessionFailure, SessionId, SessionStatus};
+use protocol_api::{
+    EngineCommand, EngineContext, EngineEvent, MouseButton, RdpCertificate, RdpInput, RenderSignal,
+    SharedFrame, TrustOutcome, TrustVerifier,
+};
+use rdp_ffi::{
+    AbortHandle, CertificateInfo, ClientCallbacks, ClientConfig, ConnectError, FrameUpdate, ProcessOutcome,
+    RdpClient, SecurityMode, WakeHandle,
+};
+use tokio::runtime::Handle;
+use tokio::sync::{mpsc, oneshot};
+use tokio_util::sync::CancellationToken;
+use tracing::{debug, info, warn};
+
+use crate::{RdpConnectRequest, RdpEngine, wheel_flags};
+
+/// Capacity of the input queue between the async side and the RDP thread.
+const INPUT_QUEUE_CAPACITY: usize = 512;
+/// Maximum wait in the FreeRDP event loop before re-checking cancellation.
+const PROCESS_TIMEOUT_MS: u32 = 100;
+
+#[derive(Default)]
+struct Controls {
+    abort: Option<AbortHandle>,
+    wake: Option<WakeHandle>,
+}
+
+pub(crate) async fn run(engine: RdpEngine, mut ctx: EngineContext) {
+    if !ctx.status(SessionStatus::Connecting).await {
+        return;
+    }
+    let cancel = ctx.cancel.clone();
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let controls = Arc::new(Mutex::new(Controls::default()));
+    let (input_tx, input_rx) = std_mpsc::sync_channel::<RdpInput>(INPUT_QUEUE_CAPACITY);
+    let (done_tx, done_rx) = oneshot::channel::<()>();
+
+    let thread = {
+        let events = ctx.events.clone();
+        let cancelled = Arc::clone(&cancelled);
+        let controls = Arc::clone(&controls);
+        let cancel = cancel.clone();
+        let session_id = ctx.session_id;
+        std::thread::Builder::new()
+            .name("rdp-session".to_owned())
+            .spawn(move || {
+                thread_main(engine, session_id, events, input_rx, cancelled, cancel, controls);
+                let _ = done_tx.send(());
+            })
+    };
+    if thread.is_err() {
+        ctx.status(SessionStatus::Failed(SessionFailure::new(
+            FailureKind::ResourceLimit,
+            "could not start the RDP thread",
+        )))
+        .await;
+        return;
+    }
+
+    let mut done_rx = done_rx;
+    let mut commands_open = true;
+    loop {
+        tokio::select! {
+            _ = &mut done_rx => break,
+            () = cancel.cancelled() => {
+                cancelled.store(true, Ordering::SeqCst);
+                {
+                    let controls = controls.lock().unwrap_or_else(PoisonError::into_inner);
+                    if let Some(abort) = &controls.abort {
+                        abort.abort();
+                    }
+                    if let Some(wake) = &controls.wake {
+                        wake.wake();
+                    }
+                }
+                // Wait for the thread to release native resources. The
+                // session manager bounds this wait with its stop timeout.
+                let _ = done_rx.await;
+                break;
+            }
+            command = ctx.commands.recv(), if commands_open => match command {
+                Some(EngineCommand::Rdp(input)) => {
+                    if input_tx.try_send(input).is_err() {
+                        debug!(session = %ctx.session_id, "rdp input queue full; event dropped");
+                    }
+                    if let Some(wake) = &controls.lock().unwrap_or_else(PoisonError::into_inner).wake {
+                        wake.wake();
+                    }
+                }
+                Some(_) => {}
+                None => commands_open = false,
+            },
+        }
+    }
+}
+
+struct Callbacks {
+    session_id: SessionId,
+    host: String,
+    port: u16,
+    frame: SharedFrame,
+    signal: Arc<RenderSignal>,
+    events: mpsc::Sender<EngineEvent>,
+    verifier: Arc<dyn TrustVerifier>,
+    runtime: Handle,
+    cancel: CancellationToken,
+}
+
+impl Callbacks {
+    fn notify(&self) {
+        if self.signal.mark() {
+            // Blocking send on the RDP thread: guaranteed delivery with
+            // backpressure (the channel is bounded). Fails only when the
+            // session manager is gone.
+            let _ = self.events.blocking_send(EngineEvent::OutputReady);
+        }
+    }
+}
+
+impl ClientCallbacks for Callbacks {
+    fn verify_certificate(&mut self, info: CertificateInfo) -> bool {
+        let certificate = RdpCertificate {
+            host: self.host.clone(),
+            port: self.port,
+            common_name: info.common_name,
+            subject: info.subject,
+            issuer: info.issuer,
+            fingerprint: info.fingerprint,
+            name_mismatch: info.name_mismatch,
+        };
+        let verify = self.verifier.verify_rdp_certificate(self.session_id, certificate);
+        let cancel = self.cancel.clone();
+        let outcome = self.runtime.block_on(async move {
+            tokio::select! {
+                outcome = verify => outcome,
+                () = cancel.cancelled() => TrustOutcome::Rejected,
+            }
+        });
+        outcome == TrustOutcome::Trusted
+    }
+
+    fn on_resize(&mut self, width: u32, height: u32) {
+        let resized = self
+            .frame
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .resize(width, height)
+            .is_ok();
+        if resized {
+            self.notify();
+        } else {
+            warn!(session = %self.session_id, "invalid desktop size from server");
+        }
+    }
+
+    fn on_frame(&mut self, update: FrameUpdate<'_>) {
+        {
+            let mut frame = self.frame.lock().unwrap_or_else(PoisonError::into_inner);
+            if (frame.width(), frame.height()) != (update.width, update.height)
+                && frame.resize(update.width, update.height).is_err()
+            {
+                return;
+            }
+            let (x, y, w, h) = update.dirty;
+            if frame.copy_rect(update.data, update.stride, x, y, w, h).is_err() {
+                return;
+            }
+        }
+        self.notify();
+    }
+}
+
+fn security(mode: RdpSecurityMode) -> SecurityMode {
+    match mode {
+        RdpSecurityMode::Negotiate => SecurityMode::Negotiate,
+        RdpSecurityMode::Nla => SecurityMode::Nla,
+        RdpSecurityMode::Tls => SecurityMode::Tls,
+    }
+}
+
+/// Maps a FreeRDP connection error to a typed failure.
+pub(crate) fn map_connect_error(err: &ConnectError) -> SessionFailure {
+    if err.certificate_rejected {
+        return SessionFailure::new(FailureKind::Certificate, "the server certificate was not trusted");
+    }
+    if err.credentials_required {
+        return SessionFailure::new(FailureKind::Credentials, "a user name and password are required");
+    }
+    let name = err.name.as_str();
+    let has = |needles: &[&str]| needles.iter().any(|n| name.contains(n));
+    if has(&[
+        "AUTHENTICATION_FAILED",
+        "LOGON_FAILURE",
+        "WRONG_PASSWORD",
+        "ACCESS_DENIED",
+        "ACCOUNT_",
+        "PASSWORD_",
+        "NO_OR_MISSING_CREDENTIALS",
+        "INSUFFICIENT_PRIVILEGES",
+    ]) {
+        return SessionFailure::new(FailureKind::Authentication, "the server rejected the credentials");
+    }
+    if has(&["DNS", "NAME_NOT_FOUND"]) {
+        return SessionFailure::new(FailureKind::Dns, "");
+    }
+    if has(&["HYBRID_REQUIRED_BY_SERVER"]) {
+        return SessionFailure::new(
+            FailureKind::Protocol,
+            "the server requires NLA (change the security setting)",
+        );
+    }
+    // Checked before the generic "CONNECT_FAILED" which they contain.
+    if has(&["TLS_CONNECT_FAILED", "SECURITY_NEGO"]) {
+        return SessionFailure::new(
+            FailureKind::Protocol,
+            "security negotiation failed (check the NLA/TLS setting)",
+        );
+    }
+    if has(&["ACTIVATION_TIMEOUT", "LOGON_TIMEOUT"]) {
+        return SessionFailure::new(FailureKind::Timeout, "");
+    }
+    if has(&["CONNECT_FAILED", "CONNECT_TRANSPORT_FAILED", "KDC_UNREACHABLE"]) {
+        return SessionFailure::new(FailureKind::Network, "the server could not be reached");
+    }
+    if has(&["TARGET_BOOTING"]) {
+        return SessionFailure::new(FailureKind::Protocol, "the server is still starting");
+    }
+    if has(&["SERVER_DENIED"]) {
+        return SessionFailure::new(FailureKind::Protocol, "the server refused the connection");
+    }
+    SessionFailure::new(FailureKind::Protocol, name)
+}
+
+fn apply_input(client: &mut RdpClient, input: RdpInput) {
+    const DOWN: u16 = 0x8000;
+    const MOVE: u16 = 0x0800;
+    match input {
+        RdpInput::Key {
+            scancode,
+            extended,
+            down,
+        } => client.send_key(scancode, extended, down),
+        RdpInput::Unicode { code, down } => client.send_unicode(code, down),
+        RdpInput::MouseMove { x, y } => client.send_mouse(MOVE, x, y),
+        RdpInput::MouseButton { button, down, x, y } => {
+            let mut flags = match button {
+                MouseButton::Left => 0x1000,
+                MouseButton::Right => 0x2000,
+                MouseButton::Middle => 0x4000,
+            };
+            if down {
+                flags |= DOWN;
+            }
+            client.send_mouse(flags, x, y);
+        }
+        RdpInput::Wheel {
+            delta,
+            horizontal,
+            x,
+            y,
+        } => client.send_mouse(wheel_flags(delta, horizontal), x, y),
+        RdpInput::ReleaseAll => client.release_all(),
+    }
+}
+
+fn send_status(events: &mpsc::Sender<EngineEvent>, status: SessionStatus) {
+    let _ = events.blocking_send(EngineEvent::Status(status));
+}
+
+fn thread_main(
+    engine: RdpEngine,
+    session_id: SessionId,
+    events: mpsc::Sender<EngineEvent>,
+    inputs: std_mpsc::Receiver<RdpInput>,
+    cancelled: Arc<AtomicBool>,
+    cancel: CancellationToken,
+    controls: Arc<Mutex<Controls>>,
+) {
+    let request: RdpConnectRequest = engine.request;
+    let config_dir = request.config_dir.to_string_lossy().into_owned();
+    let timeout_ms = u32::try_from(request.connect_timeout.as_millis()).unwrap_or(u32::MAX);
+    let config = ClientConfig {
+        host: &request.host,
+        port: request.port,
+        username: &request.username,
+        password: request.password.expose(),
+        domain: &request.domain,
+        width: request.width,
+        height: request.height,
+        security: security(request.security),
+        tcp_timeout_ms: timeout_ms,
+        config_dir: &config_dir,
+    };
+    let callbacks = Callbacks {
+        session_id,
+        host: request.host.clone(),
+        port: request.port,
+        frame: engine.frame,
+        signal: engine.signal,
+        events: events.clone(),
+        verifier: engine.verifier,
+        runtime: engine.runtime,
+        cancel,
+    };
+    let mut client = match RdpClient::new(&config, Box::new(callbacks)) {
+        Ok(client) => client,
+        Err(err) => {
+            send_status(
+                &events,
+                SessionStatus::Failed(SessionFailure::new(FailureKind::Internal, err.to_string())),
+            );
+            return;
+        }
+    };
+    {
+        let mut controls = controls.lock().unwrap_or_else(PoisonError::into_inner);
+        controls.abort = Some(client.abort_handle());
+        controls.wake = Some(client.wake_handle());
+    }
+    // A cancellation that happened before the handles were published.
+    if cancelled.load(Ordering::SeqCst) {
+        drop(controls.lock().map(|mut c| *c = Controls::default()));
+        return;
+    }
+
+    match client.connect() {
+        Ok(()) => {}
+        Err(err) => {
+            if !cancelled.load(Ordering::SeqCst) {
+                info!(session = %session_id, error = %err.name, "rdp connection failed");
+                send_status(&events, SessionStatus::Failed(map_connect_error(&err)));
+            }
+            drop(controls.lock().map(|mut c| *c = Controls::default()));
+            return;
+        }
+    }
+    info!(session = %session_id, "rdp session connected");
+    send_status(&events, SessionStatus::Connected);
+
+    loop {
+        if cancelled.load(Ordering::SeqCst) {
+            break;
+        }
+        while let Ok(input) = inputs.try_recv() {
+            apply_input(&mut client, input);
+        }
+        match client.process(PROCESS_TIMEOUT_MS) {
+            ProcessOutcome::Running => {}
+            ProcessOutcome::Disconnected(reason) => {
+                if !cancelled.load(Ordering::SeqCst) {
+                    info!(session = %session_id, reason = ?reason, "rdp session ended by server or network");
+                    send_status(&events, SessionStatus::Disconnected);
+                }
+                break;
+            }
+        }
+    }
+    // Forbid aborts/wakes, then disconnect and free native resources.
+    drop(controls.lock().map(|mut c| *c = Controls::default()));
+    drop(client);
+    debug!(session = %session_id, "rdp thread finished");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn err(name: &str) -> ConnectError {
+        ConnectError {
+            code: 1,
+            name: name.into(),
+            certificate_rejected: false,
+            credentials_required: false,
+        }
+    }
+
+    #[test]
+    fn errors_are_categorized() {
+        assert_eq!(
+            map_connect_error(&err("FREERDP_ERROR_AUTHENTICATION_FAILED")).kind,
+            FailureKind::Authentication
+        );
+        assert_eq!(
+            map_connect_error(&err("FREERDP_ERROR_CONNECT_LOGON_FAILURE")).kind,
+            FailureKind::Authentication
+        );
+        assert_eq!(
+            map_connect_error(&err("FREERDP_ERROR_DNS_NAME_NOT_FOUND")).kind,
+            FailureKind::Dns
+        );
+        assert_eq!(
+            map_connect_error(&err("FREERDP_ERROR_CONNECT_FAILED")).kind,
+            FailureKind::Network
+        );
+        assert_eq!(
+            map_connect_error(&err("ERRCONNECT_TLS_CONNECT_FAILED")).kind,
+            FailureKind::Protocol
+        );
+        assert_eq!(
+            map_connect_error(&err("ERRCONNECT_CONNECT_TRANSPORT_FAILED")).kind,
+            FailureKind::Network
+        );
+        assert_eq!(
+            map_connect_error(&err("ERRCONNECT_ACTIVATION_TIMEOUT")).kind,
+            FailureKind::Timeout
+        );
+        let mut rejected = err("FREERDP_ERROR_TLS_CONNECT_FAILED");
+        rejected.certificate_rejected = true;
+        assert_eq!(map_connect_error(&rejected).kind, FailureKind::Certificate);
+        let mut missing = err("FREERDP_ERROR_CONNECT_CANCELLED");
+        missing.credentials_required = true;
+        assert_eq!(map_connect_error(&missing).kind, FailureKind::Credentials);
+    }
+}

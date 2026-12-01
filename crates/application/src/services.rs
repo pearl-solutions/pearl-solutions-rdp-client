@@ -1,0 +1,760 @@
+//! Application services used by the presentation layer.
+//!
+//! Every method that touches storage, the credential store, the file system
+//! or the network is `async` and must be run on the Tokio runtime (never on
+//! the UI thread). Blocking work goes through `spawn_blocking`.
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use credentials::{CredentialError, CredentialKey, CredentialStore};
+use domain::{
+    ConnectionGroup, ConnectionOptions, ConnectionProfile, GroupId, ProfileDraft, ProfileId, Protocol,
+    SecretString, SessionId, SessionStatus, SshAuthMethod, ValidationError,
+};
+use protocol_api::{FrameBuffer, RenderSignal, SessionSurface};
+use session_manager::{
+    ManagerError, OpenSession, SESSION_EVENT_CAPACITY, SessionEvent, SessionManager, SessionManagerConfig,
+};
+use sftp_engine::{Listing, SftpClient, SftpError};
+use ssh_engine::SshChannels;
+use storage::{KnownHost, StorageError, Store};
+use terminal_engine::TerminalEmulator;
+use time::OffsetDateTime;
+use tokio::runtime::Handle;
+use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
+use tracing::{info, warn};
+
+use crate::config::AppConfig;
+use crate::events::{APP_EVENT_CAPACITY, AppEvent, TransferId};
+use crate::factories::{RdpFactory, SshFactory, TypedSecrets};
+use crate::import_export::{self, ImportError};
+use crate::trust::{PromptId, TrustDecision, TrustHandle, TrustService};
+
+/// Default terminal size before the view reports its real size.
+const INITIAL_COLS: u16 = 80;
+const INITIAL_ROWS: u16 = 24;
+
+/// Application-level errors (displayable, without secrets).
+#[derive(Debug, thiserror::Error)]
+pub enum AppError {
+    /// Validation failed.
+    #[error("{0}")]
+    Validation(#[from] ValidationError),
+    /// Storage failed.
+    #[error("storage error: {0}")]
+    Storage(String),
+    /// Credential store failed.
+    #[error("{0}")]
+    Credentials(#[from] CredentialError),
+    /// Unknown profile, group or session.
+    #[error("not found")]
+    NotFound,
+    /// The session manager refused the operation.
+    #[error("{0}")]
+    Session(#[from] ManagerError),
+    /// Credentials must be provided before connecting.
+    #[error("credentials are required")]
+    NeedsCredentials(CredentialNeed),
+    /// Import failed.
+    #[error("{0}")]
+    Import(#[from] ImportError),
+    /// Local file error.
+    #[error("file error: {0}")]
+    Io(std::io::ErrorKind),
+    /// SFTP error.
+    #[error("{0}")]
+    Sftp(#[from] SftpError),
+    /// Feature not available.
+    #[error("{0}")]
+    Unsupported(&'static str),
+    /// Internal error.
+    #[error("internal error")]
+    Internal,
+}
+
+impl From<StorageError> for AppError {
+    fn from(err: StorageError) -> Self {
+        match err {
+            StorageError::Invalid(v) => AppError::Validation(v),
+            StorageError::NotFound => AppError::NotFound,
+            other => AppError::Storage(other.to_string()),
+        }
+    }
+}
+
+/// What must be asked before connecting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CredentialNeed {
+    /// Nothing.
+    None,
+    /// A password.
+    Password,
+    /// A user name and a password (RDP profile without user name).
+    UsernameAndPassword,
+    /// The private key passphrase.
+    KeyPassphrase,
+}
+
+/// Credentials typed by the user at connection time.
+#[derive(Debug, Default, Clone)]
+pub struct ConnectCredentials {
+    /// User name override (RDP profiles without user name).
+    pub username: Option<String>,
+    /// Password or key passphrase.
+    pub secret: Option<SecretString>,
+    /// Save the secret in the OS credential store.
+    pub remember: bool,
+}
+
+/// How to change a profile's saved secret.
+#[derive(Debug, Clone)]
+pub enum SecretUpdate {
+    /// Keep the current state.
+    Keep,
+    /// Store a new secret.
+    Set(SecretString),
+    /// Delete the saved secret.
+    Clear,
+}
+
+/// Profiles and groups.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Catalog {
+    /// Profiles sorted by name.
+    pub profiles: Vec<ConnectionProfile>,
+    /// Groups sorted by name.
+    pub groups: Vec<ConnectionGroup>,
+}
+
+/// Result of an import.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImportReport {
+    /// Profiles imported.
+    pub imported: usize,
+    /// Groups imported.
+    pub groups: usize,
+    /// Profiles given a new identifier because of a conflict.
+    pub renamed_ids: usize,
+    /// Invalid entries skipped, with reasons.
+    pub rejected: Vec<(usize, String)>,
+}
+
+/// Local directories used by the application.
+#[derive(Debug, Clone)]
+pub struct AppPaths {
+    /// Private FreeRDP configuration directory.
+    pub freerdp_dir: PathBuf,
+    /// Default download directory for SFTP.
+    pub downloads_dir: PathBuf,
+}
+
+struct Inner {
+    store: Arc<Mutex<Store>>,
+    credentials: Arc<dyn CredentialStore>,
+    sessions: SessionManager,
+    trust: Arc<TrustService>,
+    runtime: Handle,
+    paths: AppPaths,
+    app_events: mpsc::Sender<AppEvent>,
+    session_profiles: Mutex<HashMap<SessionId, ProfileId>>,
+    sftp: tokio::sync::Mutex<HashMap<SessionId, Arc<SftpClient>>>,
+    next_transfer: AtomicU64,
+    shutdown: CancellationToken,
+}
+
+/// Application services. Cheap to clone.
+#[derive(Clone)]
+pub struct Services {
+    inner: Arc<Inner>,
+}
+
+/// Receivers for the presentation layer.
+pub struct EventStreams {
+    /// Session lifecycle and output notifications.
+    pub sessions: mpsc::Receiver<SessionEvent>,
+    /// Trust prompts and transfer progress.
+    pub app: mpsc::Receiver<AppEvent>,
+}
+
+impl Services {
+    /// Builds the services. Must be called from within the Tokio runtime
+    /// referenced by `runtime` or with it entered.
+    pub fn new(
+        config: &AppConfig,
+        store: Store,
+        credentials: Arc<dyn CredentialStore>,
+        paths: AppPaths,
+        runtime: Handle,
+    ) -> (Self, EventStreams) {
+        let (manager_tx, mut manager_rx) = mpsc::channel(SESSION_EVENT_CAPACITY);
+        let (ui_session_tx, ui_session_rx) = mpsc::channel(SESSION_EVENT_CAPACITY);
+        let (app_tx, app_rx) = mpsc::channel(APP_EVENT_CAPACITY);
+        let store = Arc::new(Mutex::new(store));
+        let sessions = SessionManager::new(
+            SessionManagerConfig {
+                max_sessions: config.limits.max_sessions,
+                stop_timeout: Duration::from_secs(config.limits.stop_timeout_secs),
+            },
+            manager_tx,
+            runtime.clone(),
+        );
+        let trust = TrustService::new(
+            Arc::clone(&store),
+            app_tx.clone(),
+            Duration::from_secs(config.limits.prompt_timeout_secs),
+        );
+        let services = Self {
+            inner: Arc::new(Inner {
+                store,
+                credentials,
+                sessions,
+                trust,
+                runtime: runtime.clone(),
+                paths,
+                app_events: app_tx,
+                session_profiles: Mutex::new(HashMap::new()),
+                sftp: tokio::sync::Mutex::new(HashMap::new()),
+                next_transfer: AtomicU64::new(1),
+                shutdown: CancellationToken::new(),
+            }),
+        };
+
+        // Forward session events to the UI, applying side effects first.
+        let this = services.clone();
+        runtime.spawn(async move {
+            while let Some(event) = manager_rx.recv().await {
+                this.on_session_event(&event).await;
+                if ui_session_tx.send(event).await.is_err() {
+                    break;
+                }
+            }
+        });
+        (
+            services,
+            EventStreams {
+                sessions: ui_session_rx,
+                app: app_rx,
+            },
+        )
+    }
+
+    /// The session manager (non-blocking operations: input, resize,
+    /// disconnect, reconnect, close).
+    pub fn sessions(&self) -> &SessionManager {
+        &self.inner.sessions
+    }
+
+    /// The Tokio runtime running the services.
+    pub fn runtime(&self) -> &Handle {
+        &self.inner.runtime
+    }
+
+    async fn on_session_event(&self, event: &SessionEvent) {
+        match event {
+            SessionEvent::StatusChanged {
+                id,
+                status: SessionStatus::Connected,
+            } => {
+                let profile = self
+                    .inner
+                    .session_profiles
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .get(id)
+                    .copied();
+                if let Some(profile) = profile {
+                    let now = OffsetDateTime::now_utc();
+                    let _ = self
+                        .blocking(move |store| store.touch_last_connected(profile, now))
+                        .await;
+                }
+            }
+            SessionEvent::StatusChanged { id, status } if !status.is_active() => {
+                self.inner.sftp.lock().await.remove(id);
+            }
+            SessionEvent::Removed { id } => {
+                self.inner.sftp.lock().await.remove(id);
+                self.inner
+                    .session_profiles
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .remove(id);
+            }
+            _ => {}
+        }
+    }
+
+    async fn blocking<T: Send + 'static>(
+        &self,
+        f: impl FnOnce(&mut Store) -> Result<T, StorageError> + Send + 'static,
+    ) -> Result<T, AppError> {
+        let store = Arc::clone(&self.inner.store);
+        tokio::task::spawn_blocking(move || {
+            let mut store = store.lock().unwrap_or_else(PoisonError::into_inner);
+            f(&mut store)
+        })
+        .await
+        .map_err(|_| AppError::Internal)?
+        .map_err(AppError::from)
+    }
+
+    async fn credentials<T: Send + 'static>(
+        &self,
+        f: impl FnOnce(&dyn CredentialStore) -> Result<T, CredentialError> + Send + 'static,
+    ) -> Result<T, AppError> {
+        let store = Arc::clone(&self.inner.credentials);
+        tokio::task::spawn_blocking(move || f(store.as_ref()))
+            .await
+            .map_err(|_| AppError::Internal)?
+            .map_err(AppError::from)
+    }
+
+    // ----- profiles -------------------------------------------------------
+
+    /// Loads profiles and groups.
+    pub async fn load(&self) -> Result<Catalog, AppError> {
+        self.blocking(|store| {
+            Ok(Catalog {
+                profiles: store.list_profiles()?,
+                groups: store.list_groups()?,
+            })
+        })
+        .await
+    }
+
+    async fn profile(&self, id: ProfileId) -> Result<ConnectionProfile, AppError> {
+        self.blocking(move |store| store.get_profile(id))
+            .await?
+            .ok_or(AppError::NotFound)
+    }
+
+    /// Creates (`id = None`) or updates a profile, and updates its saved
+    /// secret in the OS credential store.
+    pub async fn save_profile(
+        &self,
+        id: Option<ProfileId>,
+        draft: ProfileDraft,
+        secret: SecretUpdate,
+    ) -> Result<ConnectionProfile, AppError> {
+        let now = OffsetDateTime::now_utc();
+        let mut profile = match id {
+            Some(id) => {
+                let mut profile = self.profile(id).await?;
+                draft.apply_to(&mut profile, now)?;
+                profile
+            }
+            None => draft.into_new_profile(now)?,
+        };
+        let key = secret_key(&profile);
+        match secret {
+            SecretUpdate::Keep => {}
+            SecretUpdate::Set(secret) => {
+                self.credentials(move |c| c.set(key, &secret)).await?;
+                profile.has_saved_secret = true;
+            }
+            SecretUpdate::Clear => {
+                self.forget_secrets(profile.id).await?;
+                profile.has_saved_secret = false;
+            }
+        }
+        let saved = profile.clone();
+        self.blocking(move |store| store.upsert_profile(&saved)).await?;
+        info!(profile = %profile.id, "profile saved");
+        Ok(profile)
+    }
+
+    async fn forget_secrets(&self, id: ProfileId) -> Result<(), AppError> {
+        self.credentials(move |c| {
+            c.delete(CredentialKey::password(id))?;
+            c.delete(CredentialKey::key_passphrase(id))
+        })
+        .await
+    }
+
+    /// Deletes a profile and its saved secrets. Open sessions keep running.
+    pub async fn delete_profile(&self, id: ProfileId) -> Result<(), AppError> {
+        if let Err(err) = self.forget_secrets(id).await {
+            warn!(profile = %id, %err, "could not delete saved secrets");
+        }
+        self.blocking(move |store| store.delete_profile(id)).await
+    }
+
+    /// Creates or renames a group.
+    pub async fn save_group(&self, group: ConnectionGroup) -> Result<(), AppError> {
+        self.blocking(move |store| store.upsert_group(&group)).await
+    }
+
+    /// Deletes a group (its profiles become ungrouped).
+    pub async fn delete_group(&self, id: GroupId) -> Result<(), AppError> {
+        self.blocking(move |store| store.delete_group(id)).await
+    }
+
+    // ----- connections ----------------------------------------------------
+
+    /// What must be asked before connecting to `id`.
+    pub async fn credential_need(&self, id: ProfileId) -> Result<CredentialNeed, AppError> {
+        let profile = self.profile(id).await?;
+        let saved = if profile.has_saved_secret {
+            let key = secret_key(&profile);
+            self.credentials(move |c| c.get(key))
+                .await
+                .ok()
+                .flatten()
+                .is_some()
+        } else {
+            false
+        };
+        Ok(match &profile.options {
+            ConnectionOptions::Ssh(ssh) => match &ssh.auth {
+                SshAuthMethod::Password if !saved => CredentialNeed::Password,
+                SshAuthMethod::Password => CredentialNeed::None,
+                SshAuthMethod::PublicKey { key_path } => {
+                    if saved {
+                        CredentialNeed::None
+                    } else {
+                        let path = key_path.clone();
+                        let encrypted = tokio::task::spawn_blocking(move || {
+                            ssh_engine::private_key_needs_passphrase(&path)
+                        })
+                        .await
+                        .map_err(|_| AppError::Internal)?;
+                        // An unreadable key is reported by the engine with
+                        // a precise message; do not ask for a passphrase.
+                        if encrypted.unwrap_or(false) {
+                            CredentialNeed::KeyPassphrase
+                        } else {
+                            CredentialNeed::None
+                        }
+                    }
+                }
+            },
+            ConnectionOptions::Rdp(_) if profile.username.trim().is_empty() => {
+                CredentialNeed::UsernameAndPassword
+            }
+            ConnectionOptions::Rdp(_) if !saved => CredentialNeed::Password,
+            ConnectionOptions::Rdp(_) => CredentialNeed::None,
+        })
+    }
+
+    /// Opens a session for a profile. Returns immediately once the session
+    /// is created; progress arrives as session events.
+    pub async fn connect(
+        &self,
+        id: ProfileId,
+        credentials: ConnectCredentials,
+    ) -> Result<SessionId, AppError> {
+        let mut profile = self.profile(id).await?;
+        if let Some(secret) = credentials.secret.as_ref().filter(|_| credentials.remember) {
+            let key = secret_key(&profile);
+            let secret = secret.clone();
+            self.credentials(move |c| c.set(key, &secret)).await?;
+            if !profile.has_saved_secret {
+                profile.has_saved_secret = true;
+                self.blocking(move |store| store.set_has_saved_secret(id, true))
+                    .await?;
+            }
+        }
+        if let Some(username) = &credentials.username {
+            let mut draft = profile.to_draft();
+            draft.username.clone_from(username);
+            draft.validate()?;
+        }
+        let typed = TypedSecrets {
+            username: credentials.username.filter(|u| !u.trim().is_empty()),
+            secret: credentials.secret,
+        };
+        let verifier: Arc<dyn protocol_api::TrustVerifier> =
+            Arc::new(TrustHandle(Arc::clone(&self.inner.trust)));
+        let signal = Arc::new(RenderSignal::default());
+        let (surface, factory): (SessionSurface, Arc<dyn protocol_api::EngineFactory>) =
+            match &profile.options {
+                ConnectionOptions::Ssh(ssh) => {
+                    let terminal = Arc::new(Mutex::new(TerminalEmulator::new(
+                        INITIAL_COLS,
+                        INITIAL_ROWS,
+                        ssh.scrollback_lines as usize,
+                    )));
+                    let channels = SshChannels::new();
+                    let factory = SshFactory {
+                        profile_id: profile.id,
+                        host: profile.host.clone(),
+                        port: profile.port,
+                        username: profile.username.clone(),
+                        options: ssh.clone(),
+                        use_saved_secret: profile.has_saved_secret,
+                        typed: Mutex::new(typed),
+                        credentials: Arc::clone(&self.inner.credentials),
+                        terminal: Arc::clone(&terminal),
+                        signal: Arc::clone(&signal),
+                        verifier,
+                        channels: Arc::clone(&channels),
+                    };
+                    (
+                        SessionSurface::Terminal {
+                            terminal,
+                            signal,
+                            channels: Some(channels),
+                        },
+                        Arc::new(factory),
+                    )
+                }
+                ConnectionOptions::Rdp(rdp) => {
+                    if !rdp_engine::is_supported() {
+                        return Err(AppError::Unsupported(
+                            "this build does not include the RDP engine",
+                        ));
+                    }
+                    let frame = Arc::new(Mutex::new(FrameBuffer::default()));
+                    let factory = RdpFactory {
+                        profile_id: profile.id,
+                        host: profile.host.clone(),
+                        port: profile.port,
+                        username: profile.username.clone(),
+                        options: rdp.clone(),
+                        use_saved_secret: profile.has_saved_secret,
+                        typed: Mutex::new(typed),
+                        credentials: Arc::clone(&self.inner.credentials),
+                        frame: Arc::clone(&frame),
+                        signal: Arc::clone(&signal),
+                        verifier,
+                        runtime: self.inner.runtime.clone(),
+                        config_dir: self.inner.paths.freerdp_dir.clone(),
+                    };
+                    (SessionSurface::Frame { frame, signal }, Arc::new(factory))
+                }
+            };
+        let session = self.inner.sessions.open(OpenSession {
+            profile_id: profile.id,
+            title: profile.name.clone(),
+            protocol: profile.protocol(),
+            surface,
+            factory,
+        })?;
+        self.inner
+            .session_profiles
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(session, profile.id);
+        Ok(session)
+    }
+
+    /// Answers a trust prompt.
+    pub fn resolve_prompt(&self, id: PromptId, decision: TrustDecision) {
+        self.inner.trust.resolve(id, decision);
+    }
+
+    /// Trusted server identities.
+    pub async fn known_hosts(&self) -> Result<Vec<KnownHost>, AppError> {
+        self.blocking(|store| store.list_known_hosts()).await
+    }
+
+    /// Forgets the trusted identities of a host.
+    pub async fn forget_known_host(
+        &self,
+        protocol: Protocol,
+        host: String,
+        port: u16,
+    ) -> Result<(), AppError> {
+        self.blocking(move |store| store.delete_known_host(protocol, &host, port))
+            .await
+    }
+
+    // ----- import / export --------------------------------------------------
+
+    /// Exports every profile and group (never secrets) to `path`.
+    pub async fn export_to(&self, path: PathBuf) -> Result<usize, AppError> {
+        let catalog = self.load().await?;
+        let json =
+            import_export::export(&catalog.profiles, &catalog.groups).map_err(|_| AppError::Internal)?;
+        tokio::fs::write(&path, json)
+            .await
+            .map_err(|e| AppError::Io(e.kind()))?;
+        Ok(catalog.profiles.len())
+    }
+
+    /// Imports profiles from `path`.
+    pub async fn import_from(&self, path: PathBuf) -> Result<ImportReport, AppError> {
+        let meta = tokio::fs::metadata(&path)
+            .await
+            .map_err(|e| AppError::Io(e.kind()))?;
+        if meta.len() > import_export::MAX_IMPORT_BYTES as u64 {
+            return Err(ImportError::TooLarge.into());
+        }
+        let bytes = tokio::fs::read(&path).await.map_err(|e| AppError::Io(e.kind()))?;
+        let catalog = self.load().await?;
+        let existing_profiles: HashSet<_> = catalog.profiles.iter().map(|p| p.id).collect();
+        let existing_groups: HashSet<_> = catalog.groups.iter().map(|g| g.id).collect();
+        let plan = import_export::plan_import(
+            &bytes,
+            &existing_profiles,
+            &existing_groups,
+            OffsetDateTime::now_utc(),
+        )?;
+        let report = ImportReport {
+            imported: plan.profiles.len(),
+            groups: plan.groups.len(),
+            renamed_ids: plan.renamed_ids,
+            rejected: plan
+                .rejected
+                .iter()
+                .map(|r| (r.index, r.reason.clone()))
+                .collect(),
+        };
+        self.blocking(move |store| {
+            for group in &plan.groups {
+                store.upsert_group(group)?;
+            }
+            for profile in &plan.profiles {
+                store.upsert_profile(profile)?;
+            }
+            Ok(())
+        })
+        .await?;
+        info!(
+            imported = report.imported,
+            rejected = report.rejected.len(),
+            "profiles imported"
+        );
+        Ok(report)
+    }
+
+    // ----- SFTP -------------------------------------------------------------
+
+    async fn sftp_client(&self, session: SessionId) -> Result<Arc<SftpClient>, AppError> {
+        let mut cache = self.inner.sftp.lock().await;
+        if let Some(client) = cache.get(&session) {
+            return Ok(Arc::clone(client));
+        }
+        let Some(SessionSurface::Terminal {
+            channels: Some(channels),
+            ..
+        }) = self.inner.sessions.surface(session)
+        else {
+            return Err(AppError::Unsupported("SFTP is only available for SSH sessions"));
+        };
+        let stream = channels
+            .open_subsystem("sftp")
+            .await
+            .map_err(|msg| AppError::Sftp(SftpError::Protocol(msg)))?;
+        let client = Arc::new(SftpClient::connect(stream).await?);
+        cache.insert(session, Arc::clone(&client));
+        Ok(client)
+    }
+
+    async fn drop_sftp(&self, session: SessionId) {
+        self.inner.sftp.lock().await.remove(&session);
+    }
+
+    /// Lists a remote directory (home directory when `path` is `None`).
+    pub async fn sftp_list(&self, session: SessionId, path: Option<String>) -> Result<Listing, AppError> {
+        let client = self.sftp_client(session).await?;
+        let path = match path {
+            Some(path) => path,
+            None => client.home().await?,
+        };
+        match client.list(&path).await {
+            Err(SftpError::Protocol(msg)) => {
+                self.drop_sftp(session).await;
+                Err(SftpError::Protocol(msg).into())
+            }
+            other => Ok(other?),
+        }
+    }
+
+    fn progress_reporter(&self, id: TransferId) -> impl FnMut(sftp_engine::Progress) + Send + use<> {
+        let events = self.inner.app_events.clone();
+        let mut last_report = 0u64;
+        move |progress: sftp_engine::Progress| {
+            // Throttle to one event per MiB (and the final one).
+            if progress.done - last_report >= 1024 * 1024 || Some(progress.done) == progress.total {
+                last_report = progress.done;
+                let _ = events.try_send(AppEvent::TransferProgress {
+                    id,
+                    done: progress.done,
+                    total: progress.total,
+                });
+            }
+        }
+    }
+
+    /// Allocates a transfer identifier (for progress events).
+    pub fn new_transfer_id(&self) -> TransferId {
+        TransferId(self.inner.next_transfer.fetch_add(1, Ordering::Relaxed))
+    }
+
+    /// Downloads `remote_dir/name` into the downloads directory.
+    pub async fn sftp_download(
+        &self,
+        session: SessionId,
+        transfer: TransferId,
+        remote_dir: String,
+        name: String,
+    ) -> Result<PathBuf, AppError> {
+        let client = self.sftp_client(session).await?;
+        let dir = self.inner.paths.downloads_dir.clone();
+        tokio::fs::create_dir_all(&dir)
+            .await
+            .map_err(|e| AppError::Io(e.kind()))?;
+        let cancel = self.inner.shutdown.child_token();
+        Ok(client
+            .download(
+                &remote_dir,
+                &name,
+                &dir,
+                &cancel,
+                self.progress_reporter(transfer),
+            )
+            .await?)
+    }
+
+    /// Uploads a local file into `remote_dir`.
+    pub async fn sftp_upload(
+        &self,
+        session: SessionId,
+        transfer: TransferId,
+        local: PathBuf,
+        remote_dir: String,
+    ) -> Result<String, AppError> {
+        let client = self.sftp_client(session).await?;
+        let cancel = self.inner.shutdown.child_token();
+        Ok(client
+            .upload(
+                Path::new(&local),
+                &remote_dir,
+                &cancel,
+                self.progress_reporter(transfer),
+            )
+            .await?)
+    }
+
+    /// Default download directory.
+    pub fn downloads_dir(&self) -> &Path {
+        &self.inner.paths.downloads_dir
+    }
+
+    // ----- shutdown ---------------------------------------------------------
+
+    /// Cancels transfers and closes every session (bounded wait).
+    pub async fn shutdown(&self, timeout: Duration) -> bool {
+        self.inner.shutdown.cancel();
+        self.inner.sftp.lock().await.clear();
+        self.inner.sessions.shutdown(timeout).await
+    }
+}
+
+fn secret_key(profile: &ConnectionProfile) -> CredentialKey {
+    match &profile.options {
+        ConnectionOptions::Ssh(ssh) if matches!(ssh.auth, SshAuthMethod::PublicKey { .. }) => {
+            CredentialKey::key_passphrase(profile.id)
+        }
+        _ => CredentialKey::password(profile.id),
+    }
+}
+
+#[cfg(test)]
+mod tests;

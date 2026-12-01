@@ -1,0 +1,18 @@
+[package]
+name = "rm-rdp-ffi"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Minimal FreeRDP 3 FFI bindings and RAII wrappers"
+links = "freerdp3"
+
+[lib]
+name = "rdp_ffi"
+
+[dependencies]
+
+[build-dependencies]
+bindgen = "0.72"
+pkg-config = "0.3"

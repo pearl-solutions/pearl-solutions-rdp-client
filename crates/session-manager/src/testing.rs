@@ -1,0 +1,173 @@
+//! Scripted mock engine for tests (enabled with the `testing` feature).
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+
+use domain::{FailureKind, SessionFailure, SessionStatus};
+use protocol_api::{
+    BoxFuture, EngineCommand, EngineContext, EngineEvent, EngineFactory, RenderSignal, SessionEngine,
+    SessionSurface,
+};
+use terminal_engine::TerminalEmulator;
+
+/// Behaviour of a mock engine.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MockBehavior {
+    /// Connects, then echoes terminal input until cancelled. The input
+    /// `exit` makes the "server" close the session.
+    Echo,
+    /// Fails during authentication.
+    FailAuth,
+    /// Panics after connecting.
+    Panic,
+    /// Returns immediately without reporting anything.
+    Vanish,
+    /// Ignores cancellation for a long time (tests stop timeouts).
+    Hang,
+}
+
+/// Shared counters observed by tests.
+#[derive(Debug, Default)]
+pub struct MockStats {
+    /// Engines created.
+    pub created: AtomicUsize,
+    /// Engines currently running.
+    pub running: AtomicUsize,
+}
+
+/// Factory producing [`MockEngine`]s.
+pub struct MockFactory {
+    behavior: Mutex<MockBehavior>,
+    /// Counters.
+    pub stats: Arc<MockStats>,
+    terminal: Arc<Mutex<TerminalEmulator>>,
+    signal: Arc<RenderSignal>,
+}
+
+impl MockFactory {
+    /// Creates a factory.
+    pub fn new(behavior: MockBehavior) -> Arc<Self> {
+        Arc::new(Self {
+            behavior: Mutex::new(behavior),
+            stats: Arc::new(MockStats::default()),
+            terminal: Arc::new(Mutex::new(TerminalEmulator::new(80, 24, 100))),
+            signal: Arc::new(RenderSignal::default()),
+        })
+    }
+
+    /// Changes the behaviour of engines created afterwards.
+    pub fn set_behavior(&self, behavior: MockBehavior) {
+        if let Ok(mut b) = self.behavior.lock() {
+            *b = behavior;
+        }
+    }
+
+    /// Surface shared with the engines.
+    pub fn surface(&self) -> SessionSurface {
+        SessionSurface::Terminal {
+            terminal: Arc::clone(&self.terminal),
+            signal: Arc::clone(&self.signal),
+            channels: None,
+        }
+    }
+}
+
+impl EngineFactory for MockFactory {
+    fn create(&self) -> BoxFuture<'static, Result<Box<dyn SessionEngine>, SessionFailure>> {
+        let behavior = self
+            .behavior
+            .lock()
+            .map(|b| b.clone())
+            .unwrap_or(MockBehavior::Echo);
+        self.stats.created.fetch_add(1, Ordering::SeqCst);
+        let engine = MockEngine {
+            behavior,
+            stats: Arc::clone(&self.stats),
+            terminal: Arc::clone(&self.terminal),
+            signal: Arc::clone(&self.signal),
+        };
+        Box::pin(async move { Ok(Box::new(engine) as Box<dyn SessionEngine>) })
+    }
+}
+
+/// A scripted engine.
+pub struct MockEngine {
+    behavior: MockBehavior,
+    stats: Arc<MockStats>,
+    terminal: Arc<Mutex<TerminalEmulator>>,
+    signal: Arc<RenderSignal>,
+}
+
+struct RunningGuard(Arc<MockStats>);
+
+impl Drop for RunningGuard {
+    fn drop(&mut self) {
+        self.0.running.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+impl SessionEngine for MockEngine {
+    fn run(self: Box<Self>, mut ctx: EngineContext) -> BoxFuture<'static, ()> {
+        Box::pin(async move {
+            self.stats.running.fetch_add(1, Ordering::SeqCst);
+            let _guard = RunningGuard(Arc::clone(&self.stats));
+            match self.behavior {
+                MockBehavior::Vanish => return,
+                MockBehavior::Hang => {
+                    tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
+                    return;
+                }
+                _ => {}
+            }
+            for status in [
+                SessionStatus::Resolving,
+                SessionStatus::Connecting,
+                SessionStatus::Authenticating,
+            ] {
+                if !ctx.status(status).await {
+                    return;
+                }
+            }
+            if self.behavior == MockBehavior::FailAuth {
+                ctx.status(SessionStatus::Failed(SessionFailure::new(
+                    FailureKind::Authentication,
+                    "permission denied",
+                )))
+                .await;
+                return;
+            }
+            if !ctx.status(SessionStatus::Connected).await {
+                return;
+            }
+            if self.behavior == MockBehavior::Panic {
+                panic!("mock engine panic");
+            }
+            loop {
+                tokio::select! {
+                    () = ctx.cancel.cancelled() => return,
+                    command = ctx.commands.recv() => match command {
+                        None => return,
+                        Some(EngineCommand::TerminalInput(bytes)) => {
+                            if bytes == b"exit" {
+                                ctx.status(SessionStatus::Disconnected).await;
+                                return;
+                            }
+                            if let Ok(mut term) = self.terminal.lock() {
+                                term.feed(&bytes);
+                            }
+                            if self.signal.mark() {
+                                let _ = ctx.events.send(EngineEvent::OutputReady).await;
+                            }
+                        }
+                        Some(EngineCommand::TerminalResize { cols, rows }) => {
+                            if let Ok(mut term) = self.terminal.lock() {
+                                term.resize(cols, rows);
+                            }
+                        }
+                        Some(EngineCommand::Rdp(_)) => {}
+                    }
+                }
+            }
+        })
+    }
+}

@@ -1,0 +1,106 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  # Native build inputs: FreeRDP 3 (RDP engine), GPUI (X11/Wayland/fonts),
+  # libdbus (Secret Service credential store), clang for bindgen.
+  APT_PACKAGES: >-
+    pkg-config clang libclang-dev cmake
+    freerdp3-dev
+    libdbus-1-dev libssl-dev libzstd-dev
+    libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev
+    libxcb1-dev libfontconfig-dev libvulkan-dev libasound2-dev
+
+jobs:
+  fmt:
+    name: Format
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - run: cargo fmt --all -- --check
+
+  core:
+    name: Core crates (no FreeRDP, no GPUI)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install system packages
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libdbus-1-dev
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: core
+      - name: Clippy (application without the RDP engine)
+        run: cargo clippy -p rm-application -p rm-rdp-engine --no-default-features --all-targets -- -D warnings
+      - name: Tests
+        run: >-
+          cargo test --no-default-features
+          -p rm-domain -p rm-protocol-api -p rm-session-manager -p rm-terminal-engine
+          -p rm-ssh-engine -p rm-sftp-engine -p rm-storage -p rm-credentials -p rm-application
+
+  workspace:
+    name: Clippy and tests (full workspace)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install system packages
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends $APT_PACKAGES
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: workspace
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Tests
+        run: cargo test --workspace
+
+  rdp-e2e:
+    name: RDP end-to-end (FreeRDP shadow server)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install system packages
+        run: >-
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends
+          pkg-config clang libclang-dev freerdp3-dev freerdp3-shadow-x11 winpr3-utils xvfb
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: rdp-e2e
+      - name: RDP engine against a local shadow server
+        run: scripts/rdp-shadow-test.sh
+
+  deny:
+    name: Licences and advisories
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check advisories licenses sources bans
