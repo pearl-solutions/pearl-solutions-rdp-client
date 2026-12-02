@@ -16,5 +16,7 @@ Each record states context, options, decision, consequences, risks and date.
 | [0010](0010-platforms.md) | Linux x86_64 verified first; Windows/macOS pending |
 | [0011](0011-rdp-dynamic-resolution.md) | RDP desktop follows the view size through the Display Control channel |
 | [0012](0012-rdp-redirections.md) | Opt-in RDP graphics pipeline, audio playback and text clipboard; channels processed on the engine thread; devices never redirected |
-| [0013](0013-rdp-file-clipboard.md) | Opt-in RDP file copy-paste through the clipboard (stream file clipboard), file lists on the system clipboard through `rm-platform` |
+| [0013](0013-rdp-file-clipboard.md) | Opt-in RDP file copy-paste through the clipboard (stream file clipboard), file lists on the system clipboard through `pearl-platform` |
 | [0014](0014-saved-workspaces.md) | Saved workspaces (schema v2) opened explicitly, connections started one after the other; tab reordering by drag and drop |
+| [0015](0015-release-publication.md) | Tagged builds create a draft GitHub release with the three portable archives and SHA-256 sums; publication stays manual |
+| [0016](0016-product-rename.md) | Product renamed Pearl Solutions Remote Client; data directories, saved passwords and exports migrated automatically |

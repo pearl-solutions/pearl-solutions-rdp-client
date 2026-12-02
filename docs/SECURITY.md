@@ -15,7 +15,12 @@ machine or a malicious local administrator.
 - Passwords and passphrases are stored only in the OS credential store
   (`credentials` crate, `keyring` 3 with the Secret Service, Keychain and
   Credential Manager backends). Entries are named `profile:<uuid>:<kind>` under
-  the service `remote-manager`; no host or user name is used.
+  the service `pearl-solutions-remote-client`; no host or user name is used.
+  Secrets saved under the former service `remote-manager` are moved there
+  on first read and removed from the former service (ADR 0016). On macOS
+  that removal can need its own Keychain confirmation; if it is denied, the
+  former item stays until the password is forgotten or the profile
+  deleted.
 - SQLite only stores a `has_saved_secret` flag. Exports never contain secrets
   and unknown fields (e.g. a smuggled `password`) are rejected on import.
 - `SecretString` zeroizes on drop and never prints its content. Secrets typed

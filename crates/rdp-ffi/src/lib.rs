@@ -1804,7 +1804,7 @@ mod tests {
             assert_eq!(client.offer_clipboard_text(""), ClipboardOffer::Rejected);
             assert_eq!(client.take_clipboard_text(), None);
             // Files too; nothing is announced by the server yet.
-            let file = std::env::temp_dir().join(format!("rm-ffi-offer-{}", std::process::id()));
+            let file = std::env::temp_dir().join(format!("pearl-ffi-offer-{}", std::process::id()));
             std::fs::write(&file, b"x").expect("write");
             let files = collect_local_files(std::slice::from_ref(&file)).expect("collect");
             assert_eq!(client.offer_clipboard_files(files), ClipboardOffer::Pending);

@@ -32,7 +32,7 @@ macro_rules! platforms {
     }
 }
 
-// PATCH(remote-manager): recent `libc` releases no longer export `ENOATTR`
+// PATCH(pearl-solutions-remote-client): recent `libc` releases no longer export `ENOATTR`
 // on Linux/Android, where the kernel reports a missing attribute as
 // `ENODATA`. Define the constant per OS instead of inside the macro.
 #[cfg(any(target_os = "linux", target_os = "android"))]

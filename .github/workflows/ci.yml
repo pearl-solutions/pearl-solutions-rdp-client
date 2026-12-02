@@ -52,12 +52,12 @@ jobs:
         with:
           key: core
       - name: Clippy (application without the RDP engine)
-        run: cargo clippy -p rm-application -p rm-rdp-engine --no-default-features --all-targets -- -D warnings
+        run: cargo clippy -p pearl-application -p pearl-rdp-engine --no-default-features --all-targets -- -D warnings
       - name: Tests
         run: >-
           cargo test --no-default-features
-          -p rm-domain -p rm-protocol-api -p rm-session-manager -p rm-terminal-engine
-          -p rm-ssh-engine -p rm-sftp-engine -p rm-storage -p rm-credentials -p rm-application
+          -p pearl-domain -p pearl-protocol-api -p pearl-session-manager -p pearl-terminal-engine
+          -p pearl-ssh-engine -p pearl-sftp-engine -p pearl-storage -p pearl-credentials -p pearl-application
 
   workspace:
     name: Clippy and tests (full workspace)

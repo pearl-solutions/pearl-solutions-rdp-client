@@ -444,7 +444,7 @@ async fn missing_key_file_is_a_credentials_failure() {
     let mut run = start_engine(
         server.port,
         SshAuth::PrivateKey {
-            path: PathBuf::from("/nonexistent/remote-manager-test-key"),
+            path: PathBuf::from("/nonexistent/pearl-solutions-remote-client-test-key"),
             passphrase: None,
         },
         Verifier::new(TrustOutcome::Trusted),

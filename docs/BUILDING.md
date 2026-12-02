@@ -29,8 +29,8 @@ sudo apt-get install -y pkg-config clang libclang-dev cmake freerdp3-dev libdbus
 #### Portable folder
 
 `scripts/package-linux.sh` builds the release binary and writes
-`dist/remote-manager-<version>-linux-<arch>/` and a `.tar.gz` of it: the
-binary, `remote-manager.desktop`, the Pearl icons (hicolor sizes 32 to 512),
+`dist/pearl-solutions-remote-client-<version>-linux-<arch>/` and a `.tar.gz` of it: the
+binary, `pearl-solutions-remote-client.desktop`, the Pearl icons (hicolor sizes 32 to 512),
 the licence and a README with the per-user install commands. Shared
 libraries (FreeRDP 3, Vulkan, fontconfig, xkbcommon, X11/Wayland) are not
 bundled: the target system must provide them, so a build made on Ubuntu
@@ -40,10 +40,10 @@ script has not been run yet (written on Windows).
 ### Building without FreeRDP
 
 ```bash
-cargo build -p rm-application --no-default-features
+cargo build -p pearl-application --no-default-features
 ```
 
-The `rdp` feature of `remote-manager` and `rm-application` (enabled by default)
+The `rdp` feature of `pearl-solutions-remote-client` and `pearl-application` (enabled by default)
 links FreeRDP. Without it, RDP profiles can be edited but connecting reports
 "not supported".
 
@@ -73,20 +73,20 @@ rustup default stable
   `runtime_shaders` feature, which compiles the shaders when the app starts:
 
   ```bash
-  cargo build -p rm-ui -p remote-manager --release --features gpui/runtime_shaders
+  cargo build -p pearl-ui -p pearl-solutions-remote-client --release --features gpui/runtime_shaders
   cargo clippy --workspace --all-targets --features gpui/runtime_shaders -- -D warnings
   cargo test --workspace --features gpui/runtime_shaders
   ```
 
-  Then start `target/release/remote-manager`. `gpui` is not a direct
-  dependency of `remote-manager`, so `rm-ui` must be selected too for the
+  Then start `target/release/pearl-solutions-remote-client`. `gpui` is not a direct
+  dependency of `pearl-solutions-remote-client`, so `pearl-ui` must be selected too for the
   feature flag to apply. Only the `runtime_shaders` path
   was verified; the Xcode path was not.
 
 #### App bundle
 
-`scripts/package-macos.sh` builds `Remote Manager.app` and a zip of it in
-`dist/` (`remote-manager-<version>-macos-<arch>`), with the Pearl icon
+`scripts/package-macos.sh` builds `Pearl Solutions Remote Client.app` and a zip of it in
+`dist/` (`pearl-solutions-remote-client-<version>-macos-<arch>`), with the Pearl icon
 (`assets/brand/icon.icns`) and `assets/macos/Info.plist`.
 
 - `--runtime-shaders` builds with `gpui/runtime_shaders`. This is selected
@@ -100,7 +100,7 @@ rustup default stable
 - The bundle is ad-hoc signed and not notarized, so Gatekeeper warns on
   other Macs. This script has not been run on a Mac yet.
 
-Data directory: `~/Library/Application Support/com.PearlSolutions.RemoteManager/`
+Data directory: `~/Library/Application Support/com.PearlSolutions.RemoteClient/`
 (database, `logs/`, private FreeRDP directory).
 
 Not verified on macOS: real SSH/RDP connections, Keychain storage in a desktop
@@ -132,7 +132,7 @@ $env:PKG_CONFIG = "$v\tools\pkgconf\pkgconf.exe"
 $env:PKG_CONFIG_PATH = "$v\lib\pkgconfig"
 $env:LIBCLANG_PATH = "C:\Program Files\LLVM\bin"
 $env:Path = "$env:LOCALAPPDATA\bin\NASM;$v\bin;$env:Path"
-cargo run -p remote-manager
+cargo run -p pearl-solutions-remote-client
 ```
 
 - `$v\bin` must be on `PATH` at run time: it holds the FreeRDP, WinPR and
@@ -150,8 +150,8 @@ cargo run -p remote-manager
 ```
 
 The script builds the release binary and writes
-`dist\remote-manager-<version>-windows-x86_64\` and a zip of it:
-`remote-manager.exe` (Pearl icon and version information embedded by
+`dist\pearl-solutions-remote-client-<version>-windows-x86_64\` and a zip of it:
+`pearl-solutions-remote-client.exe` (Pearl icon and version information embedded by
 `crates/app/build.rs`), the vcpkg DLLs (FreeRDP, WinPR, OpenSSL, zlib,
 cJSON) and their licence notices in `licenses\`. Release builds open no
 console window; diagnostics go to the log files. Pass `-VcpkgInstalled` when
@@ -167,9 +167,54 @@ verified).
 The `Package` workflow (`.github/workflows/package.yml`) builds the three
 portable archives on GitHub runners: Windows x86_64 (FreeRDP from vcpkg at a
 pinned commit), Linux x86_64 (Ubuntu 24.04 packages) and macOS arm64
-(Homebrew). Start it from the Actions tab or by pushing a `v*` tag; the
-archives are attached to the run as artifacts. Each job runs the platform
-script above. No installer, signing or notarization yet (`PLAN.md` §12).
+(Homebrew). Each job runs the platform script above. No installer, signing
+or notarization yet (`PLAN.md` §12).
+
+- **From the Actions tab** (`Run workflow`): the archives are attached to the
+  run as artifacts (test builds; nothing is published, even when the run is
+  started on a tag).
+- **From a `v*` tag**: the archives are also attached to a **draft** GitHub
+  release (ADR 0015).
+
+The `CI` workflow is separate: it runs formatting, Clippy and the tests on
+every pull request and every push to `main`, and never builds release
+archives.
+
+### Publishing a release
+
+The full guide, from merged pull requests to the downloadable release
+(versioning, troubleshooting, what users download), is
+[`RELEASING.md`](RELEASING.md). In short:
+
+1. Merge the changes into `main` through pull requests (CI green).
+2. Set the new version in `[workspace.package]` of `Cargo.toml` (for
+   example `0.2.0`; a pre-release is `0.2.0-rc.1`), update `Cargo.lock`
+   with `cargo check`, and merge that change.
+3. Tag the merged commit and push the tag:
+
+   ```bash
+   git checkout main && git pull
+   git tag v0.2.0
+   git push origin v0.2.0
+   ```
+
+4. The `Package` workflow checks that the tag is `v` followed by the
+   `Cargo.toml` version (`scripts/check-release-version.sh`; a mismatch
+   stops the run before any build), builds the three archives, computes
+   `SHA256SUMS.txt`, and creates a draft release `v0.2.0` with the four
+   files and notes generated from the merged pull requests. Pre-release
+   tags (with `-`) create a pre-release. If any platform fails, no release
+   is created. Re-running the workflow replaces the files of the draft; once
+   the release is published, a re-run fails instead of changing its files
+   (publish a new version to ship new builds).
+5. Download one archive from the draft, try it, edit the notes if needed,
+   then **Publish release**.
+
+The archives are not signed: Windows SmartScreen and macOS Gatekeeper warn
+on first launch. The Linux archive and, by default, the macOS bundle need
+FreeRDP 3 installed on the target machine (see the platform sections
+above). Releases of a private repository are only visible to people with
+access to it.
 
 ## Branding
 
@@ -188,12 +233,12 @@ Linux folder. The colours of the interface are in `crates/ui/src/theme.rs`.
 ## Build and run
 
 ```bash
-cargo run -p remote-manager --release
+cargo run -p pearl-solutions-remote-client --release
 ```
 
-Data directory (Linux): `~/.local/share/remotemanager/` (database, logs,
-private FreeRDP directory). Configuration: `~/.config/remotemanager/config.toml`.
-Log filter override: `REMOTE_MANAGER_LOG=debug`.
+Data directory (Linux): `~/.local/share/remoteclient/` (database, logs,
+private FreeRDP directory). Configuration: `~/.config/remoteclient/config.toml`.
+Log filter override: `PEARL_REMOTE_CLIENT_LOG=debug`.
 
 ## Checks
 

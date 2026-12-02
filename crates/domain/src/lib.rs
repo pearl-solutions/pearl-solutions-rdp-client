@@ -1,4 +1,4 @@
-//! Core domain types for Remote Manager.
+//! Core domain types for Pearl Solutions Remote Client.
 //!
 //! This crate is deliberately independent of GPUI, Tokio, FreeRDP and storage.
 //! It defines identifiers, connection profiles and their validation rules,

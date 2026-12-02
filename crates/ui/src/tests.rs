@@ -39,7 +39,7 @@ fn wait_until(
 
 /// Private temporary directory of a test (removed by `Harness::shutdown`).
 fn harness_dir(name: &str) -> PathBuf {
-    std::env::temp_dir().join(format!("rm-ui-{name}-{}", std::process::id()))
+    std::env::temp_dir().join(format!("pearl-ui-{name}-{}", std::process::id()))
 }
 
 /// Services, app state and one root window, wired as in `run`.

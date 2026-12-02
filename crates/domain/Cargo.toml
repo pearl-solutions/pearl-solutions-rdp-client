@@ -1,5 +1,5 @@
 [package]
-name = "rm-domain"
+name = "pearl-domain"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

@@ -13,8 +13,8 @@ usage() {
 Usage: $(basename "${BASH_SOURCE[0]}") [--out-dir DIR]
 
 Builds the Linux release binary and writes:
-  DIR/remote-manager-VERSION-linux-ARCH/        portable folder
-  DIR/remote-manager-VERSION-linux-ARCH.tar.gz  archive
+  DIR/pearl-solutions-remote-client-VERSION-linux-ARCH/        portable folder
+  DIR/pearl-solutions-remote-client-VERSION-linux-ARCH.tar.gz  archive
 
 Options:
   --out-dir DIR   output directory (default: $REPO/dist)
@@ -85,18 +85,18 @@ if [[ -z "$VERSION" ]]; then
 fi
 
 ARCH="$(uname -m)"
-NAME="remote-manager-$VERSION-linux-$ARCH"
+NAME="pearl-solutions-remote-client-$VERSION-linux-$ARCH"
 STAGE="$OUT/$NAME"
 
 # Build.
-(cd "$REPO" && cargo build --release -p remote-manager)
+(cd "$REPO" && cargo build --release -p pearl-solutions-remote-client)
 
 # Stage the portable folder.
 rm -rf "$STAGE"
 mkdir -p "$STAGE"
 
-install -m 755 "$REPO/target/release/remote-manager" "$STAGE/remote-manager"
-cp "$REPO/assets/linux/remote-manager.desktop" "$STAGE/remote-manager.desktop"
+install -m 755 "$REPO/target/release/pearl-solutions-remote-client" "$STAGE/pearl-solutions-remote-client"
+cp "$REPO/assets/linux/pearl-solutions-remote-client.desktop" "$STAGE/pearl-solutions-remote-client.desktop"
 
 for size in 32 48 64 128 256 512; do
     src="$REPO/assets/brand/icon-$size.png"
@@ -105,29 +105,35 @@ for size in 32 48 64 128 256 512; do
     fi
     dest_dir="$STAGE/icons/hicolor/${size}x${size}/apps"
     mkdir -p "$dest_dir"
-    cp "$src" "$dest_dir/remote-manager.png"
+    cp "$src" "$dest_dir/pearl-solutions-remote-client.png"
 done
 
 mkdir -p "$STAGE/licenses"
-cp "$REPO/LICENSE" "$STAGE/licenses/remote-manager.txt"
+cp "$REPO/LICENSE" "$STAGE/licenses/pearl-solutions-remote-client.txt"
 
 cat > "$STAGE/README.txt" <<EOF
-Remote Manager ${VERSION} (Linux)
+Pearl Solutions Remote Client ${VERSION} (Linux)
 
 Run:
-  ./remote-manager
+  ./pearl-solutions-remote-client
 
 Shared libraries are not bundled. The system must provide FreeRDP 3
 (libfreerdp3, libfreerdp-client3, libwinpr3), a Vulkan driver, fontconfig,
 xkbcommon and X11 or Wayland. To list missing libraries:
-  ldd ./remote-manager | grep "not found"
+  ldd ./pearl-solutions-remote-client | grep "not found"
 
 Saved passwords use the Secret Service (GNOME Keyring, KeePassXC...).
 Without it, passwords are asked at each connection.
 
+Upgrading from Remote Manager (the former name): the first start moves
+your profiles, settings and saved passwords to the new names. Then remove
+the former launcher so it is not started by mistake:
+  rm -f ~/.local/bin/remote-manager ~/.local/share/applications/remote-manager.desktop
+  find ~/.local/share/icons -name remote-manager.png -delete
+
 Optional desktop entry and icon (per user):
-  install -Dm755 remote-manager ~/.local/bin/remote-manager
-  install -Dm644 remote-manager.desktop ~/.local/share/applications/remote-manager.desktop
+  install -Dm755 pearl-solutions-remote-client ~/.local/bin/pearl-solutions-remote-client
+  install -Dm644 pearl-solutions-remote-client.desktop ~/.local/share/applications/pearl-solutions-remote-client.desktop
   cp -r icons ~/.local/share/
 EOF
 

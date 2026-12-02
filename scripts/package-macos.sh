@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds "Remote Manager.app" and a zip of it for the current Mac architecture.
+# Builds "Pearl Solutions Remote Client.app" and a zip of it for the current Mac architecture.
 #
 # Not an installer: the bundle is ad-hoc signed only and not notarized (see
 # PLAN.md section 12). Requires the toolchain described in docs/BUILDING.md.
@@ -113,35 +113,35 @@ fi
 cd "$repo"
 if [ "$runtime_shaders" -eq 1 ]; then
     echo "Building with gpui/runtime_shaders (Metal shaders compiled at app start)."
-    cargo build --release -p rm-ui -p remote-manager --features gpui/runtime_shaders
+    cargo build --release -p pearl-ui -p pearl-solutions-remote-client --features gpui/runtime_shaders
 else
-    cargo build --release -p remote-manager
+    cargo build --release -p pearl-solutions-remote-client
 fi
 
-binary="$repo/target/release/remote-manager"
+binary="$repo/target/release/pearl-solutions-remote-client"
 [ -f "$binary" ] || die "built binary not found: $binary"
 
 # Stage the bundle.
-name="remote-manager-$version-macos-$arch"
+name="pearl-solutions-remote-client-$version-macos-$arch"
 stage="$out_dir/$name"
-app="$stage/Remote Manager.app"
+app="$stage/Pearl Solutions Remote Client.app"
 zip="$out_dir/$name.zip"
 
 rm -rf "$stage"
 rm -f "$zip"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources/licenses"
 
-cp "$binary" "$app/Contents/MacOS/remote-manager"
-chmod 755 "$app/Contents/MacOS/remote-manager"
+cp "$binary" "$app/Contents/MacOS/pearl-solutions-remote-client"
+chmod 755 "$app/Contents/MacOS/pearl-solutions-remote-client"
 sed "s/@VERSION@/$version/g" "$plist_template" > "$app/Contents/Info.plist"
 cp "$icon" "$app/Contents/Resources/AppIcon.icns"
-cp "$repo/LICENSE" "$app/Contents/Resources/licenses/remote-manager.txt"
+cp "$repo/LICENSE" "$app/Contents/Resources/licenses/pearl-solutions-remote-client.txt"
 
 # Native libraries.
 if [ "$bundle_dylibs" -eq 1 ]; then
     echo "Bundling FreeRDP and its dependencies into Contents/Frameworks."
     dylibbundler --overwrite-dir --bundle-deps \
-        --fix-file "$app/Contents/MacOS/remote-manager" \
+        --fix-file "$app/Contents/MacOS/pearl-solutions-remote-client" \
         --dest-dir "$app/Contents/Frameworks" \
         --install-path "@executable_path/../Frameworks/"
     echo "WARNING: Homebrew's FreeRDP dependency closure can include libraries under"

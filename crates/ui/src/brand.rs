@@ -7,10 +7,15 @@ use std::sync::{Arc, LazyLock};
 
 use gpui::{Image, ImageFormat, Img, ObjectFit, img, prelude::*, px};
 
-/// Product name.
-pub const PRODUCT: &str = "Remote Manager";
+/// Product name (window titles, dialogs).
+pub const PRODUCT: &str = "Pearl Solutions Remote Client";
+/// Product name without the company, shown next to [`COMPANY`].
+pub const PRODUCT_SHORT: &str = "Remote Client";
 /// Publisher.
 pub const COMPANY: &str = "Pearl Solutions";
+/// Application identifier: Wayland/X11 app id, matching the Linux desktop
+/// file `pearl-solutions-remote-client.desktop` and the executable name.
+pub const APP_ID: &str = "pearl-solutions-remote-client";
 
 /// Width / height of the logo artwork (256 x 235).
 const LOGO_RATIO: f32 = 256.0 / 235.0;

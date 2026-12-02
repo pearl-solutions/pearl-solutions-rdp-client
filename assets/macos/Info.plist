@@ -3,13 +3,13 @@
 <plist version="1.0">
 <dict>
 	<key>CFBundleName</key>
-	<string>Remote Manager</string>
+	<string>Pearl Solutions Remote Client</string>
 	<key>CFBundleDisplayName</key>
-	<string>Remote Manager</string>
+	<string>Pearl Solutions Remote Client</string>
 	<key>CFBundleIdentifier</key>
-	<string>com.PearlSolutions.RemoteManager</string>
+	<string>com.PearlSolutions.RemoteClient</string>
 	<key>CFBundleExecutable</key>
-	<string>remote-manager</string>
+	<string>pearl-solutions-remote-client</string>
 	<key>CFBundleIconFile</key>
 	<string>AppIcon</string>
 	<key>CFBundlePackageType</key>

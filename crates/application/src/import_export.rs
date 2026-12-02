@@ -15,8 +15,11 @@ use domain::{ConnectionGroup, ConnectionOptions, ConnectionProfile, GroupId, Pro
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 
-/// Format identifier.
-pub const FORMAT: &str = "remote-manager.profiles";
+/// Format identifier written by exports.
+pub const FORMAT: &str = "pearl-solutions-remote-client.profiles";
+/// Format identifier of exports made under the former product name
+/// (Remote Manager); still accepted by imports.
+pub const LEGACY_FORMAT: &str = "remote-manager.profiles";
 /// Current format version.
 pub const VERSION: u32 = 1;
 /// Maximum import file size.
@@ -101,7 +104,7 @@ pub enum ImportError {
     #[error("the file is not a valid profile export: {0}")]
     Malformed(String),
     /// Wrong format identifier.
-    #[error("the file is not a Remote Manager profile export")]
+    #[error("the file is not a Pearl Solutions Remote Client profile export")]
     WrongFormat,
     /// Unsupported version.
     #[error("unsupported export version {0}")]
@@ -156,7 +159,7 @@ pub fn plan_import(
         // serde_json messages contain positions, not file contents.
         ImportError::Malformed(e.to_string().chars().take(200).collect())
     })?;
-    if file.format != FORMAT {
+    if file.format != FORMAT && file.format != LEGACY_FORMAT {
         return Err(ImportError::WrongFormat);
     }
     if file.version != VERSION {
@@ -244,6 +247,7 @@ mod tests {
         // not part of the format.
         assert!(!json.contains("secret"));
         let value: serde_json::Value = serde_json::from_str(&json).expect("json");
+        assert_eq!(value["format"], "pearl-solutions-remote-client.profiles");
         let mut keys: Vec<_> = value["profiles"][0]
             .as_object()
             .expect("object")
@@ -323,6 +327,8 @@ mod tests {
 
     #[test]
     fn invalid_entries_are_reported_not_imported() {
+        // Written with the format identifier of the former product name
+        // (Remote Manager), which imports still accept.
         let json = r#"{"format":"remote-manager.profiles","version":1,"profiles":[
             {"id":"6f1c1f7e-3e1d-4b0a-9c55-2b0e8f0e7a10","name":"ok","host":"a.example.test","port":22,"username":"u",
              "options":{"protocol":"ssh","auth":{"method":"password"},"connect_timeout_secs":10,"keepalive_interval_secs":0,"term":"xterm","scrollback_lines":10}},
@@ -346,6 +352,17 @@ mod tests {
     }
 
     #[test]
+    fn other_formats_are_rejected() {
+        let result = plan_import(
+            br#"{"format":"someone-else.profiles","version":1,"profiles":[]}"#,
+            &HashSet::new(),
+            &HashSet::new(),
+            OffsetDateTime::UNIX_EPOCH,
+        );
+        assert!(matches!(result, Err(ImportError::WrongFormat)));
+    }
+
+    #[test]
     fn malformed_files_are_rejected() {
         let none = HashSet::new();
         let groups = HashSet::new();
@@ -364,7 +381,7 @@ mod tests {
         );
         assert_eq!(
             plan_import(
-                br#"{"format":"remote-manager.profiles","version":9}"#,
+                br#"{"format":"pearl-solutions-remote-client.profiles","version":9}"#,
                 &none,
                 &groups,
                 now
@@ -374,7 +391,7 @@ mod tests {
         // Unknown fields (e.g. an attempt to smuggle a password) are refused.
         assert!(matches!(
             plan_import(
-                br#"{"format":"remote-manager.profiles","version":1,"password":"x"}"#,
+                br#"{"format":"pearl-solutions-remote-client.profiles","version":1,"password":"x"}"#,
                 &none,
                 &groups,
                 now
@@ -396,7 +413,9 @@ mod tests {
     fn too_many_profiles_are_rejected() {
         let entry = r#"{"id":"6f1c1f7e-3e1d-4b0a-9c55-2b0e8f0e7a10","name":"n","host":"h","port":22,"username":"u","options":{"protocol":"ssh","auth":{"method":"password"},"connect_timeout_secs":10,"keepalive_interval_secs":0,"term":"xterm","scrollback_lines":1}}"#;
         let list = vec![entry; MAX_PROFILES + 1].join(",");
-        let json = format!(r#"{{"format":"remote-manager.profiles","version":1,"profiles":[{list}]}}"#);
+        let json = format!(
+            r#"{{"format":"pearl-solutions-remote-client.profiles","version":1,"profiles":[{list}]}}"#
+        );
         assert!(json.len() < MAX_IMPORT_BYTES);
         assert_eq!(
             plan_import(

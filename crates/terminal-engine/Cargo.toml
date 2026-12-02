@@ -1,5 +1,5 @@
 [package]
-name = "rm-terminal-engine"
+name = "pearl-terminal-engine"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
