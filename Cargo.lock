@@ -5500,6 +5500,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "rm-platform"
+version = "0.1.0"
+dependencies = [
+ "objc2",
+ "objc2-app-kit",
+ "objc2-foundation",
+ "tempfile",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "rm-protocol-api"
 version = "0.1.0"
 dependencies = [
@@ -5528,6 +5539,8 @@ version = "0.1.0"
 dependencies = [
  "bindgen 0.72.1",
  "pkg-config",
+ "tempfile",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -5603,12 +5616,14 @@ dependencies = [
  "rm-application",
  "rm-credentials",
  "rm-domain",
+ "rm-platform",
  "rm-protocol-api",
  "rm-rdp-engine",
  "rm-session-manager",
  "rm-sftp-engine",
  "rm-storage",
  "rm-terminal-engine",
+ "time",
  "tokio",
  "tracing",
  "unicode-segmentation",

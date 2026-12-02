@@ -1,4 +1,5 @@
-//! SQLite storage for profiles, groups, known hosts and settings.
+//! SQLite storage for profiles, groups, saved workspaces, known hosts and
+//! settings.
 //!
 //! * The database never contains secrets. A profile only records whether a
 //!   secret exists in the OS credential store (`has_saved_secret`).
@@ -14,7 +15,10 @@ mod migrations;
 
 use std::path::Path;
 
-use domain::{ConnectionGroup, ConnectionOptions, ConnectionProfile, GroupId, ProfileId, Protocol};
+use domain::{
+    ConnectionGroup, ConnectionOptions, ConnectionProfile, GroupId, MAX_WORKSPACE_ENTRIES, ProfileId,
+    Protocol, SavedWorkspace, SavedWorkspaceId,
+};
 use rusqlite::{Connection, OptionalExtension, params};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
@@ -305,10 +309,99 @@ impl Store {
         Ok(())
     }
 
-    /// Deletes a profile (and its tags).
-    pub fn delete_profile(&self, id: ProfileId) -> Result<()> {
-        self.conn.execute(
+    /// Deletes a profile (and its tags). It is removed from saved
+    /// workspaces; a workspace left without connections is deleted.
+    pub fn delete_profile(&mut self, id: ProfileId) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        tx.execute(
             "DELETE FROM connection_profiles WHERE id = ?1",
+            params![id.to_string()],
+        )?;
+        tx.execute(
+            "DELETE FROM saved_workspaces
+             WHERE id NOT IN (SELECT workspace_id FROM saved_workspace_entries)",
+            [],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    // ----- saved workspaces -------------------------------------------
+
+    /// All valid saved workspaces, sorted by name. Entries keep their
+    /// order; rows that do not validate are skipped.
+    pub fn list_workspaces(&self) -> Result<Vec<SavedWorkspace>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id, name FROM saved_workspaces ORDER BY name COLLATE NOCASE, id")?;
+        let rows = stmt
+            .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut entries = self.conn.prepare(
+            "SELECT profile_id FROM saved_workspace_entries WHERE workspace_id = ?1
+             ORDER BY position LIMIT ?2",
+        )?;
+        let mut workspaces = Vec::with_capacity(rows.len());
+        for (raw_id, name) in rows {
+            let Ok(id) = raw_id.parse::<SavedWorkspaceId>() else {
+                warn!("skipping workspace row with invalid id");
+                continue;
+            };
+            // One more than allowed, so that an oversized list is detected.
+            let limit = i64::try_from(MAX_WORKSPACE_ENTRIES + 1).unwrap_or(i64::MAX);
+            let profiles = entries
+                .query_map(params![raw_id, limit], |row| row.get::<_, String>(0))?
+                .filter_map(|r| r.ok().and_then(|p| p.parse::<ProfileId>().ok()))
+                .collect();
+            let workspace = SavedWorkspace { id, name, profiles };
+            if workspace.validate().is_ok() {
+                workspaces.push(workspace);
+            } else {
+                warn!("skipping invalid workspace row");
+            }
+        }
+        Ok(workspaces)
+    }
+
+    /// Inserts or replaces a saved workspace (name and entries). Every
+    /// profile must exist.
+    pub fn upsert_workspace(&mut self, workspace: &SavedWorkspace) -> Result<()> {
+        workspace.validate()?;
+        let id = workspace.id.to_string();
+        let now = fmt_time(OffsetDateTime::now_utc());
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "INSERT INTO saved_workspaces (id, name, created_at, updated_at) VALUES (?1, ?2, ?3, ?3)
+             ON CONFLICT(id) DO UPDATE SET name = excluded.name, updated_at = excluded.updated_at",
+            params![id, workspace.name.trim(), now],
+        )?;
+        tx.execute(
+            "DELETE FROM saved_workspace_entries WHERE workspace_id = ?1",
+            params![id],
+        )?;
+        for (position, profile) in workspace.profiles.iter().enumerate() {
+            let inserted = tx.execute(
+                "INSERT INTO saved_workspace_entries (workspace_id, position, profile_id)
+                 SELECT ?1, ?2, id FROM connection_profiles WHERE id = ?3",
+                params![
+                    id,
+                    i64::try_from(position).unwrap_or(i64::MAX),
+                    profile.to_string()
+                ],
+            )?;
+            if inserted == 0 {
+                // Dropping `tx` rolls the whole change back.
+                return Err(StorageError::NotFound);
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Deletes a saved workspace (never its profiles).
+    pub fn delete_workspace(&self, id: SavedWorkspaceId) -> Result<()> {
+        self.conn.execute(
+            "DELETE FROM saved_workspaces WHERE id = ?1",
             params![id.to_string()],
         )?;
         Ok(())

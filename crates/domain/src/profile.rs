@@ -21,6 +21,8 @@ pub const MAX_HOST_CHARS: usize = 253;
 pub const MAX_USERNAME_CHARS: usize = 256;
 /// Maximum length of a Windows domain name, in characters.
 pub const MAX_DOMAIN_CHARS: usize = 255;
+/// Maximum number of connections in a saved workspace.
+pub const MAX_WORKSPACE_ENTRIES: usize = 64;
 /// Maximum number of tags per profile.
 pub const MAX_TAGS: usize = 32;
 /// Maximum length of a tag, in characters.
@@ -174,6 +176,10 @@ pub struct RdpOptions {
     /// Share plain text through the clipboard, in both directions.
     #[serde(default)]
     pub clipboard: bool,
+    /// Copy and paste files through the clipboard, in both directions
+    /// (ADR 0013). Requires `clipboard`.
+    #[serde(default)]
+    pub clipboard_files: bool,
 }
 
 impl Default for RdpOptions {
@@ -187,6 +193,7 @@ impl Default for RdpOptions {
             graphics_pipeline: false,
             audio: false,
             clipboard: false,
+            clipboard_files: false,
         }
     }
 }
@@ -198,6 +205,7 @@ impl RdpOptions {
     pub fn without_redirections(mut self) -> Self {
         self.audio = false;
         self.clipboard = false;
+        self.clipboard_files = false;
         self
     }
 }
@@ -455,6 +463,18 @@ pub enum ValidationError {
     /// Invalid Windows domain.
     #[error("the domain is too long or contains invalid characters")]
     InvalidDomain,
+    /// File copy-paste needs the clipboard to be shared.
+    #[error("copying files through the clipboard requires clipboard sharing")]
+    FilesWithoutClipboard,
+    /// A saved workspace without connections.
+    #[error("a workspace needs at least one connection")]
+    EmptyWorkspace,
+    /// A saved workspace with too many connections.
+    #[error("a workspace can have at most {MAX_WORKSPACE_ENTRIES} connections")]
+    TooManyWorkspaceEntries,
+    /// A saved workspace listing a connection twice.
+    #[error("a workspace lists each connection at most once")]
+    DuplicateWorkspaceEntry,
 }
 
 fn has_control_chars(value: &str) -> bool {
@@ -468,7 +488,7 @@ fn validate_text(value: &str, max_chars: usize, error: ValidationError) -> Resul
     Ok(())
 }
 
-fn validate_name(name: &str) -> Result<(), ValidationError> {
+pub(crate) fn validate_name(name: &str) -> Result<(), ValidationError> {
     if name.trim().is_empty() {
         return Err(ValidationError::InvalidName);
     }
@@ -547,6 +567,9 @@ fn validate_rdp(rdp: &RdpOptions) -> Result<(), ValidationError> {
         if !valid {
             return Err(ValidationError::InvalidDomain);
         }
+    }
+    if rdp.clipboard_files && !rdp.clipboard {
+        return Err(ValidationError::FilesWithoutClipboard);
     }
     Ok(())
 }
@@ -742,6 +765,35 @@ mod tests {
         assert!(!rdp.graphics_pipeline);
         assert!(!rdp.audio);
         assert!(!rdp.clipboard);
+        assert!(!rdp.clipboard_files);
+    }
+
+    #[test]
+    fn rdp_options_with_text_clipboard_only_still_load() {
+        // Shape written before file copy-paste existed.
+        let old = r#"{"protocol":"rdp","width":1024,"height":768,"domain":null,"security":"negotiate","connect_timeout_secs":30,"graphics_pipeline":true,"audio":false,"clipboard":true}"#;
+        let options: ConnectionOptions = serde_json::from_str(old).expect("old options load");
+        let ConnectionOptions::Rdp(rdp) = options else {
+            panic!("rdp options expected");
+        };
+        assert!(rdp.clipboard);
+        assert!(!rdp.clipboard_files);
+    }
+
+    #[test]
+    fn file_copy_requires_the_clipboard() {
+        let mut draft = ProfileDraft::new(Protocol::Rdp);
+        draft.name = "Desktop".into();
+        draft.host = "desktop.example.test".into();
+        let ConnectionOptions::Rdp(rdp) = &mut draft.options else {
+            panic!("rdp options expected");
+        };
+        rdp.clipboard_files = true;
+        assert_eq!(draft.validate(), Err(ValidationError::FilesWithoutClipboard));
+        if let ConnectionOptions::Rdp(rdp) = &mut draft.options {
+            rdp.clipboard = true;
+        }
+        assert_eq!(draft.validate(), Ok(()));
     }
 
     #[test]
@@ -750,12 +802,14 @@ mod tests {
             graphics_pipeline: true,
             audio: true,
             clipboard: true,
+            clipboard_files: true,
             ..RdpOptions::default()
         });
         let json = serde_json_like(&options);
         assert!(json.contains("\"graphics_pipeline\":true"));
         assert!(json.contains("\"audio\":true"));
         assert!(json.contains("\"clipboard\":true"));
+        assert!(json.contains("\"clipboard_files\":true"));
         let back: ConnectionOptions = serde_json::from_str(&json).expect("round trip");
         assert_eq!(back, options);
     }
@@ -763,7 +817,7 @@ mod tests {
     #[test]
     fn rdp_opt_in_options_are_off_by_default() {
         let rdp = RdpOptions::default();
-        assert!(!rdp.graphics_pipeline && !rdp.audio && !rdp.clipboard);
+        assert!(!rdp.graphics_pipeline && !rdp.audio && !rdp.clipboard && !rdp.clipboard_files);
     }
 
     #[test]
@@ -772,12 +826,14 @@ mod tests {
             graphics_pipeline: true,
             audio: true,
             clipboard: true,
+            clipboard_files: true,
             ..RdpOptions::default()
         }
         .without_redirections();
         assert!(rdp.graphics_pipeline);
         assert!(!rdp.audio);
         assert!(!rdp.clipboard);
+        assert!(!rdp.clipboard_files);
     }
 
     fn serde_json_like(options: &ConnectionOptions) -> String {

@@ -505,7 +505,7 @@ fn upload_summary(outcomes: &[UploadOutcome]) -> (bool, String) {
     (ok, parts.join(" "))
 }
 
-fn human_size(bytes: u64) -> String {
+pub(crate) fn human_size(bytes: u64) -> String {
     const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
     let mut value = bytes as f64;
     let mut unit = 0;

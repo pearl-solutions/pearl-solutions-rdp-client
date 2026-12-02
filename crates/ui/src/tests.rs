@@ -12,8 +12,8 @@ use application::{
 };
 use credentials::{CredentialKey, CredentialStore, MemoryStore};
 use domain::{
-    ConnectionGroup, ConnectionProfile, FailureKind, GroupId, ProfileDraft, Protocol, SessionId,
-    SessionStatus,
+    ConnectionGroup, ConnectionOptions, ConnectionProfile, FailureKind, GroupId, ProfileDraft, Protocol,
+    SavedWorkspace, SecretString, SessionId, SessionStatus,
 };
 use gpui::{AppContext, Entity, Focusable, TestAppContext, VisualTestContext, px, size};
 use storage::Store;
@@ -226,6 +226,55 @@ impl Harness {
             .expect("save profile");
         self.reload(cx);
         profile
+    }
+
+    /// Saves an SSH profile to a closed local port directly through the
+    /// services (a connection fails fast); `password` is saved when not
+    /// empty.
+    fn add_closed_profile(
+        &self,
+        cx: &mut VisualTestContext,
+        name: &str,
+        password: &str,
+    ) -> ConnectionProfile {
+        let closed_port = {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+            listener.local_addr().expect("addr").port()
+        };
+        let mut draft = ProfileDraft::new(Protocol::Ssh);
+        draft.name = name.to_owned();
+        draft.host = "127.0.0.1".to_owned();
+        draft.port = closed_port;
+        draft.username = "tester".to_owned();
+        if let ConnectionOptions::Ssh(ssh) = &mut draft.options {
+            ssh.connect_timeout_secs = 5;
+        }
+        let secret = if password.is_empty() {
+            SecretUpdate::Keep
+        } else {
+            SecretUpdate::Set(SecretString::from(password))
+        };
+        let profile = self
+            .runtime
+            .block_on(self.services.save_profile(None, draft, secret))
+            .expect("save profile");
+        self.reload(cx);
+        profile
+    }
+
+    /// Profiles of the tabs of the test window, in tab order.
+    fn tab_profiles(&self, cx: &mut VisualTestContext) -> Vec<domain::ProfileId> {
+        self.state.read_with(cx, |s, _| {
+            s.workspace
+                .window(self.window_id)
+                .map(|w| {
+                    w.tabs
+                        .iter()
+                        .filter_map(|id| s.session(*id).map(|i| i.snapshot.profile_id))
+                        .collect()
+                })
+                .unwrap_or_default()
+        })
     }
 
     /// Saves a group directly through the services and reloads the catalog.
@@ -933,5 +982,260 @@ fn connection_form_keys_save_and_close(cx: &mut TestAppContext) {
         "Keys"
     );
     assert!(root.read_with(cx, |r, _| r.editor.is_none()));
+    h.shutdown();
+}
+
+#[gpui::test]
+fn tabs_are_reordered_by_dragging_without_touching_sessions(cx: &mut TestAppContext) {
+    let (h, cx) = Harness::new(cx, "tab-drag");
+    let (state, root) = (h.state.clone(), h.root.clone());
+    let profiles: Vec<ConnectionProfile> = ["a", "b", "c"]
+        .iter()
+        .map(|name| h.add_closed_profile(cx, name, "saved-test-secret"))
+        .collect();
+    for profile in &profiles {
+        root.update(cx, |r, cx| r.connect(profile.clone(), cx));
+        let count = state.read_with(cx, |s, _| s.sessions.len()) + 1;
+        wait_until(cx, "session opened", |cx| {
+            state.read_with(cx, |s, _| s.sessions.len() == count)
+        });
+    }
+    cx.run_until_parked();
+    let ids: Vec<_> = profiles.iter().map(|p| p.id).collect();
+    assert_eq!(h.tab_profiles(cx), ids);
+    let sessions: Vec<SessionId> =
+        state.read_with(cx, |s, _| s.sessions.iter().map(|i| i.snapshot.id).collect());
+    let active = h.active_tab(cx);
+
+    // "a" dropped on "c" (rightwards) lands after it; "c" dropped on "b"
+    // (leftwards) lands before it.
+    root.update(cx, |r, cx| r.place_tab(sessions[0], 2, cx));
+    cx.run_until_parked();
+    assert_eq!(h.tab_profiles(cx), vec![ids[1], ids[2], ids[0]]);
+    root.update(cx, |r, cx| r.place_tab(sessions[2], 0, cx));
+    cx.run_until_parked();
+    assert_eq!(h.tab_profiles(cx), vec![ids[2], ids[1], ids[0]]);
+    // Dropped after the last tab.
+    root.update(cx, |r, cx| r.place_tab(sessions[2], usize::MAX, cx));
+    cx.run_until_parked();
+    assert_eq!(h.tab_profiles(cx), vec![ids[1], ids[0], ids[2]]);
+
+    assert_eq!(
+        h.active_tab(cx),
+        active,
+        "reordering never changes the active tab"
+    );
+    assert!(h.sessions_alive(&sessions));
+    assert_eq!(state.read_with(cx, |s, _| s.sessions.len()), 3);
+    h.shutdown();
+}
+
+#[gpui::test]
+fn saved_workspace_reconnects_its_connections_in_order(cx: &mut TestAppContext) {
+    let (h, cx) = Harness::new(cx, "workspaces");
+    let (state, root) = (h.state.clone(), h.root.clone());
+    let a = h.add_closed_profile(cx, "a", "saved-test-secret");
+    let b = h.add_closed_profile(cx, "b", "");
+    let c = h.add_closed_profile(cx, "c", "saved-test-secret");
+
+    // Nothing to save while the window has no tab.
+    root.update(cx, |r, cx| r.open_workspace_dialog(None, cx));
+    assert!(root.read_with(cx, |r, _| r.dialog.is_none()));
+
+    let workspace = SavedWorkspace::new("Lab", [c.id, b.id, a.id]);
+    h.runtime
+        .block_on(h.services.save_workspace(workspace.clone()))
+        .expect("save workspace");
+    h.reload(cx);
+    cx.run_until_parked();
+
+    // Opening connects "c" (saved password), then stops at the credential
+    // prompt of "b"; "a" waits in the queue.
+    root.update(cx, |r, cx| r.open_saved_workspace(&workspace, cx));
+    wait_until(cx, "credentials dialog for b", |cx| {
+        root.read_with(
+            cx,
+            |r, _| matches!(&r.dialog, Some(Dialog::Credentials { profile, .. }) if profile.id == b.id),
+        )
+    });
+    assert_eq!(state.read_with(cx, |s, _| s.sessions.len()), 1);
+    assert_eq!(root.read_with(cx, |r, _| r.connect_queue.len()), 1);
+
+    let secret = root.read_with(cx, |r, _| match &r.dialog {
+        Some(Dialog::Credentials { secret, .. }) => secret.clone(),
+        _ => unreachable!(),
+    });
+    secret.update(cx, |i, cx| i.set_text("typed", cx));
+    root.update(cx, |r, cx| r.submit_credentials(cx));
+    wait_until(cx, "three sessions", |cx| {
+        state.read_with(cx, |s, _| s.sessions.len() == 3)
+    });
+    cx.run_until_parked();
+    assert_eq!(h.tab_profiles(cx), vec![c.id, b.id, a.id]);
+    assert!(root.read_with(cx, |r, _| r.connect_queue.is_empty()));
+
+    // Opening it again reuses the open sessions (no duplicate).
+    root.update(cx, |r, cx| r.open_saved_workspace(&workspace, cx));
+    cx.run_until_parked();
+    assert_eq!(state.read_with(cx, |s, _| s.sessions.len()), 3);
+    assert!(root.read_with(cx, |r, _| r.dialog.is_none()));
+
+    // Save the tabs as a new workspace through the dialog.
+    root.update(cx, |r, cx| r.open_workspace_dialog(None, cx));
+    let input = root.read_with(cx, |r, _| match &r.dialog {
+        Some(Dialog::WorkspaceName { name, .. }) => name.clone(),
+        _ => panic!("workspace dialog not open"),
+    });
+    // Duplicate names are refused.
+    input.update(cx, |i, cx| i.set_text("lab", cx));
+    root.update(cx, |r, cx| r.submit_workspace_dialog(cx));
+    assert!(root.read_with(cx, |r, _| matches!(
+        &r.dialog,
+        Some(Dialog::WorkspaceName { error: Some(_), .. })
+    )));
+    input.update(cx, |i, cx| i.set_text("Morning", cx));
+    root.update(cx, |r, cx| r.submit_workspace_dialog(cx));
+    wait_until(cx, "workspace saved", |cx| {
+        state.read_with(cx, |s, _| s.catalog.workspaces.len() == 2)
+    });
+    let saved = state.read_with(cx, |s, _| {
+        s.catalog
+            .workspaces
+            .iter()
+            .find(|w| w.name == "Morning")
+            .cloned()
+            .expect("saved")
+    });
+    assert_eq!(saved.profiles, vec![c.id, b.id, a.id]);
+
+    // A cancelled credential prompt lets the next connection start.
+    let sessions: Vec<SessionId> =
+        state.read_with(cx, |s, _| s.sessions.iter().map(|i| i.snapshot.id).collect());
+    for id in sessions {
+        state.update(cx, |s, cx| s.close_session(id, cx));
+    }
+    wait_until(cx, "sessions closed", |cx| {
+        state.read_with(cx, |s, _| s.sessions.is_empty())
+    });
+    root.update(cx, |r, cx| r.open_saved_workspace(&workspace, cx));
+    wait_until(cx, "credentials dialog again", |cx| {
+        root.read_with(cx, |r, _| matches!(r.dialog, Some(Dialog::Credentials { .. })))
+    });
+    root.update(cx, |r, cx| {
+        r.dialog = None;
+        r.connect_step_done(cx);
+    });
+    wait_until(cx, "remaining connection started", |cx| {
+        state.read_with(cx, |s, _| s.sessions.len() == 2)
+    });
+    assert_eq!(h.tab_profiles(cx), vec![c.id, a.id]);
+
+    // Deleting a workspace keeps its connections and sessions.
+    root.update(cx, |r, cx| r.delete_workspace(saved.id, cx));
+    wait_until(cx, "workspace deleted", |cx| {
+        state.read_with(cx, |s, _| s.catalog.workspaces.len() == 1)
+    });
+    assert_eq!(
+        state.read_with(cx, |s, _| (s.catalog.profiles.len(), s.sessions.len())),
+        (3, 2)
+    );
+    h.shutdown();
+}
+
+#[gpui::test]
+fn rdp_view_offers_dropped_files_and_saves_remote_ones(cx: &mut TestAppContext) {
+    use protocol_api::{EngineFactory, FrameBuffer, RenderSignal, SessionSurface};
+    use session_manager::OpenSession;
+    use session_manager::testing::{MockBehavior, MockFactory};
+
+    let (h, cx) = Harness::new(cx, "rdp-files");
+    let state = h.state.clone();
+    // An RDP-like session (frame surface) driven by the mock engine, which
+    // reports file copy-paste and echoes offered files as remote ones.
+    let factory = MockFactory::new(MockBehavior::Echo);
+    let session = {
+        let _guard = h.runtime.enter();
+        h.services
+            .sessions()
+            .open(OpenSession {
+                profile_id: domain::ProfileId::new(),
+                title: "desktop".into(),
+                protocol: Protocol::Rdp,
+                surface: SessionSurface::Frame {
+                    frame: Arc::new(std::sync::Mutex::new(FrameBuffer::default())),
+                    signal: Arc::new(RenderSignal::default()),
+                },
+                factory: Arc::clone(&factory) as Arc<dyn EngineFactory>,
+            })
+            .expect("open")
+    };
+    let services = h.services.clone();
+    wait_until(cx, "file copy-paste ready", |_| {
+        services.sessions().file_clipboard(session).is_some()
+    });
+    state.update(cx, |s, cx| {
+        s.workspace.open_tab(h.window_id, session);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let Some(crate::state::SessionView::Rdp(view)) = state.read_with(cx, |s, _| s.existing_view(session))
+    else {
+        panic!("rdp view not rendered");
+    };
+
+    // Dropping files offers them; the engine confirms with a banner.
+    let file = h.dir.join("setup.exe");
+    std::fs::create_dir_all(&h.dir).expect("dir");
+    std::fs::write(&file, b"MZ").expect("write");
+    view.update(cx, |v, cx| v.drop_files(std::slice::from_ref(&file), cx));
+    wait_until(cx, "offered banner", |cx| {
+        view.read_with(cx, |v, _| {
+            v.file_banner
+                .as_ref()
+                .is_some_and(|b| b.text.contains("ready: paste them in the remote session"))
+        })
+    });
+
+    // The (mock) server now holds files: they can be saved here.
+    wait_until(cx, "remote files", |_| {
+        services
+            .sessions()
+            .file_clipboard(session)
+            .is_some_and(|s| s.remote.is_some())
+    });
+    view.update(cx, |v, cx| v.save_remote_files(cx));
+    wait_until(cx, "saved banner", |cx| {
+        view.read_with(cx, |v, _| {
+            v.file_banner
+                .as_ref()
+                .is_some_and(|b| b.text.starts_with("Saved in "))
+        })
+    });
+    assert!(
+        services
+            .sessions()
+            .snapshot(session)
+            .is_some_and(|s| s.status == SessionStatus::Connected)
+    );
+    h.shutdown();
+}
+
+#[gpui::test]
+fn dropping_files_on_a_session_without_file_copy_explains_why(cx: &mut TestAppContext) {
+    let (h, cx) = Harness::new(cx, "rdp-files-off");
+    let (state, root) = (h.state.clone(), h.root.clone());
+    let profile = h.create_ssh_profile(cx, "saved-test-secret");
+    root.update(cx, |r, cx| r.connect(profile.clone(), cx));
+    let session = h.wait_refused_session(cx);
+    // A terminal session has no RDP view; build one directly over the
+    // failed session to check the message.
+    let frame = Arc::new(std::sync::Mutex::new(protocol_api::FrameBuffer::default()));
+    let signal = Arc::new(protocol_api::RenderSignal::default());
+    let services = h.services.clone();
+    let view = cx.new(|cx| crate::rdp_view::RdpView::new(session, frame, signal, services, cx));
+    view.update(cx, |v, cx| v.drop_files(&[h.dir.join("a.exe")], cx));
+    let text = view.read_with(cx, |v, _| v.file_banner.clone().expect("banner").text);
+    assert!(text.contains("Connect the session"), "{text}");
+    assert!(state.read_with(cx, |s, _| s.sessions.len()) == 1);
     h.shutdown();
 }

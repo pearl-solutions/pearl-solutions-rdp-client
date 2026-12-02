@@ -276,3 +276,125 @@ fn settings_round_trip() {
     store.set_setting("theme", "light").expect("set");
     assert_eq!(store.get_setting("theme").expect("get").as_deref(), Some("light"));
 }
+
+#[test]
+fn v1_database_is_upgraded_to_v2_without_losing_profiles() {
+    // Backward compatibility: a database written by schema v1 (no
+    // workspace tables) is upgraded in place.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("db.sqlite");
+    let profile = ssh_profile("Kept");
+    {
+        let mut store = Store::open(&path).expect("open");
+        store.upsert_profile(&profile).expect("insert");
+        store
+            .conn
+            .execute_batch(
+                "DROP TABLE saved_workspace_entries;
+                 DROP TABLE saved_workspaces;
+                 DELETE FROM schema_migrations WHERE version > 1;",
+            )
+            .expect("downgrade to v1");
+        assert_eq!(store.schema_version().expect("version"), 1);
+    }
+    let mut store = Store::open(&path).expect("reopen");
+    assert_eq!(store.schema_version().expect("version"), 2);
+    assert_eq!(store.get_profile(profile.id).expect("get"), Some(profile.clone()));
+    assert!(store.list_workspaces().expect("list").is_empty());
+    let workspace = SavedWorkspace::new("After upgrade", [profile.id]);
+    store.upsert_workspace(&workspace).expect("save");
+    assert_eq!(store.list_workspaces().expect("list"), vec![workspace]);
+}
+
+#[test]
+fn workspace_round_trip_keeps_order() {
+    let mut store = Store::open_in_memory().expect("open");
+    let (a, b, c) = (ssh_profile("a"), rdp_profile("b"), rdp_profile("c"));
+    for p in [&a, &b, &c] {
+        store.upsert_profile(p).expect("insert");
+    }
+    let mut lab = SavedWorkspace::new("Lab", [c.id, a.id, b.id]);
+    let other = SavedWorkspace::new("Another", [b.id]);
+    store.upsert_workspace(&lab).expect("save");
+    store.upsert_workspace(&other).expect("save");
+    assert_eq!(
+        store.list_workspaces().expect("list"),
+        vec![other.clone(), lab.clone()]
+    );
+
+    // Updating replaces the name and the entries.
+    lab.name = "Lab 2".into();
+    lab.profiles = vec![b.id, c.id];
+    store.upsert_workspace(&lab).expect("update");
+    assert_eq!(
+        store.list_workspaces().expect("list"),
+        vec![other.clone(), lab.clone()]
+    );
+
+    store.delete_workspace(lab.id).expect("delete");
+    assert_eq!(store.list_workspaces().expect("list"), vec![other]);
+    // Profiles are never deleted with a workspace.
+    assert_eq!(store.list_profiles().expect("list").len(), 3);
+}
+
+#[test]
+fn invalid_workspaces_are_not_written() {
+    let mut store = Store::open_in_memory().expect("open");
+    let a = ssh_profile("a");
+    store.upsert_profile(&a).expect("insert");
+    let empty = SavedWorkspace::new("Empty", []);
+    assert!(matches!(
+        store.upsert_workspace(&empty),
+        Err(StorageError::Invalid(_))
+    ));
+    // A profile that does not exist: nothing is written.
+    let unknown = SavedWorkspace::new("Unknown", [a.id, ProfileId::new()]);
+    assert!(matches!(
+        store.upsert_workspace(&unknown),
+        Err(StorageError::NotFound)
+    ));
+    assert!(store.list_workspaces().expect("list").is_empty());
+}
+
+#[test]
+fn deleting_a_profile_updates_and_prunes_workspaces() {
+    let mut store = Store::open_in_memory().expect("open");
+    let (a, b) = (ssh_profile("a"), rdp_profile("b"));
+    store.upsert_profile(&a).expect("insert");
+    store.upsert_profile(&b).expect("insert");
+    let both = SavedWorkspace::new("Both", [a.id, b.id]);
+    let only_a = SavedWorkspace::new("Only a", [a.id]);
+    store.upsert_workspace(&both).expect("save");
+    store.upsert_workspace(&only_a).expect("save");
+    // Editing a profile keeps it in its workspaces.
+    let mut renamed = a.clone();
+    renamed.name = "a2".into();
+    store.upsert_profile(&renamed).expect("update");
+    assert_eq!(store.list_workspaces().expect("list").len(), 2);
+
+    store.delete_profile(a.id).expect("delete");
+    let left = store.list_workspaces().expect("list");
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].id, both.id);
+    assert_eq!(left[0].profiles, vec![b.id]);
+}
+
+#[test]
+fn corrupted_workspace_rows_are_skipped() {
+    let mut store = Store::open_in_memory().expect("open");
+    let a = ssh_profile("a");
+    store.upsert_profile(&a).expect("insert");
+    let good = SavedWorkspace::new("Good", [a.id]);
+    store.upsert_workspace(&good).expect("save");
+    store
+        .conn
+        .execute_batch(&format!(
+            "INSERT INTO saved_workspaces VALUES ('not-a-uuid', 'Bad id', 'x', 'x');
+             INSERT INTO saved_workspaces VALUES ('{}', 'bad\nname', 'x', 'x');
+             INSERT INTO saved_workspace_entries VALUES ('not-a-uuid', 0, '{}');",
+            SavedWorkspaceId::new(),
+            a.id
+        ))
+        .expect("corrupt");
+    assert_eq!(store.list_workspaces().expect("list"), vec![good]);
+}

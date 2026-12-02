@@ -21,12 +21,13 @@ never disconnects it. Closing a session is always an explicit action.
 | Terminal | `alacritty_terminal` VT engine: UTF-8, 16/256/true colour, wide characters, bounded scrollback, selection/copy, bracketed paste, OSC 52 disabled |
 | SFTP | Browse, download (never overwrites, `.part` + rename), upload (never overwrites, also by drag and drop from the file explorer), create folder, rename, delete files and empty folders, hostile remote names filtered |
 | RDP | FreeRDP 3 on a dedicated thread per session, NLA/TLS (legacy RDP security disabled), certificate verification with explicit trust decisions, frame rendering, keyboard (scancodes + Unicode), mouse and wheel, server-side desktop resize, dynamic resolution following the window size (Display Control channel; servers without it keep the profile size, scaled to fit) |
-| RDP opt-in (per profile, off by default) | Graphics pipeline (RDP 8 GFX, software codecs, no H.264), playback of remote audio, text-only clipboard in both directions (1 MiB limit). Drives, printers, smart cards, ports and microphone are never redirected. Not yet verified against a real server (ADR 0012) |
-| Sessions | Explicit connect / disconnect / reconnect / close, typed failures, bounded queues, background sessions, multiple windows |
+| RDP opt-in (per profile, off by default) | Graphics pipeline (RDP 8 GFX, software codecs, no H.264), playback of remote audio, text clipboard in both directions (1 MiB limit), file copy-paste through the clipboard in both directions (ADR 0013). Drives, printers, smart cards, ports and microphone are never redirected. Graphics, audio and files not yet verified against a real Windows server |
+| Sessions | Explicit connect / disconnect / reconnect / close, typed failures, bounded queues, background sessions, multiple windows, tabs reordered by drag and drop |
+| Workspaces | Save the tabs of a window under a name; open a workspace to show its open sessions and connect the others in order, one credential prompt at a time (ADR 0014) |
 | Import/export | Versioned JSON, strict validation, size limits, no secrets |
 
 Not implemented in V1 (by design, see `PLAN.md`): RDP drive/printer/smart-card/port
-and microphone redirection, clipboard files and images, RD Gateway, SSH agent,
+and microphone redirection, clipboard images, RD Gateway, SSH agent,
 tunnels, jump hosts, automatic reconnection.
 
 ## Quick start (Linux)
@@ -64,6 +65,24 @@ test procedure.
   whole window; **»** shows it again. **⛶** next to it switches the window to
   full screen and back; sessions keep running and remote desktops adapt to
   the new size.
+- **Tabs** can be dragged to another place in the tab bar; sessions keep
+  running.
+- **Workspaces** (top of the connections list): **+ Save tabs** saves the
+  connections open as tabs in this window, in tab order. **Open** (or a
+  click on the workspace) shows the sessions already open and connects the
+  others one after the other; connections that need a password ask for it
+  in turn. Hover a workspace for **⟳** (replace with the current tabs),
+  **✎** (rename) and **×** (delete; connections and sessions are kept).
+  Nothing connects when the application starts.
+- **RDP file copy-paste** (tick **Copy and paste files** in the connection
+  form; it also needs **Share clipboard text**):
+  - to the remote computer: drop files or folders on the session, or copy
+    them in the file manager (Windows and macOS) and return to the session,
+    then paste in the remote session (`Ctrl+V`);
+  - from the remote computer: copy files in the session; a banner offers
+    **Save to Downloads** (existing files are never overwritten). On
+    Windows and macOS the saved files are also put on the local clipboard,
+    so they can be pasted in any folder.
 - Session actions are in the tab menu (**⋯** or right click): **Disconnect** /
   **Reconnect**, **Full screen**, **Send to background**, **Move to a new
   window**, **Close session**. Terminal copy/paste: `Ctrl+Shift+C` /
@@ -119,6 +138,7 @@ max_files = 7
 | `crates/rdp-engine` | RDP engine thread, frames and input |
 | `crates/storage` | SQLite storage and migrations |
 | `crates/credentials` | OS credential store |
+| `crates/platform` | Platform services GPUI lacks (file lists on the system clipboard, Windows/macOS) |
 | `crates/application` | Use cases, trust service, import/export, window/tab model |
 | `crates/ui` | GPUI presentation |
 | `crates/app` | `remote-manager` binary |
@@ -150,8 +170,11 @@ Windows 11 x64 (MSVC, FreeRDP 3.32.2 from vcpkg): debug build, unit tests,
 start-up and on-screen rendering of the main window and profile form; build
 notes in [`docs/BUILDING.md`](docs/BUILDING.md#windows).
 
-Not verified: connections to real Windows servers (including dynamic
-resolution), Intel
+Not verified: connections to real Windows servers for dynamic resolution,
+the graphics pipeline, audio and file copy-paste (the RDP connection and
+text clipboard were reported working by the project owner), the Windows and
+macOS clipboard file-list code (type-checked with `cargo clippy --target`
+only), Intel
 Macs, packaging and signing, on-screen rendering on a physical Linux display
 (GPUI did not present frames on the Xvfb/llvmpipe setup available here,
 including GPUI's own examples), Secret Service/Keychain integration on a

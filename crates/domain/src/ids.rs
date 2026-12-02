@@ -70,6 +70,10 @@ uuid_id!(
     /// Identifies a group of connection profiles.
     GroupId
 );
+uuid_id!(
+    /// Identifies a saved workspace (a named list of profiles).
+    SavedWorkspaceId
+);
 
 #[cfg(test)]
 mod tests {

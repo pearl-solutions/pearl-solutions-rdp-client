@@ -14,6 +14,7 @@ crates/protocol-api   contracts between the session manager and engines
 crates/ssh-engine, sftp-engine, rdp-engine (+ rdp-ffi)   protocol engines
 crates/terminal-engine   VT state (alacritty_terminal)
 crates/storage, credentials   SQLite and OS credential store
+crates/platform       platform services GPUI lacks (file lists on the system clipboard)
 crates/domain         types and rules, no I/O
 ```
 
@@ -67,6 +68,8 @@ channels (session events, application events) consumed by GPUI tasks.
 | RDP input queue | 512 | event dropped |
 | Terminal scrollback | profile setting (≤ 100 000 lines) | oldest lines dropped |
 | SFTP transfers | 32 KiB chunks | streaming, no full-file buffering |
+| RDP file copy-paste | ≤ 4096 entries per copy; ≤ 4 MiB per served chunk, 512 KiB per downloaded chunk | larger lists refused; one request in flight |
+| RDP file notices | 8 per session | oldest dropped |
 
 ## Rendering
 
@@ -82,6 +85,7 @@ channels (session events, application events) consumed by GPUI tasks.
 
 SQLite (`profiles.sqlite3` in the data directory): `connection_profiles`,
 `connection_groups`, `profile_tags`, `known_hosts`, `app_settings`,
+`saved_workspaces`, `saved_workspace_entries` (schema v2, ADR 0014),
 `schema_migrations`. Connection options are a typed, versioned JSON blob.
 Rows failing validation are skipped when loading. A database created by a newer
 version is refused.

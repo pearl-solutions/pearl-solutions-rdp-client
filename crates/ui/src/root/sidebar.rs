@@ -53,7 +53,7 @@ impl Render for DraggedProfile {
 }
 
 /// A square button showing one glyph.
-fn icon_button(id: impl Into<ElementId>, glyph: &'static str) -> Stateful<gpui::Div> {
+pub(super) fn icon_button(id: impl Into<ElementId>, glyph: &'static str) -> Stateful<gpui::Div> {
     div()
         .id(id.into())
         .flex()
@@ -396,6 +396,7 @@ impl RootView {
                             )),
                     ),
             )
+            .child(self.render_workspaces(cx))
             .child(
                 div()
                     .flex()

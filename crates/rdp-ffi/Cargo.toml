@@ -12,6 +12,10 @@ links = "freerdp3"
 name = "rdp_ffi"
 
 [dependencies]
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
 
 [build-dependencies]
 bindgen = "0.72"

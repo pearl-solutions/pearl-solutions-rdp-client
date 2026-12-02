@@ -20,27 +20,159 @@
 //!   received meanwhile is then discarded. The local clipboard is never read
 //!   for sessions that do not share it.
 //!
-//! Clipboard contents are never logged.
+//! File copy-paste (opt-in per profile, ADR 0013), also on the UI thread:
+//! * local → remote: files dropped on the view, or a file list copied in
+//!   the file manager (read when the view gains focus, like text, on
+//!   platforms whose clipboard supports it), are offered to the server;
+//!   the user pastes them in the session. A banner confirms it.
+//! * remote → local: when files are copied in the session, a banner offers
+//!   to save them in the Downloads folder (never overwriting anything).
+//!   Once saved, they are also put on the local clipboard where supported,
+//!   so they can be pasted in the file manager.
+//!
+//! Clipboard contents and file names are never logged.
 
 use std::cell::Cell;
 use std::collections::HashSet;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::{Arc, PoisonError};
+use std::time::Duration;
 
 use application::Services;
 use domain::SessionId;
 use gpui::{
-    App, Bounds, ClipboardItem, Context, Corners, FocusHandle, Focusable, KeyDownEvent, KeyUpEvent,
-    Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
-    RenderImage, ScrollDelta, ScrollWheelEvent, SharedString, Window, canvas, div, fill, point, prelude::*,
-    px, size,
+    AnyElement, App, Bounds, ClipboardItem, Context, Corners, ExternalPaths, FocusHandle, Focusable,
+    KeyDownEvent, KeyUpEvent, Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, Pixels, RenderImage, ScrollDelta, ScrollWheelEvent, SharedString, Window, canvas, div,
+    fill, point, prelude::*, px, size,
 };
+use platform::clipboard_files;
 use protocol_api::{
-    ClipboardText, DisplaySize, EngineCommand, MouseButton as RdpButton, RdpInput, RenderSignal, SharedFrame,
+    ClipboardText, DisplaySize, EngineCommand, FileNotice, FileProgress, MouseButton as RdpButton, RdpInput,
+    RemoteFilesSummary, RenderSignal, SharedFrame,
 };
 use rdp_engine::keymap::scancode_for_key;
 
+use crate::sftp_panel::human_size;
 use crate::theme;
+use crate::widgets::small_button;
+
+/// How long a confirmation stays over the remote desktop.
+const BANNER_TIMEOUT: Duration = Duration::from_secs(8);
+
+/// A message about files shown over the remote desktop.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct FileBanner {
+    pub(crate) text: String,
+    pub(crate) error: bool,
+    /// Hidden automatically after [`BANNER_TIMEOUT`].
+    pub(crate) auto_hide: bool,
+}
+
+/// "a.txt", "a.txt and b.txt", "a.txt, b.txt and 3 more".
+fn name_list(names: &[String]) -> String {
+    match names {
+        [] => "nothing".to_owned(),
+        [one] => format!("“{one}”"),
+        [a, b] => format!("“{a}” and “{b}”"),
+        [a, b, rest @ ..] => format!("“{a}”, “{b}” and {} more", rest.len()),
+    }
+}
+
+fn file_name_list(paths: &[PathBuf]) -> String {
+    let names: Vec<String> = paths
+        .iter()
+        .filter_map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+        .collect();
+    name_list(&names)
+}
+
+/// Text of the banner that offers to save the server's files.
+fn remote_files_text(summary: &RemoteFilesSummary) -> String {
+    let size = summary
+        .total_bytes
+        .map(|b| format!(" ({})", human_size(b)))
+        .unwrap_or_default();
+    format!(
+        "Copied on the remote computer: {}{size}",
+        name_list(&summary.names)
+    )
+}
+
+/// Text of the banner shown while the server's files are saved.
+fn progress_text(progress: &FileProgress) -> String {
+    let percent = if progress.bytes_total > 0 {
+        format!(
+            " · {}%",
+            (u128::from(progress.bytes_done) * 100 / u128::from(progress.bytes_total)).min(100)
+        )
+    } else {
+        String::new()
+    };
+    format!(
+        "Saving files from the remote computer… {}/{} files{percent}",
+        progress.files_done, progress.files_total
+    )
+}
+
+/// Banner for an outcome reported by the engine. `on_clipboard` tells
+/// whether saved files were also put on the local clipboard.
+fn notice_banner(notice: &FileNotice, folder: &Path, on_clipboard: bool) -> FileBanner {
+    let folder = folder
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| folder.display().to_string());
+    match notice {
+        FileNotice::Offered { files, bytes } => FileBanner {
+            text: format!(
+                "{files} file(s) ({}) ready: paste them in the remote session (Ctrl+V).",
+                human_size(*bytes)
+            ),
+            error: false,
+            auto_hide: true,
+        },
+        FileNotice::OfferRejected(reason) => FileBanner {
+            text: format!("Cannot copy the files: {reason}."),
+            error: true,
+            auto_hide: false,
+        },
+        FileNotice::Saved { saved, files, bytes } => FileBanner {
+            text: format!(
+                "Saved in {folder}: {} ({files} file(s), {}).{}",
+                file_name_list(saved),
+                human_size(*bytes),
+                if on_clipboard {
+                    " Also copied here: paste them anywhere (Ctrl+V)."
+                } else {
+                    ""
+                }
+            ),
+            error: false,
+            auto_hide: !on_clipboard,
+        },
+        FileNotice::SaveFailed {
+            reason,
+            saved,
+            cancelled,
+        } => {
+            let kept = if saved.is_empty() {
+                String::new()
+            } else {
+                format!(" Kept in {folder}: {}.", file_name_list(saved))
+            };
+            FileBanner {
+                text: if *cancelled {
+                    format!("Copy cancelled.{kept}")
+                } else {
+                    format!("Could not save the files: {reason}.{kept}")
+                },
+                error: !*cancelled,
+                auto_hide: false,
+            }
+        }
+    }
+}
 
 /// Remote desktop view of one RDP session.
 pub struct RdpView {
@@ -67,6 +199,16 @@ pub struct RdpView {
     /// Last text exchanged with the server, in local form: not offered back
     /// (no echo) and not offered twice.
     last_clipboard: Option<String>,
+    /// Last local file list offered to the server or written to the local
+    /// clipboard: not offered (again) when the view gains focus.
+    last_files: Option<Vec<PathBuf>>,
+    /// Server clipboard files last seen.
+    seen_remote: Option<RemoteFilesSummary>,
+    /// Server clipboard files whose banner the user dismissed (or saved).
+    dismissed_remote: Option<RemoteFilesSummary>,
+    /// Message about files shown over the desktop.
+    pub(crate) file_banner: Option<FileBanner>,
+    banner_generation: u64,
 }
 
 /// Remote clipboard text in the local platform's convention: Windows keeps
@@ -77,6 +219,12 @@ fn local_clipboard_text(remote: String, windows: bool) -> String {
     } else {
         remote.replace("\r\n", "\n")
     }
+}
+
+/// Whether a local file list must be offered: it differs from the one last
+/// offered or written.
+fn files_offer(paths: &[PathBuf], last: Option<&[PathBuf]>) -> bool {
+    !paths.is_empty() && last.is_none_or(|last| !clipboard_files::same_paths(paths, last))
 }
 
 /// Local clipboard text to offer, unless it is what was last exchanged or
@@ -117,7 +265,203 @@ impl RdpView {
             sharing_connection: None,
             local_check_pending: false,
             last_clipboard: None,
+            last_files: None,
+            seen_remote: None,
+            dismissed_remote: None,
+            file_banner: None,
+            banner_generation: 0,
         }
+    }
+
+    /// Shows a message about files (replacing the previous one).
+    pub(crate) fn show_banner(&mut self, banner: FileBanner, cx: &mut Context<Self>) {
+        self.banner_generation += 1;
+        let generation = self.banner_generation;
+        let auto_hide = banner.auto_hide;
+        self.file_banner = Some(banner);
+        if auto_hide {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(BANNER_TIMEOUT).await;
+                let _ = this.update(cx, |view, cx| {
+                    if view.banner_generation == generation {
+                        view.file_banner = None;
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        }
+        cx.notify();
+    }
+
+    /// Files dropped on the view: offered to the server when file
+    /// copy-paste is on.
+    pub(crate) fn drop_files(&mut self, paths: &[PathBuf], cx: &mut Context<Self>) {
+        let sessions = self.services.sessions();
+        if sessions.file_clipboard(self.session).is_none() {
+            let text = if sessions.clipboard_sharing(self.session).is_some()
+                || sessions
+                    .snapshot(self.session)
+                    .is_some_and(|s| s.status.is_active())
+            {
+                "Turn on “Copy and paste files” in this connection's settings to copy files to the remote computer."
+            } else {
+                "Connect the session to copy files to the remote computer."
+            };
+            self.show_banner(
+                FileBanner {
+                    text: text.to_owned(),
+                    error: true,
+                    auto_hide: true,
+                },
+                cx,
+            );
+            return;
+        }
+        if sessions
+            .send(
+                self.session,
+                EngineCommand::Rdp(RdpInput::LocalFiles(paths.to_vec())),
+            )
+            .is_ok()
+        {
+            // The dropped files are now the newest copy: what the local
+            // clipboard holds is not offered over them at the next focus.
+            self.last_files = clipboard_files::read();
+            self.last_clipboard = cx.read_from_clipboard().and_then(|item| item.text());
+            self.local_check_pending = false;
+        }
+    }
+
+    /// Saves the server's clipboard files in the Downloads folder.
+    pub(crate) fn save_remote_files(&mut self, cx: &mut Context<Self>) {
+        let folder = self.services.downloads_dir().to_path_buf();
+        let sent = self.services.sessions().send(
+            self.session,
+            EngineCommand::Rdp(RdpInput::SaveRemoteFiles(folder)),
+        );
+        if sent.is_ok() {
+            self.dismissed_remote = self.seen_remote.clone();
+            self.file_banner = None;
+        }
+        cx.notify();
+    }
+
+    /// Applies file notices and tracks the server's clipboard files.
+    fn sync_files(&mut self, cx: &mut Context<Self>) {
+        let sessions = self.services.sessions().clone();
+        for notice in sessions.take_file_notices(self.session) {
+            let mut on_clipboard = false;
+            if let FileNotice::Saved { saved, .. } = &notice
+                && clipboard_files::write(saved)
+            {
+                on_clipboard = true;
+                // Written by us: not offered back to the server.
+                self.last_files = Some(saved.clone());
+            }
+            let banner = notice_banner(&notice, self.services.downloads_dir(), on_clipboard);
+            self.show_banner(banner, cx);
+        }
+        let remote = sessions.file_clipboard(self.session).and_then(|s| s.remote);
+        if remote != self.seen_remote {
+            if remote.is_some() {
+                // The server owns the clipboard now: local files copied
+                // before may be offered again.
+                self.last_files = None;
+            }
+            self.seen_remote = remote;
+        }
+    }
+
+    /// The banner shown over the desktop, if any: copy in progress, then
+    /// the latest message, then the server's files waiting to be saved.
+    fn render_banner(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let status = self.services.sessions().file_clipboard(self.session);
+        let progress = status.as_ref().and_then(|s| s.progress);
+        let (text, error, save, cancel, dismiss) = if let Some(progress) = progress {
+            (progress_text(&progress), false, false, true, false)
+        } else if let Some(banner) = &self.file_banner {
+            (banner.text.clone(), banner.error, false, false, true)
+        } else {
+            let remote = self
+                .seen_remote
+                .as_ref()
+                .filter(|r| self.dismissed_remote.as_ref() != Some(*r))?;
+            (remote_files_text(remote), false, true, false, true)
+        };
+        let mut row = div()
+            .id("rdp-file-banner")
+            .occlude()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_2()
+            .max_w(px(720.0))
+            .px_3()
+            .py(px(6.0))
+            .rounded_md()
+            .bg(if error {
+                theme::danger_soft()
+            } else {
+                theme::surface()
+            })
+            .border_1()
+            .border_color(if error { theme::danger() } else { theme::accent() })
+            .shadow_lg()
+            .text_sm()
+            .text_color(theme::text())
+            .child(div().min_w(px(0.0)).child(text));
+        if save {
+            row = row.child(
+                small_button("rdp-files-save", "Save to Downloads")
+                    .flex_none()
+                    .on_click(cx.listener(|this, _, _, cx| this.save_remote_files(cx))),
+            );
+        }
+        if cancel {
+            row = row.child(
+                small_button("rdp-files-cancel", "Cancel")
+                    .flex_none()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        let _ = this
+                            .services
+                            .sessions()
+                            .send(this.session, EngineCommand::Rdp(RdpInput::CancelFileTransfer));
+                        cx.notify();
+                    })),
+            );
+        }
+        if dismiss {
+            row = row.child(
+                div()
+                    .id("rdp-files-dismiss")
+                    .flex_none()
+                    .px_1()
+                    .rounded_sm()
+                    .cursor_pointer()
+                    .text_color(theme::muted())
+                    .hover(|s| s.bg(theme::surface_hover()).text_color(theme::text()))
+                    .child("×")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if this.file_banner.take().is_none() {
+                            this.dismissed_remote = this.seen_remote.clone();
+                        }
+                        cx.notify();
+                    })),
+            );
+        }
+        Some(
+            div()
+                .absolute()
+                .top_2()
+                .left_0()
+                .right_0()
+                .flex()
+                .justify_center()
+                .px_4()
+                .child(row)
+                .into_any_element(),
+        )
     }
 
     /// Exchanges clipboard text with the server (see the module
@@ -133,6 +477,9 @@ impl RdpView {
             // nothing has been exchanged with it yet.
             self.sharing_connection = Some(connection);
             self.last_clipboard = None;
+            self.last_files = None;
+            self.seen_remote = None;
+            self.dismissed_remote = None;
             self.local_check_pending = true;
         }
         if active && !self.was_active {
@@ -144,24 +491,47 @@ impl RdpView {
         }
         if self.local_check_pending {
             self.local_check_pending = false;
-            let local = cx.read_from_clipboard().and_then(|item| item.text());
-            if let Some((local, text)) = clipboard_offer(local, self.last_clipboard.as_deref()) {
-                // Copied here while the session was in the background: newer
-                // than anything the server sent meanwhile.
-                let _ = sessions.take_remote_clipboard(self.session);
-                if sessions
-                    .send(self.session, EngineCommand::Rdp(RdpInput::LocalClipboard(text)))
-                    .is_ok()
-                {
-                    self.last_clipboard = Some(local);
+            // A file list copied in the file manager (when file copy-paste
+            // is on and the platform exposes it) takes precedence over text.
+            let local_files = sessions
+                .file_clipboard(self.session)
+                .and_then(|_| clipboard_files::read());
+            if let Some(paths) = local_files {
+                if files_offer(&paths, self.last_files.as_deref()) {
+                    let _ = sessions.take_remote_clipboard(self.session);
+                    if sessions
+                        .send(
+                            self.session,
+                            EngineCommand::Rdp(RdpInput::LocalFiles(paths.clone())),
+                        )
+                        .is_ok()
+                    {
+                        self.last_files = Some(paths);
+                    }
+                    return;
                 }
-                return;
+            } else {
+                let local = cx.read_from_clipboard().and_then(|item| item.text());
+                if let Some((local, text)) = clipboard_offer(local, self.last_clipboard.as_deref()) {
+                    // Copied here while the session was in the background:
+                    // newer than anything the server sent meanwhile.
+                    let _ = sessions.take_remote_clipboard(self.session);
+                    if sessions
+                        .send(self.session, EngineCommand::Rdp(RdpInput::LocalClipboard(text)))
+                        .is_ok()
+                    {
+                        self.last_clipboard = Some(local);
+                        self.last_files = None;
+                    }
+                    return;
+                }
             }
         }
         if let Some(remote) = sessions.take_remote_clipboard(self.session) {
             let text = local_clipboard_text(remote.into_string(), cfg!(windows));
             cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
             self.last_clipboard = Some(text);
+            self.last_files = None;
         }
     }
 
@@ -397,6 +767,8 @@ impl Render for RdpView {
         }
         self.was_focused = focused;
         self.sync_clipboard(focused && window.is_window_active(), cx);
+        self.sync_files(cx);
+        let banner = self.render_banner(cx);
 
         let image = self.image.clone();
         let frame_size = self.frame_size;
@@ -432,8 +804,14 @@ impl Render for RdpView {
 
         div()
             .id(SharedString::from(format!("rdp-{}", self.session)))
+            .relative()
             .size_full()
             .bg(theme::background())
+            // Files dragged from the file manager.
+            .drag_over::<ExternalPaths>(|style, _, _, _| style.border_2().border_color(theme::accent()))
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
+                this.drop_files(paths.paths(), cx);
+            }))
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::on_key_down))
             .on_key_up(cx.listener(Self::on_key_up))
@@ -447,6 +825,7 @@ impl Render for RdpView {
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .on_scroll_wheel(cx.listener(Self::on_scroll))
             .child(area)
+            .children(banner)
     }
 }
 
@@ -483,6 +862,96 @@ mod tests {
         assert_eq!(local_clipboard_text("a\r\nb".into(), true), "a\r\nb");
         assert_eq!(local_clipboard_text("a\r\nb\r\n".into(), false), "a\nb\n");
         assert_eq!(local_clipboard_text("a\nb".into(), false), "a\nb");
+    }
+
+    #[test]
+    fn local_files_are_offered_once_and_never_echoed() {
+        let a = vec![PathBuf::from("/x/a.exe")];
+        let b = vec![PathBuf::from("/x/b.exe")];
+        assert!(files_offer(&a, None));
+        assert!(!files_offer(&a, Some(&a)));
+        assert!(files_offer(&b, Some(&a)));
+        assert!(!files_offer(&[], None));
+    }
+
+    #[test]
+    fn file_banners_describe_each_outcome() {
+        let folder = Path::new("/home/user/Downloads");
+        let offered = notice_banner(
+            &FileNotice::Offered {
+                files: 2,
+                bytes: 2048,
+            },
+            folder,
+            false,
+        );
+        assert!(offered.text.contains("2 file(s)") && offered.text.contains("2.0 KiB"));
+        assert!(offered.auto_hide && !offered.error);
+        let saved = FileNotice::Saved {
+            saved: vec![folder.join("a.pdf"), folder.join("Tools")],
+            files: 3,
+            bytes: 10,
+        };
+        let on_clipboard = notice_banner(&saved, folder, true);
+        assert!(
+            on_clipboard
+                .text
+                .starts_with("Saved in Downloads: “a.pdf” and “Tools”")
+        );
+        assert!(on_clipboard.text.contains("paste them anywhere"));
+        assert!(!on_clipboard.auto_hide);
+        assert!(
+            !notice_banner(&saved, folder, false)
+                .text
+                .contains("paste them anywhere")
+        );
+        let failed = FileNotice::SaveFailed {
+            reason: "the copy was interrupted".into(),
+            saved: vec![folder.join("a.pdf")],
+            cancelled: false,
+        };
+        let failed = notice_banner(&failed, folder, false);
+        assert!(failed.error && failed.text.contains("Kept in Downloads: “a.pdf”"));
+        let cancelled = FileNotice::SaveFailed {
+            reason: String::new(),
+            saved: vec![],
+            cancelled: true,
+        };
+        assert_eq!(notice_banner(&cancelled, folder, false).text, "Copy cancelled.");
+        let rejected = notice_banner(&FileNotice::OfferRejected("too many".into()), folder, false);
+        assert!(rejected.error && !rejected.auto_hide);
+    }
+
+    #[test]
+    fn remote_files_and_progress_are_summarized() {
+        let names = |n: usize| (0..n).map(|i| format!("f{i}")).collect::<Vec<_>>();
+        assert_eq!(name_list(&names(1)), "“f0”");
+        assert_eq!(name_list(&names(2)), "“f0” and “f1”");
+        assert_eq!(name_list(&names(5)), "“f0”, “f1” and 3 more");
+        let summary = RemoteFilesSummary {
+            names: names(1),
+            files: 1,
+            total_bytes: Some(1536),
+        };
+        assert_eq!(
+            remote_files_text(&summary),
+            "Copied on the remote computer: “f0” (1.5 KiB)"
+        );
+        let progress = FileProgress {
+            files_done: 1,
+            files_total: 4,
+            bytes_done: 50,
+            bytes_total: 200,
+        };
+        assert_eq!(
+            progress_text(&progress),
+            "Saving files from the remote computer… 1/4 files · 25%"
+        );
+        let unknown = FileProgress {
+            bytes_total: 0,
+            ..progress
+        };
+        assert!(!progress_text(&unknown).contains('%'));
     }
 
     #[test]

@@ -16,14 +16,14 @@
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use domain::{FailureKind, ProfileId, Protocol, SessionFailure, SessionId, SessionSnapshot, SessionStatus};
 use protocol_api::{
     ClipboardText, ENGINE_COMMAND_CAPACITY, ENGINE_EVENT_CAPACITY, EngineCommand, EngineContext, EngineEvent,
-    EngineFactory, SessionSurface,
+    EngineFactory, FileNotice, FileProgress, RemoteFilesSummary, SessionSurface,
 };
 use time::OffsetDateTime;
 use tokio::runtime::Handle;
@@ -145,6 +145,27 @@ struct SessionEntry {
     /// Number of connections that reported clipboard sharing; lets views
     /// detect a new connection (nothing exchanged with it yet).
     clipboard_connections: u64,
+    /// The current engine copies files through the clipboard.
+    file_clipboard: bool,
+    /// Files on the remote clipboard (latest).
+    remote_files: Option<RemoteFilesSummary>,
+    /// Copy of remote files in progress (latest).
+    file_progress: Option<FileProgress>,
+    /// File operation outcomes not yet shown (oldest dropped beyond
+    /// [`MAX_FILE_NOTICES`]).
+    file_notices: VecDeque<FileNotice>,
+}
+
+/// File operation outcomes kept per session until the view takes them.
+pub const MAX_FILE_NOTICES: usize = 8;
+
+/// File copy-paste state of a connected session (RDP, opt-in per profile).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct FileClipboardStatus {
+    /// Files on the remote clipboard.
+    pub remote: Option<RemoteFilesSummary>,
+    /// Copy of remote files in progress.
+    pub progress: Option<FileProgress>,
 }
 
 struct Inner {
@@ -235,6 +256,10 @@ impl SessionManager {
                     remote_clipboard: None,
                     clipboard_sharing: false,
                     clipboard_connections: 0,
+                    file_clipboard: false,
+                    remote_files: None,
+                    file_progress: None,
+                    file_notices: VecDeque::new(),
                 },
             );
         }
@@ -310,6 +335,29 @@ impl SessionManager {
             .get(&id)
             .filter(|e| e.clipboard_sharing && e.snapshot.status == SessionStatus::Connected)
             .map(|e| e.clipboard_connections)
+    }
+
+    /// File copy-paste state of a session that is connected with file
+    /// copy-paste enabled; `None` otherwise. Views must not read local
+    /// file lists for other sessions.
+    pub fn file_clipboard(&self, id: SessionId) -> Option<FileClipboardStatus> {
+        self.inner
+            .sessions()
+            .get(&id)
+            .filter(|e| e.file_clipboard && e.snapshot.status == SessionStatus::Connected)
+            .map(|e| FileClipboardStatus {
+                remote: e.remote_files.clone(),
+                progress: e.file_progress,
+            })
+    }
+
+    /// Takes the file operation outcomes not yet shown, oldest first.
+    pub fn take_file_notices(&self, id: SessionId) -> Vec<FileNotice> {
+        self.inner
+            .sessions()
+            .get_mut(&id)
+            .map(|e| e.file_notices.drain(..).collect())
+            .unwrap_or_default()
     }
 
     fn control(&self, id: SessionId) -> Result<(mpsc::Sender<Control>, SessionStatus), ManagerError> {
@@ -433,6 +481,10 @@ impl Supervisor {
         if let Some(entry) = self.inner.sessions().get_mut(&self.id) {
             entry.clipboard_sharing = false;
             entry.remote_clipboard = None;
+            entry.file_clipboard = false;
+            entry.remote_files = None;
+            entry.file_progress = None;
+            entry.file_notices.clear();
         }
         let engine = match self.factory.create().await {
             Ok(engine) => engine,
@@ -531,6 +583,32 @@ impl Supervisor {
                     }
                     entry.clipboard_sharing = enabled;
                 }
+            }
+            EngineEvent::FileClipboard(enabled) => {
+                if let Some(entry) = self.inner.sessions().get_mut(&self.id) {
+                    entry.file_clipboard = enabled;
+                }
+            }
+            EngineEvent::RemoteFiles(files) => {
+                if let Some(entry) = self.inner.sessions().get_mut(&self.id) {
+                    entry.remote_files = files;
+                }
+                self.inner.emit(SessionEvent::OutputReady { id: self.id }).await;
+            }
+            EngineEvent::FileProgress(progress) => {
+                if let Some(entry) = self.inner.sessions().get_mut(&self.id) {
+                    entry.file_progress = progress;
+                }
+                self.inner.emit(SessionEvent::OutputReady { id: self.id }).await;
+            }
+            EngineEvent::FileNotice(notice) => {
+                if let Some(entry) = self.inner.sessions().get_mut(&self.id) {
+                    if entry.file_notices.len() >= MAX_FILE_NOTICES {
+                        entry.file_notices.pop_front();
+                    }
+                    entry.file_notices.push_back(notice);
+                }
+                self.inner.emit(SessionEvent::OutputReady { id: self.id }).await;
             }
         }
     }

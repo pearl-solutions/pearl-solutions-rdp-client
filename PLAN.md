@@ -12,7 +12,7 @@
 
 The V1 scope below is implemented in the workspace described in `README.md`
 and `docs/ARCHITECTURE.md`. Decisions taken during implementation are recorded
-in `docs/decisions/` (ADR 0001–0010). Summary:
+in `docs/decisions/` (ADR 0001–0014). Summary:
 
 - **Done and tested (Linux x86_64):** domain model and session state machine,
   Session Manager (one supervisor per session, bounded queues, explicit
@@ -22,14 +22,20 @@ in `docs/decisions/` (ADR 0001–0010). Summary:
   RDP engine (FreeRDP 3 on a dedicated thread, NLA/TLS, certificate trust,
   frames, input), import/export, window/tab model with background sessions and
   multiple windows, GPUI interface.
+- **Added after V1 (ADR 0013, 0014):** opt-in RDP file copy-paste through the
+  clipboard (both directions; file lists on the system clipboard through the
+  new `platform` crate on Windows and macOS), saved workspaces (schema v2,
+  opened explicitly, connections started in order), tab reordering by drag
+  and drop.
 - **Phase gates:** session survival across tab switch/move/detach/window close
   is covered by `application::workspace` tests; SSH integration tests run
   against an in-process server; RDP end-to-end tests run against a local
   FreeRDP shadow server (`scripts/rdp-shadow-test.sh`).
-- **Not done / not verified:** real Windows servers, the Windows build (the
-  macOS build runs on Apple Silicon, see `docs/BUILDING.md`), installers and
-  signing (§12), RDP device redirections (clipboard text, audio playback and
-  GFX are opt-in since ADR 0012, not yet verified on a real server), RD Gateway, SSH agent
+- **Not done / not verified:** systematic tests on real Windows servers (the
+  owner reports RDP connection and text clipboard working), Windows packaging
+  (debug build verified, see `README.md`), installers and signing (§12), RDP
+  device redirections (audio playback, GFX and file copy-paste are opt-in
+  since ADR 0012/0013, not yet verified on a real server), RD Gateway, SSH agent
   and tunnels (phase 6), RDP process isolation (ADR 0003), performance
   benchmarks on reference machines (§7.3), on-screen rendering on a physical
   Linux display.

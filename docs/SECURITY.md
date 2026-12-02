@@ -59,23 +59,38 @@ machine or a malicious local administrator.
   profile says. Display Control (dynamic resolution, ADR 0011) is always
   enabled; it sends the requested desktop size and nothing else.
 - Opt-in per profile, all off by default and on only after the user ticks
-  them in the profile editor (ADR 0012): the graphics pipeline, playback of
-  remote audio, and a **text-only** clipboard in both directions. Imported
-  profiles never enable audio or clipboard; the user must enable them again.
+  them in the profile editor (ADR 0012, ADR 0013): the graphics pipeline,
+  playback of remote audio, a text clipboard in both directions, and file
+  copy-paste through the clipboard (requires the text clipboard). Imported
+  profiles never enable audio, clipboard or files; the user must enable them
+  again.
 - Audio playback makes FreeRDP load the device redirection channel (`rdpdr`;
   it is also loaded for the heartbeat/auto-detect PDUs even without audio).
   No device is ever announced: after FreeRDP loaded its channels the client
   re-checks the settings and refuses to connect if any device, forbidden
-  redirection, clipboard file transfer or channel not requested by the
-  profile is enabled.
-- Clipboard: only `CF_UNICODETEXT`; files, images and other formats are
-  never announced or requested. Text is limited to 1 MiB (UTF-8; remote
+  redirection, clipboard file transfer not requested by the profile, or
+  other channel not requested by the profile is enabled.
+- Clipboard: only `CF_UNICODETEXT`, plus `FileGroupDescriptorW` and file
+  contents when file copy-paste is on; images and other formats are never
+  announced or requested. Text is limited to 1 MiB (UTF-8; remote
   payloads above 2 MiB are ignored), stops at the first NUL and is never
   logged (only sizes are). Remote text reaches the local clipboard only while
   the session's view is focused in the active window; local text is offered
   to the server only when the user returns to that view, and the local
   clipboard is never read for sessions without clipboard sharing. A server
   with clipboard sharing enabled can read text copied locally once offered.
+- File copy-paste (ADR 0013): the server can read only the local files the
+  user offered (dropped on the session, or copied in the file manager and
+  read when the user returns to the session), by index into that offer,
+  while it is the current clipboard content. Folders are expanded with a
+  depth and count limit; symbolic links inside folders are skipped. Files
+  announced by the server are untrusted: every name is validated as a
+  portable relative file name (no `..`, absolute or drive paths, stream
+  markers, device names, control characters, duplicates), and one invalid
+  entry refuses the whole list. Nothing is written until the user clicks
+  "Save to Downloads"; items get free names (never overwriting), data
+  beyond the requested range or announced size is refused, and partial
+  files are removed. File names and paths are never logged.
 - FreeRDP processes the virtual channels whose callbacks reach this
   application (graphics, Display Control, clipboard) on the session's engine
   thread (`SynchronousDynamicChannels`, `THREADING_FLAGS_DISABLE_THREADS`);

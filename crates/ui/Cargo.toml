@@ -19,6 +19,7 @@ terminal-engine.workspace = true
 sftp-engine.workspace = true
 rdp-engine.workspace = true
 storage.workspace = true
+platform.workspace = true
 gpui.workspace = true
 image = { version = "0.25", default-features = false }
 unicode-segmentation = "1.12"
@@ -26,6 +27,8 @@ tokio.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+session-manager = { workspace = true, features = ["testing"] }
+time.workspace = true
 gpui = { workspace = true, features = ["test-support"] }
 credentials.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread"] }

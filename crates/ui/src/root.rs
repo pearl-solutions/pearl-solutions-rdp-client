@@ -9,12 +9,18 @@
 mod profile_menu;
 mod shortcuts;
 mod sidebar;
+mod workspaces;
 
 use application::{
     ConnectCredentials, CredentialNeed, TrustDecision, TrustPrompt, TrustReason, TrustSubject, WindowId,
     WindowMode, WindowPlacement,
 };
-use domain::{ConnectionProfile, GroupId, ProfileId, Protocol, SecretString, SessionId, SessionStatus};
+use std::collections::VecDeque;
+
+use domain::{
+    ConnectionProfile, GroupId, ProfileId, Protocol, SavedWorkspace, SavedWorkspaceId, SecretString,
+    SessionId, SessionStatus,
+};
 use gpui::{
     AnyElement, App, AppContext, Bounds, Context, Entity, FocusHandle, Focusable, FontWeight, MouseButton,
     MouseDownEvent, Pixels, Point, SharedString, Size, Subscription, WeakEntity, Window, WindowBounds,
@@ -58,6 +64,19 @@ pub(crate) enum Dialog {
         name: String,
         count: usize,
     },
+    /// Saves the tabs of the window as a new workspace, or renames one
+    /// (`workspace` holds the connections to save and the identifier).
+    WorkspaceName {
+        workspace: SavedWorkspace,
+        name: Entity<TextInput>,
+        error: Option<String>,
+        _submit: Subscription,
+    },
+    /// Confirms the deletion of a saved workspace.
+    DeleteWorkspace {
+        id: SavedWorkspaceId,
+        name: String,
+    },
     /// Confirms the deletion of a connection profile.
     DeleteProfile {
         id: ProfileId,
@@ -79,6 +98,36 @@ pub(crate) struct ProfileMenu {
     position: Point<Pixels>,
     /// The "Move to group" list is expanded.
     pub(crate) show_groups: bool,
+}
+
+/// A session tab being dragged to another place in the tab bar.
+#[derive(Clone)]
+pub(crate) struct DraggedTab {
+    pub(crate) session: SessionId,
+    label: String,
+    status: SessionStatus,
+}
+
+impl Render for DraggedTab {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_2()
+            .px_3()
+            .py_1()
+            .max_w(px(260.0))
+            .rounded_md()
+            .bg(theme::surface())
+            .border_1()
+            .border_color(theme::accent())
+            .shadow_lg()
+            .text_sm()
+            .text_color(theme::text())
+            .child(status_dot(&self.status))
+            .child(div().truncate().child(self.label.clone()))
+    }
 }
 
 /// Width of the session and connection menus.
@@ -111,6 +160,11 @@ pub struct RootView {
     pub(crate) search: Entity<TextInput>,
     focus_handle: FocusHandle,
     focus_active: bool,
+    /// Connections waiting to be started, one after the other (opening a
+    /// saved workspace).
+    pub(crate) connect_queue: VecDeque<ConnectionProfile>,
+    /// A queued connection is being started.
+    queue_busy: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -201,6 +255,7 @@ fn start_connect(
                 ),
             }
             state.reload_catalog(cx);
+            workspaces::connect_step_done_later(root, cx);
         },
     );
 }
@@ -304,6 +359,8 @@ impl RootView {
             search,
             focus_handle: cx.focus_handle(),
             focus_active: false,
+            connect_queue: VecDeque::new(),
+            queue_busy: false,
             _subscriptions: vec![observe, observe_search],
         }
     }
@@ -368,7 +425,10 @@ impl RootView {
                     Ok(need) => {
                         let _ = root.update(cx, |root, cx| root.ask_credentials(profile, need, cx));
                     }
-                    Err(err) => state.notify_user(NoticeLevel::Error, format!("Cannot connect: {err}"), cx),
+                    Err(err) => {
+                        state.notify_user(NoticeLevel::Error, format!("Cannot connect: {err}"), cx);
+                        workspaces::connect_step_done_later(root, cx);
+                    }
                 },
             );
         });
@@ -702,14 +762,32 @@ impl RootView {
             .flex_1()
             .h_full()
             .overflow_x_scroll();
-        for id in tabs.tabs {
+        for (index, id) in tabs.tabs.iter().copied().enumerate() {
             let Some(info) = state.session(id) else {
                 continue;
             };
             let active = tabs.active == Some(id);
+            let dragged = DraggedTab {
+                session: id,
+                label: info.label(),
+                status: info.snapshot.status.clone(),
+            };
             bar = bar.child(
                 div()
                     .id(SharedString::from(format!("tab-{id}")))
+                    .on_drag(dragged, |dragged: &DraggedTab, _, _, cx: &mut App| {
+                        cx.new(|_| dragged.clone())
+                    })
+                    .drag_over::<DraggedTab>(move |s, dragged: &DraggedTab, _, _| {
+                        if dragged.session == id {
+                            s
+                        } else {
+                            s.bg(theme::accent_soft())
+                        }
+                    })
+                    .on_drop(cx.listener(move |this, dragged: &DraggedTab, _, cx| {
+                        this.place_tab(dragged.session, index, cx);
+                    }))
                     .flex()
                     .flex_row()
                     .flex_none()
@@ -777,6 +855,18 @@ impl RootView {
                     ),
             );
         }
+        // Dropping a tab after the last one moves it to the end.
+        bar = bar.child(
+            div()
+                .id("tab-bar-end")
+                .flex_1()
+                .min_w(px(24.0))
+                .h_full()
+                .drag_over::<DraggedTab>(|s, _, _, _| s.bg(theme::accent_soft()))
+                .on_drop(cx.listener(|this, dragged: &DraggedTab, _, cx| {
+                    this.place_tab(dragged.session, usize::MAX, cx);
+                })),
+        );
         div()
             .flex()
             .flex_row()
@@ -788,6 +878,18 @@ impl RootView {
             .child(toggle)
             .child(bar)
             .into_any_element()
+    }
+
+    /// Moves a dragged tab to `index` in this window's tab bar (see
+    /// [`application::Workspace::place_tab`]). Only the view moves.
+    pub(crate) fn place_tab(&mut self, session: SessionId, index: usize, cx: &mut Context<Self>) {
+        let window_id = self.window_id;
+        self.state.update(cx, |s, cx| {
+            if s.workspace.place_tab(window_id, session, index) {
+                cx.notify();
+            }
+        });
+        cx.notify();
     }
 
     /// Shows or hides the connections sidebar of this window. Sessions are
@@ -1257,6 +1359,8 @@ impl RootView {
                                 |this, _, _, cx| {
                                     if let Some(Dialog::Credentials { secret, .. }) = this.dialog.take() {
                                         secret.update(cx, |input, cx| input.clear(cx));
+                                        // The next queued connection, if any.
+                                        this.connect_step_done(cx);
                                     }
                                     cx.notify();
                                 },
@@ -1504,6 +1608,98 @@ impl RootView {
                             ),
                     );
                 modal("Delete group", body.into_any_element(), theme::warning())
+            }
+            Dialog::WorkspaceName {
+                workspace,
+                name,
+                error,
+                ..
+            } => {
+                let renaming = self
+                    .state
+                    .read(cx)
+                    .catalog
+                    .workspaces
+                    .iter()
+                    .any(|w| w.id == workspace.id);
+                let title = if renaming {
+                    "Rename workspace"
+                } else {
+                    "Save tabs as a workspace"
+                };
+                let count = workspace.profiles.len();
+                let mut body = div().flex().flex_col().gap_2();
+                if !renaming {
+                    body = body.child(
+                        div()
+                            .text_xs()
+                            .text_center()
+                            .text_color(theme::muted())
+                            .child(format!(
+                                "{count} connection(s), in tab order. Opening the workspace connects them all."
+                            )),
+                    );
+                }
+                body = body.child(name.clone());
+                if let Some(error) = error {
+                    body = body.child(
+                        div()
+                            .text_xs()
+                            .text_center()
+                            .text_color(theme::danger())
+                            .child(error.clone()),
+                    );
+                }
+                body = body.child(
+                    actions_row()
+                        .child(
+                            button("workspace-save", if renaming { "Rename" } else { "Save" }, true)
+                                .on_click(cx.listener(|this, _, _, cx| this.submit_workspace_dialog(cx))),
+                        )
+                        .child(button("workspace-cancel", "Cancel", false).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.dialog = None;
+                                cx.notify();
+                            },
+                        ))),
+                );
+                modal(title, body.into_any_element(), theme::accent())
+            }
+            Dialog::DeleteWorkspace { id, name } => {
+                let id = *id;
+                let body =
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(
+                            div()
+                                .text_sm()
+                                .text_center()
+                                .child(format!("Delete the workspace “{name}”?")),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_center()
+                                .text_color(theme::muted())
+                                .child("Its connections and open sessions are kept."),
+                        )
+                        .child(
+                            actions_row()
+                                .child(
+                                    danger_button("workspace-delete-confirm", "Delete workspace").on_click(
+                                        cx.listener(move |this, _, _, cx| this.delete_workspace(id, cx)),
+                                    ),
+                                )
+                                .child(button("workspace-delete-cancel", "Cancel", false).on_click(
+                                    cx.listener(|this, _, _, cx| {
+                                        this.dialog = None;
+                                        cx.notify();
+                                    }),
+                                )),
+                        );
+                modal("Delete workspace", body.into_any_element(), theme::warning())
             }
             Dialog::DeleteProfile { id, name, sessions } => {
                 let id = *id;
