@@ -1,7 +1,8 @@
 # 0012 — RDP graphics pipeline, audio playback and text clipboard
 
 - Date: 2026-12-02
-- Status: accepted
+- Status: accepted (clipboard files: superseded by ADR 0013, which adds
+  opt-in file copy-paste; files stay off unless that option is ticked)
 
 ## Context
 ADR 0002 disabled every RDP channel except Display Control (ADR 0011). The
