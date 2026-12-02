@@ -7,12 +7,13 @@ use std::time::Instant;
 
 use domain::{FailureKind, RdpSecurityMode, SessionFailure, SessionId, SessionStatus};
 use protocol_api::{
-    DisplaySize, EngineCommand, EngineContext, EngineEvent, MouseButton, RdpCertificate, RdpInput,
-    RenderSignal, SharedFrame, TrustOutcome, TrustVerifier,
+    ClipboardText, DisplaySize, EngineCommand, EngineContext, EngineEvent, MouseButton, RdpCertificate,
+    RdpInput, RenderSignal, SharedFrame, TrustOutcome, TrustVerifier,
 };
 use rdp_ffi::{
-    AbortHandle, CertificateInfo, ClientCallbacks, ClientConfig, ConnectError, DisplayLayout, DisplayOutcome,
-    FrameUpdate, ProcessOutcome, RdpClient, SecurityMode, WakeHandle,
+    AbortHandle, CertificateInfo, ChannelOptions, ClientCallbacks, ClientConfig, ClipboardOffer,
+    ConnectError, DisplayLayout, DisplayOutcome, FrameUpdate, ProcessOutcome, RdpClient, SecurityMode,
+    WakeHandle,
 };
 use tokio::runtime::Handle;
 use tokio::sync::{mpsc, oneshot};
@@ -37,6 +38,10 @@ struct Controls {
 /// a single slot replaces a queue (bounded by construction).
 type ResizeSlot = Arc<Mutex<Option<DisplaySize>>>;
 
+/// Latest local clipboard text offered by the UI (latest wins, at most one
+/// bounded value).
+type ClipboardSlot = Arc<Mutex<Option<ClipboardText>>>;
+
 pub(crate) async fn run(engine: RdpEngine, mut ctx: EngineContext) {
     if !ctx.status(SessionStatus::Connecting).await {
         return;
@@ -46,6 +51,7 @@ pub(crate) async fn run(engine: RdpEngine, mut ctx: EngineContext) {
     let controls = Arc::new(Mutex::new(Controls::default()));
     let (input_tx, input_rx) = std_mpsc::sync_channel::<RdpInput>(INPUT_QUEUE_CAPACITY);
     let resize_slot = ResizeSlot::default();
+    let clipboard_slot = ClipboardSlot::default();
     let (done_tx, done_rx) = oneshot::channel::<()>();
 
     let thread = {
@@ -55,12 +61,14 @@ pub(crate) async fn run(engine: RdpEngine, mut ctx: EngineContext) {
         let cancel = cancel.clone();
         let session_id = ctx.session_id;
         let resize_slot = Arc::clone(&resize_slot);
+        let clipboard_slot = Arc::clone(&clipboard_slot);
         std::thread::Builder::new()
             .name("rdp-session".to_owned())
             .spawn(move || {
                 let channels = ThreadChannels {
                     inputs: input_rx,
                     resize: resize_slot,
+                    clipboard: clipboard_slot,
                 };
                 thread_main(engine, session_id, events, channels, cancelled, cancel, controls);
                 let _ = done_tx.send(());
@@ -97,6 +105,13 @@ pub(crate) async fn run(engine: RdpEngine, mut ctx: EngineContext) {
                 break;
             }
             command = ctx.commands.recv(), if commands_open => match command {
+                Some(EngineCommand::Rdp(RdpInput::LocalClipboard(text))) => {
+                    // Large payload: kept in a single slot, never queued.
+                    *clipboard_slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(text);
+                    if let Some(wake) = &controls.lock().unwrap_or_else(PoisonError::into_inner).wake {
+                        wake.wake();
+                    }
+                }
                 Some(EngineCommand::Rdp(input)) => {
                     if input_tx.try_send(input).is_err() {
                         debug!(session = %ctx.session_id, "rdp input queue full; event dropped");
@@ -204,6 +219,12 @@ fn security(mode: RdpSecurityMode) -> SecurityMode {
 
 /// Maps a FreeRDP connection error to a typed failure.
 pub(crate) fn map_connect_error(err: &ConnectError) -> SessionFailure {
+    if err.channel_policy_violation {
+        return SessionFailure::new(
+            FailureKind::Internal,
+            "the RDP channels did not match the redirection settings; the connection was not attempted",
+        );
+    }
     if err.certificate_rejected {
         return SessionFailure::new(FailureKind::Certificate, "the server certificate was not trusted");
     }
@@ -284,6 +305,53 @@ fn apply_input(client: &mut RdpClient, input: RdpInput) {
             y,
         } => client.send_mouse(wheel_flags(delta, horizontal), x, y),
         RdpInput::ReleaseAll => client.release_all(),
+        // Normally routed through the clipboard slot by `run`.
+        RdpInput::LocalClipboard(text) => {
+            let _ = client.offer_clipboard_text(text.as_str());
+        }
+    }
+}
+
+/// Offers the latest local clipboard text to the server, if any.
+fn apply_local_clipboard(client: &mut RdpClient, session_id: SessionId, slot: &ClipboardSlot) {
+    let Some(text) = slot.lock().unwrap_or_else(PoisonError::into_inner).take() else {
+        return;
+    };
+    // Only the outcome and the size are logged, never the text.
+    match client.offer_clipboard_text(text.as_str()) {
+        ClipboardOffer::Announced | ClipboardOffer::Pending => {
+            debug!(session = %session_id, bytes = text.len(), "local clipboard text offered");
+        }
+        ClipboardOffer::Rejected => {
+            debug!(session = %session_id, bytes = text.len(), "local clipboard text not offered");
+        }
+        ClipboardOffer::Disabled => {}
+    }
+}
+
+/// Reports text copied on the server, if new text arrived.
+fn forward_remote_clipboard(
+    client: &mut RdpClient,
+    session_id: SessionId,
+    events: &mpsc::Sender<EngineEvent>,
+) {
+    let Some(text) = client.take_clipboard_text() else {
+        return;
+    };
+    let Some(text) = ClipboardText::new(text) else {
+        return;
+    };
+    debug!(session = %session_id, bytes = text.len(), "remote clipboard text received");
+    // Blocking send with backpressure (bounded channel); fails only when
+    // the session manager is gone.
+    let _ = events.blocking_send(EngineEvent::RemoteClipboard(text));
+}
+
+fn channel_options(request: &RdpConnectRequest) -> ChannelOptions {
+    ChannelOptions {
+        graphics_pipeline: request.channels.graphics_pipeline,
+        audio: request.channels.audio,
+        clipboard: request.channels.clipboard,
     }
 }
 
@@ -295,6 +363,7 @@ fn send_status(events: &mpsc::Sender<EngineEvent>, status: SessionStatus) {
 struct ThreadChannels {
     inputs: std_mpsc::Receiver<RdpInput>,
     resize: ResizeSlot,
+    clipboard: ClipboardSlot,
 }
 
 /// Sends a debounced view size to the server once dynamic resolution is
@@ -355,6 +424,7 @@ fn thread_main(
         security: security(request.security),
         tcp_timeout_ms: timeout_ms,
         config_dir: &config_dir,
+        options: channel_options(&request),
     };
     let callbacks = Callbacks {
         session_id,
@@ -400,6 +470,12 @@ fn thread_main(
         }
     }
     info!(session = %session_id, "rdp session connected");
+    if request.channels.clipboard {
+        // Lets the view offer local clipboard text (never read otherwise).
+        // Sent before the status so that the view redrawn for "connected"
+        // already sees it.
+        let _ = events.blocking_send(EngineEvent::ClipboardSharing(true));
+    }
     send_status(&events, SessionStatus::Connected);
 
     let mut debouncer = ResizeDebouncer::default();
@@ -407,11 +483,16 @@ fn thread_main(
         if cancelled.load(Ordering::SeqCst) {
             break;
         }
+        // Before the input queue, so that a paste typed right after the
+        // view got focus follows the clipboard announcement.
+        apply_local_clipboard(&mut client, session_id, &channels.clipboard);
         while let Ok(input) = channels.inputs.try_recv() {
             apply_input(&mut client, input);
         }
         apply_resize(&mut client, session_id, &channels.resize, &mut debouncer);
-        match client.process(PROCESS_TIMEOUT_MS) {
+        let outcome = client.process(PROCESS_TIMEOUT_MS);
+        forward_remote_clipboard(&mut client, session_id, &events);
+        match outcome {
             ProcessOutcome::Running => {}
             ProcessOutcome::Disconnected(reason) => {
                 if !cancelled.load(Ordering::SeqCst) {
@@ -438,7 +519,65 @@ mod tests {
             name: name.into(),
             certificate_rejected: false,
             credentials_required: false,
+            channel_policy_violation: false,
         }
+    }
+
+    #[test]
+    fn channel_policy_violation_is_reported_before_other_causes() {
+        let mut violation = err("FREERDP_ERROR_PRE_CONNECT_FAILED");
+        violation.channel_policy_violation = true;
+        violation.certificate_rejected = true;
+        let failure = map_connect_error(&violation);
+        assert_eq!(failure.kind, FailureKind::Internal);
+    }
+
+    #[test]
+    fn clipboard_limits_agree_across_layers() {
+        assert_eq!(
+            rdp_ffi::MAX_CLIPBOARD_TEXT_BYTES,
+            protocol_api::MAX_CLIPBOARD_TEXT_BYTES
+        );
+    }
+
+    #[test]
+    fn local_clipboard_slot_keeps_only_the_latest_text() {
+        let slot = ClipboardSlot::default();
+        for text in ["first", "second", "third"] {
+            *slot.lock().expect("lock") = ClipboardText::new(text);
+        }
+        let latest = slot.lock().expect("lock").take().expect("text");
+        assert_eq!(latest.as_str(), "third");
+        assert!(slot.lock().expect("lock").is_none());
+    }
+
+    #[test]
+    fn channel_options_reach_the_client_config() {
+        let request = RdpConnectRequest {
+            host: String::new(),
+            port: 3389,
+            username: String::new(),
+            password: domain::SecretString::from(""),
+            domain: String::new(),
+            width: 800,
+            height: 600,
+            security: RdpSecurityMode::Negotiate,
+            connect_timeout: std::time::Duration::from_secs(1),
+            config_dir: std::path::PathBuf::new(),
+            channels: crate::RdpChannelOptions {
+                graphics_pipeline: true,
+                audio: false,
+                clipboard: true,
+            },
+        };
+        assert_eq!(
+            channel_options(&request),
+            ChannelOptions {
+                graphics_pipeline: true,
+                audio: false,
+                clipboard: true,
+            }
+        );
     }
 
     #[test]

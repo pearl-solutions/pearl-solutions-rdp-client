@@ -28,7 +28,8 @@ in `docs/decisions/` (ADR 0001–0010). Summary:
   FreeRDP shadow server (`scripts/rdp-shadow-test.sh`).
 - **Not done / not verified:** real Windows servers, the Windows build (the
   macOS build runs on Apple Silicon, see `docs/BUILDING.md`), installers and
-  signing (§12), RDP clipboard and other redirections, RD Gateway, SSH agent
+  signing (§12), RDP device redirections (clipboard text, audio playback and
+  GFX are opt-in since ADR 0012, not yet verified on a real server), RD Gateway, SSH agent
   and tunnels (phase 6), RDP process isolation (ADR 0003), performance
   benchmarks on reference machines (§7.3), on-screen rendering on a physical
   Linux display.

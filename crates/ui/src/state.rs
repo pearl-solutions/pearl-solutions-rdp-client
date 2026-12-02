@@ -6,9 +6,13 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
+use std::path::PathBuf;
 use std::time::Duration;
 
-use application::{AppEvent, Catalog, Services, TransferId, TrustDecision, TrustPrompt, WindowId, Workspace};
+use application::{
+    AppEvent, Catalog, Services, TransferId, TrustDecision, TrustPrompt, UiPrefs, WindowId, WindowPlacement,
+    Workspace,
+};
 use domain::{GroupId, ProfileId, SessionId, SessionSnapshot, SessionStatus};
 use gpui::{AnyWindowHandle, App, AppContext, Context, Entity};
 use protocol_api::SessionSurface;
@@ -21,6 +25,25 @@ use crate::terminal_view::TerminalView;
 const MAX_NOTICES: usize = 6;
 /// How long an information notice stays visible.
 const INFO_NOTICE_LIFETIME: Duration = Duration::from_secs(6);
+/// Delay grouping layout changes (window moves, toggles) into one write.
+const PREFS_SAVE_DELAY: Duration = Duration::from_millis(750);
+
+/// Remembered layout and where it is saved.
+pub struct LayoutPrefs {
+    /// Current layout.
+    pub prefs: UiPrefs,
+    /// File written on change; `None` disables saving (tests).
+    pub path: Option<PathBuf>,
+}
+
+/// Persistence state of the layout preferences.
+struct PrefsStore {
+    current: UiPrefs,
+    path: Option<PathBuf>,
+    /// Last value handed to a write, to skip identical writes.
+    saved: UiPrefs,
+    save_scheduled: bool,
+}
 
 /// Severity of a notice.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -103,8 +126,10 @@ pub struct AppState {
     /// Set when the last window asks to close while sessions are open.
     pub pending_quit_request: Option<WindowId>,
     /// Collapsed sidebar groups (`None` = the "Ungrouped" section). Shared
-    /// by every window; not persisted.
+    /// by every window and remembered across restarts; change it through
+    /// [`AppState::toggle_group`] / [`AppState::expand_group`].
     pub collapsed_groups: HashSet<Option<GroupId>>,
+    prefs: PrefsStore,
     next_notice: u64,
 }
 
@@ -123,8 +148,104 @@ impl AppState {
             transfers: HashMap::new(),
             pending_quit_request: None,
             collapsed_groups: HashSet::new(),
+            prefs: PrefsStore {
+                current: UiPrefs::default(),
+                path: None,
+                saved: UiPrefs::default(),
+                save_scheduled: false,
+            },
             next_notice: 1,
         }
+    }
+
+    /// Applies the remembered layout loaded at start-up and saves later
+    /// changes to `layout.path`.
+    pub fn with_layout(mut self, layout: LayoutPrefs) -> Self {
+        let prefs = layout.prefs;
+        self.collapsed_groups = prefs.collapsed_groups.iter().copied().map(Some).collect();
+        if prefs.ungrouped_collapsed {
+            self.collapsed_groups.insert(None);
+        }
+        self.prefs = PrefsStore {
+            current: prefs.clone(),
+            path: layout.path,
+            saved: prefs,
+            save_scheduled: false,
+        };
+        self
+    }
+
+    /// The remembered layout, as it would be saved now.
+    pub fn layout_prefs(&self) -> &UiPrefs {
+        &self.prefs.current
+    }
+
+    /// Remembers whether the sidebar is shown (used by new windows and the
+    /// next start).
+    pub fn remember_sidebar(&mut self, open: bool, cx: &mut Context<Self>) {
+        if self.prefs.current.sidebar_open != open {
+            self.prefs.current.sidebar_open = open;
+            self.schedule_prefs_save(cx);
+        }
+    }
+
+    /// The main window: the oldest window still open.
+    pub fn primary_window(&self) -> Option<WindowId> {
+        self.windows.keys().min().copied()
+    }
+
+    /// Remembers the placement of `window` when it is the main window.
+    pub fn remember_window(&mut self, window: WindowId, placement: WindowPlacement, cx: &mut Context<Self>) {
+        if self.primary_window() != Some(window) || self.prefs.current.window == Some(placement) {
+            return;
+        }
+        self.prefs.current.window = Some(placement);
+        self.schedule_prefs_save(cx);
+    }
+
+    /// Copies the collapsed groups into the remembered layout.
+    fn collapsed_groups_changed(&mut self, cx: &mut Context<Self>) {
+        let mut ids: Vec<GroupId> = self.collapsed_groups.iter().filter_map(|g| *g).collect();
+        ids.sort();
+        ids.truncate(application::ui_prefs::MAX_COLLAPSED_GROUPS);
+        let ungrouped = self.collapsed_groups.contains(&None);
+        if self.prefs.current.collapsed_groups != ids || self.prefs.current.ungrouped_collapsed != ungrouped {
+            self.prefs.current.collapsed_groups = ids;
+            self.prefs.current.ungrouped_collapsed = ungrouped;
+            self.schedule_prefs_save(cx);
+        }
+    }
+
+    /// Saves the layout after a short delay, grouping close changes.
+    fn schedule_prefs_save(&mut self, cx: &mut Context<Self>) {
+        if self.prefs.path.is_none() || self.prefs.save_scheduled {
+            return;
+        }
+        self.prefs.save_scheduled = true;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(PREFS_SAVE_DELAY).await;
+            let _ = this.update(cx, |state, _| state.flush_prefs());
+        })
+        .detach();
+    }
+
+    /// Writes the layout now if it changed, on Tokio's blocking pool. Never
+    /// blocks the UI thread.
+    pub fn flush_prefs(&mut self) {
+        self.prefs.save_scheduled = false;
+        let Some(path) = self.prefs.path.clone() else {
+            return;
+        };
+        if self.prefs.current == self.prefs.saved {
+            return;
+        }
+        let prefs = self.prefs.current.clone();
+        self.prefs.saved = prefs.clone();
+        self.services.runtime().spawn_blocking(move || {
+            if let Err(err) = prefs.save_blocking(&path) {
+                tracing::warn!(%err, "could not save the window layout");
+            }
+        });
     }
 
     /// Runs `fut` on the Tokio runtime, then applies `then` on the UI
@@ -187,7 +308,17 @@ impl AppState {
             cx,
             async move { services.load().await },
             |state, result, cx| match result {
-                Ok(catalog) => state.catalog = catalog,
+                Ok(catalog) => {
+                    // Forget collapsed groups that no longer exist.
+                    let before = state.collapsed_groups.len();
+                    state
+                        .collapsed_groups
+                        .retain(|g| g.is_none_or(|id| catalog.groups.iter().any(|x| x.id == id)));
+                    state.catalog = catalog;
+                    if state.collapsed_groups.len() != before {
+                        state.collapsed_groups_changed(cx);
+                    }
+                }
                 Err(err) => {
                     state.notify_user(NoticeLevel::Error, format!("Could not load profiles: {err}"), cx)
                 }
@@ -331,6 +462,9 @@ impl AppState {
                     transfer.total = total;
                 }
             }
+            AppEvent::TransferEnded(id) => {
+                self.transfers.remove(&id);
+            }
         }
         cx.notify();
     }
@@ -369,7 +503,16 @@ impl AppState {
         if !self.collapsed_groups.remove(&group) {
             self.collapsed_groups.insert(group);
         }
+        self.collapsed_groups_changed(cx);
         cx.notify();
+    }
+
+    /// Expands a sidebar group (no-op when already expanded).
+    pub fn expand_group(&mut self, group: Option<GroupId>, cx: &mut Context<Self>) {
+        if self.collapsed_groups.remove(&group) {
+            self.collapsed_groups_changed(cx);
+            cx.notify();
+        }
     }
 
     /// The most relevant open session of a profile: a connected one first,

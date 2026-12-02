@@ -26,4 +26,7 @@ pub enum AppEvent {
         /// Total bytes when known.
         total: Option<u64>,
     },
+    /// A file transfer ended (completed, failed or cancelled); its progress
+    /// is no longer shown.
+    TransferEnded(TransferId),
 }

@@ -1,13 +1,15 @@
-//! Left sidebar: connection groups (collapsible, drag-and-drop targets),
-//! profiles with the status of their open session, and background
-//! sessions.
+//! Left sidebar: connection search, connection groups (collapsible,
+//! drag-and-drop targets), profiles with the status of their open session,
+//! and background sessions.
 
+use application::Catalog;
 use domain::{ConnectionGroup, ConnectionProfile, GroupId, Protocol, SessionId, SessionStatus};
 use gpui::{
     AnyElement, App, AppContext, Context, ElementId, FontWeight, MouseButton, MouseDownEvent, SharedString,
     Stateful, Window, div, prelude::*, px,
 };
 
+use super::shortcuts::{ClearSearch, SEARCH_CONTEXT};
 use super::{Dialog, RootView, SessionMenu, protocol_badge, section_label, status_dot};
 use crate::brand;
 use crate::state::NoticeLevel;
@@ -74,10 +76,136 @@ struct Section {
     profiles: Vec<ConnectionProfile>,
 }
 
+/// Normalized search query: trimmed and lowercased; `None` when empty.
+pub(crate) fn normalize_query(text: &str) -> Option<String> {
+    let query = text.trim();
+    (!query.is_empty()).then(|| query.to_lowercase())
+}
+
+/// Whether `profile` matches a normalized query: case-insensitive
+/// substring of its name, host or one of its tags.
+pub(crate) fn profile_matches(profile: &ConnectionProfile, query: &str) -> bool {
+    text_matches(&profile.name, &profile.host, &profile.tags, query)
+}
+
+fn text_matches(name: &str, host: &str, tags: &[String], query: &str) -> bool {
+    let contains = |text: &str| text.to_lowercase().contains(query);
+    contains(name) || contains(host) || tags.iter().any(|tag| contains(tag))
+}
+
+/// Sections of the connection list for a normalized `query`, and whether
+/// any group exists. While searching, only profiles that match are kept
+/// and sections without a match are left out.
+fn sidebar_sections(catalog: &Catalog, query: Option<&str>) -> (Vec<Section>, bool) {
+    let shown = |p: &&ConnectionProfile| query.is_none_or(|q| profile_matches(p, q));
+    let mut sections: Vec<Section> = catalog
+        .groups
+        .iter()
+        .map(|group| Section {
+            group: Some(group.clone()),
+            profiles: catalog
+                .profiles
+                .iter()
+                .filter(|p| p.group_id == Some(group.id))
+                .filter(shown)
+                .cloned()
+                .collect(),
+        })
+        .collect();
+    let ungrouped: Vec<ConnectionProfile> = catalog
+        .profiles
+        .iter()
+        .filter(|p| {
+            p.group_id
+                .is_none_or(|g| !catalog.groups.iter().any(|x| x.id == g))
+        })
+        .filter(shown)
+        .cloned()
+        .collect();
+    let has_groups = !sections.is_empty();
+    if !ungrouped.is_empty() || has_groups {
+        sections.push(Section {
+            group: None,
+            profiles: ungrouped,
+        });
+    }
+    if query.is_some() {
+        sections.retain(|s| !s.profiles.is_empty());
+    }
+    (sections, has_groups)
+}
+
+/// What the connection list shows for one section (used by tests).
+#[cfg(test)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct VisibleSection {
+    /// Group (`None` = ungrouped profiles).
+    pub(crate) group: Option<GroupId>,
+    /// Its profiles are listed.
+    pub(crate) expanded: bool,
+    /// Profiles of the section, in display order.
+    pub(crate) profiles: Vec<domain::ProfileId>,
+}
+
 impl RootView {
-    pub(super) fn render_sidebar(&self, cx: &mut Context<Self>) -> AnyElement {
+    /// The sections the connection list currently shows.
+    #[cfg(test)]
+    pub(crate) fn visible_sections(&self, cx: &App) -> Vec<VisibleSection> {
+        let query = self.search_query(cx);
         let state = self.state.read(cx);
-        let catalog = state.catalog.clone();
+        let (sections, _) = sidebar_sections(&state.catalog, query.as_deref());
+        sections
+            .into_iter()
+            .map(|s| {
+                let group = s.group.as_ref().map(|g| g.id);
+                VisibleSection {
+                    group,
+                    expanded: query.is_some() || !state.is_group_collapsed(group),
+                    profiles: s.profiles.iter().map(|p| p.id).collect(),
+                }
+            })
+            .collect()
+    }
+
+    /// The active connection search, normalized.
+    pub(crate) fn search_query(&self, cx: &App) -> Option<String> {
+        normalize_query(self.search.read(cx).text())
+    }
+
+    /// Clears the connection search.
+    pub(crate) fn clear_search(&mut self, cx: &mut Context<Self>) {
+        self.search.update(cx, |input, cx| input.clear(cx));
+        cx.notify();
+    }
+
+    fn render_search(&self, query_active: bool, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .key_context(SEARCH_CONTEXT)
+            .on_action(cx.listener(|this, _: &ClearSearch, _, cx| this.clear_search(cx)))
+            .flex()
+            .flex_row()
+            .flex_none()
+            .items_center()
+            .gap_1()
+            .px_3()
+            .pt_3()
+            .child(div().flex_1().min_w(px(0.0)).child(self.search.clone()))
+            .when(query_active, |row| {
+                row.child(
+                    icon_button("search-clear", "×")
+                        .tooltip(tooltip("Clear the search (Esc)"))
+                        .on_click(cx.listener(|this, _, _, cx| this.clear_search(cx))),
+                )
+            })
+            .into_any_element()
+    }
+
+    pub(super) fn render_sidebar(&self, cx: &mut Context<Self>) -> AnyElement {
+        let query = self.search_query(cx);
+        let state = self.state.read(cx);
+        let has_profiles = !state.catalog.profiles.is_empty();
+        let (sections, has_groups) = sidebar_sections(&state.catalog, query.as_deref());
+        let no_match = query.is_some() && sections.is_empty();
         let detached: Vec<(SessionId, String, SessionStatus)> = state
             .workspace
             .detached()
@@ -85,36 +213,6 @@ impl RootView {
             .filter_map(|id| state.session(*id))
             .map(|s| (s.snapshot.id, s.label(), s.snapshot.status.clone()))
             .collect();
-
-        let mut sections: Vec<Section> = catalog
-            .groups
-            .iter()
-            .map(|group| Section {
-                group: Some(group.clone()),
-                profiles: catalog
-                    .profiles
-                    .iter()
-                    .filter(|p| p.group_id == Some(group.id))
-                    .cloned()
-                    .collect(),
-            })
-            .collect();
-        let ungrouped: Vec<ConnectionProfile> = catalog
-            .profiles
-            .iter()
-            .filter(|p| {
-                p.group_id
-                    .is_none_or(|g| !catalog.groups.iter().any(|x| x.id == g))
-            })
-            .cloned()
-            .collect();
-        let has_groups = !sections.is_empty();
-        if !ungrouped.is_empty() || has_groups {
-            sections.push(Section {
-                group: None,
-                profiles: ungrouped,
-            });
-        }
 
         let mut list = div()
             .id("profile-list")
@@ -125,7 +223,31 @@ impl RootView {
             .pb_2()
             .gap(px(1.0));
 
-        if catalog.profiles.is_empty() && !has_groups {
+        if let Some(query) = query.as_ref().filter(|_| no_match) {
+            list = list.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap_1()
+                    .px_4()
+                    .py_6()
+                    .text_center()
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(theme::text())
+                            .child("No matching connection"),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme::muted())
+                            .truncate()
+                            .child(format!("Nothing matches “{query}”.")),
+                    ),
+            );
+        } else if !has_profiles && !has_groups {
             list = list.child(
                 div()
                     .flex()
@@ -149,9 +271,10 @@ impl RootView {
                     ),
             );
         }
+        let searching = query.is_some();
         for (index, section) in sections.into_iter().enumerate() {
             if has_groups {
-                list = list.child(self.render_group(index, section, cx));
+                list = list.child(self.render_group(index, section, searching, cx));
             } else {
                 for profile in section.profiles {
                     list = list.child(self.render_profile_row(&profile, 0.0, cx));
@@ -296,19 +419,28 @@ impl RootView {
                             .on_click(cx.listener(|this, _, _, cx| this.open_group_dialog(None, cx))),
                     ),
             )
+            .child(self.render_search(searching, cx))
             .child(list)
             .child(background)
             .into_any_element()
     }
 
-    fn render_group(&self, index: usize, section: Section, cx: &mut Context<Self>) -> AnyElement {
+    /// Renders a group. While `searching`, it only holds matching profiles
+    /// and is shown expanded without changing its saved collapsed state.
+    fn render_group(
+        &self,
+        index: usize,
+        section: Section,
+        searching: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let group_id = section.group.as_ref().map(|g| g.id);
         let name = section
             .group
             .as_ref()
             .map_or_else(|| "Ungrouped".to_owned(), |g| g.name.clone());
         let count = section.profiles.len();
-        let collapsed = self.state.read(cx).is_group_collapsed(group_id);
+        let collapsed = !searching && self.state.read(cx).is_group_collapsed(group_id);
         let hover_group = SharedString::from(format!("group-header-{index}"));
 
         let mut actions = div()
@@ -381,7 +513,10 @@ impl RootView {
                 this.move_profile(dragged.id, group_id, cx);
             }))
             .on_click(cx.listener(move |this, _, _, cx| {
-                this.state.update(cx, |s, cx| s.toggle_group(group_id, cx));
+                // Groups are always expanded while searching.
+                if this.search_query(cx).is_none() {
+                    this.state.update(cx, |s, cx| s.toggle_group(group_id, cx));
+                }
             }))
             .child(
                 div()
@@ -392,7 +527,7 @@ impl RootView {
                     .w(px(18.0))
                     .text_xs()
                     .text_color(theme::muted())
-                    .child(if collapsed { "▶" } else { "▼" }),
+                    .when(!searching, |s| s.child(if collapsed { "▶" } else { "▼" })),
             )
             .child(
                 div()
@@ -531,9 +666,7 @@ impl RootView {
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                    if let Some(sid) = this.state.read(cx).profile_session(id).map(|s| s.snapshot.id) {
-                        this.open_session_menu(sid, event.position, cx);
-                    }
+                    this.open_profile_menu(id, event.position, cx);
                 }),
             )
             .child(protocol_badge(profile.protocol()))
@@ -594,7 +727,7 @@ impl RootView {
         cx: &mut Context<Self>,
     ) {
         self.state.update(cx, |state, cx| {
-            state.collapsed_groups.remove(&group);
+            state.expand_group(group, cx);
             let services = state.services.clone();
             state.run_async(
                 cx,
@@ -683,7 +816,7 @@ impl RootView {
     pub(crate) fn delete_group(&mut self, id: GroupId, cx: &mut Context<Self>) {
         self.dialog = None;
         self.state.update(cx, |state, cx| {
-            state.collapsed_groups.remove(&Some(id));
+            state.expand_group(Some(id), cx);
             let services = state.services.clone();
             state.run_async(
                 cx,
@@ -709,7 +842,44 @@ impl RootView {
         position: gpui::Point<gpui::Pixels>,
         cx: &mut Context<Self>,
     ) {
+        self.profile_menu = None;
+        self.profile_menu = None;
         self.session_menu = Some(SessionMenu { session, position });
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn matches(name: &str, host: &str, tags: &[&str], query: &str) -> bool {
+        let tags: Vec<String> = tags.iter().map(|t| (*t).to_owned()).collect();
+        let query = normalize_query(query).expect("query");
+        text_matches(name, host, &tags, &query)
+    }
+
+    #[test]
+    fn query_is_trimmed_and_lowercased() {
+        assert_eq!(normalize_query(""), None);
+        assert_eq!(normalize_query("   "), None);
+        assert_eq!(normalize_query("  Web "), Some("web".to_owned()));
+    }
+
+    #[test]
+    fn search_matches_name_host_and_tags_case_insensitively() {
+        let tags = ["Linux", "prod"];
+        for query in ["build", "SERVER", "ci.example", "linux", "PROD", "d s"] {
+            assert!(
+                matches("Build Server", "ci.example.test", &tags, query),
+                "{query} should match"
+            );
+        }
+        for query in ["windows", "staging", "example.org"] {
+            assert!(
+                !matches("Build Server", "ci.example.test", &tags, query),
+                "{query} should not match"
+            );
+        }
     }
 }

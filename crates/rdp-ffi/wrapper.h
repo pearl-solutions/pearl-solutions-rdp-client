@@ -1,12 +1,18 @@
 /* Headers used to generate the FreeRDP bindings (see build.rs). */
 #include <freerdp/freerdp.h>
 #include <freerdp/client.h>
+#include <freerdp/codecs.h>
 #include <freerdp/gdi/gdi.h>
+#include <freerdp/gdi/gfx.h>
 #include <freerdp/input.h>
 #include <freerdp/settings.h>
 #include <freerdp/error.h>
 #include <freerdp/event.h>
 #include <freerdp/client/disp.h>
+#include <freerdp/client/cliprdr.h>
+#include <freerdp/client/rdpgfx.h>
+#include <freerdp/channels/cliprdr.h>
+#include <freerdp/channels/rdpgfx.h>
 #include <winpr/collections.h>
 #include <winpr/winsock.h>
 #include <winpr/synch.h>

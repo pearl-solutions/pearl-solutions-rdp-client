@@ -13,7 +13,13 @@
 //!   [`protocol_api::RenderSignal`];
 //! * view size changes (`EngineCommand::RdpResize`) go through a
 //!   latest-wins slot and are debounced ([`resize`]) before being sent on
-//!   the Display Control channel (dynamic resolution, ADR 0011).
+//!   the Display Control channel (dynamic resolution, ADR 0011);
+//! * optional channels (graphics pipeline, audio playback, text clipboard)
+//!   are enabled per profile ([`RdpChannelOptions`], ADR 0012). Local
+//!   clipboard text goes through a latest-wins slot; remote clipboard text
+//!   is reported with [`protocol_api::EngineEvent::RemoteClipboard`]. Both
+//!   are bounded by [`protocol_api::MAX_CLIPBOARD_TEXT_BYTES`] and never
+//!   logged.
 //!
 //! A crash inside FreeRDP (memory corruption) would still take the process
 //! down: process isolation is a documented follow-up, not implemented.
@@ -51,6 +57,31 @@ pub struct RdpConnectRequest {
     pub connect_timeout: Duration,
     /// Private FreeRDP configuration directory.
     pub config_dir: PathBuf,
+    /// Optional channels.
+    pub channels: RdpChannelOptions,
+}
+
+/// Optional RDP channels, each enabled explicitly per profile (ADR 0012).
+/// Device redirection (drives, printers, smart cards, ports) is never
+/// enabled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct RdpChannelOptions {
+    /// Graphics pipeline (MS-RDPEGFX).
+    pub graphics_pipeline: bool,
+    /// Remote audio played locally.
+    pub audio: bool,
+    /// Plain-text clipboard in both directions.
+    pub clipboard: bool,
+}
+
+impl From<&domain::RdpOptions> for RdpChannelOptions {
+    fn from(options: &domain::RdpOptions) -> Self {
+        Self {
+            graphics_pipeline: options.graphics_pipeline,
+            audio: options.audio,
+            clipboard: options.clipboard,
+        }
+    }
 }
 
 impl std::fmt::Debug for RdpConnectRequest {
@@ -60,6 +91,7 @@ impl std::fmt::Debug for RdpConnectRequest {
             .field("width", &self.width)
             .field("height", &self.height)
             .field("security", &self.security)
+            .field("channels", &self.channels)
             .finish_non_exhaustive()
     }
 }
@@ -171,6 +203,28 @@ mod tests {
     }
 
     #[test]
+    fn channel_options_follow_the_profile() {
+        assert_eq!(
+            RdpChannelOptions::from(&domain::RdpOptions::default()),
+            RdpChannelOptions::default()
+        );
+        let options = domain::RdpOptions {
+            graphics_pipeline: true,
+            audio: false,
+            clipboard: true,
+            ..domain::RdpOptions::default()
+        };
+        assert_eq!(
+            RdpChannelOptions::from(&options),
+            RdpChannelOptions {
+                graphics_pipeline: true,
+                audio: false,
+                clipboard: true,
+            }
+        );
+    }
+
+    #[test]
     fn request_debug_hides_connection_details() {
         let request = RdpConnectRequest {
             host: "secret-host".into(),
@@ -183,6 +237,7 @@ mod tests {
             security: RdpSecurityMode::Negotiate,
             connect_timeout: Duration::from_secs(5),
             config_dir: PathBuf::from("/tmp"),
+            channels: RdpChannelOptions::default(),
         };
         let text = format!("{request:?}");
         assert!(!text.contains("secret"));

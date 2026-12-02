@@ -54,10 +54,32 @@ machine or a malicious local administrator.
   SSH). FreeRDP's own certificate store is redirected to a private directory
   and never written (accepted certificates are returned as "temporary").
 - `IgnoreCertificate` and `AutoAcceptCertificate` are forced off.
-- Clipboard, drive, printer, smart-card, serial/parallel, WebAuthn and audio
-  redirection, the GFX pipeline and gateway are disabled. The only dynamic
-  channel enabled is Display Control (dynamic resolution, ADR 0011), which
-  sends the requested desktop size and nothing else.
+- Drive, home-drive, printer, smart-card, serial/parallel port, WebAuthn and
+  microphone redirection and the gateway are always disabled, whatever the
+  profile says. Display Control (dynamic resolution, ADR 0011) is always
+  enabled; it sends the requested desktop size and nothing else.
+- Opt-in per profile, all off by default and on only after the user ticks
+  them in the profile editor (ADR 0012): the graphics pipeline, playback of
+  remote audio, and a **text-only** clipboard in both directions. Imported
+  profiles never enable audio or clipboard; the user must enable them again.
+- Audio playback makes FreeRDP load the device redirection channel (`rdpdr`;
+  it is also loaded for the heartbeat/auto-detect PDUs even without audio).
+  No device is ever announced: after FreeRDP loaded its channels the client
+  re-checks the settings and refuses to connect if any device, forbidden
+  redirection, clipboard file transfer or channel not requested by the
+  profile is enabled.
+- Clipboard: only `CF_UNICODETEXT`; files, images and other formats are
+  never announced or requested. Text is limited to 1 MiB (UTF-8; remote
+  payloads above 2 MiB are ignored), stops at the first NUL and is never
+  logged (only sizes are). Remote text reaches the local clipboard only while
+  the session's view is focused in the active window; local text is offered
+  to the server only when the user returns to that view, and the local
+  clipboard is never read for sessions without clipboard sharing. A server
+  with clipboard sharing enabled can read text copied locally once offered.
+- FreeRDP processes the virtual channels whose callbacks reach this
+  application (graphics, Display Control, clipboard) on the session's engine
+  thread (`SynchronousDynamicChannels`, `THREADING_FLAGS_DISABLE_THREADS`);
+  see ADR 0012 for the threading analysis.
 - FreeRDP's console logging is disabled because it prints host names, ports and
   user names; failures are reported through typed errors.
 - The FreeRDP client runs on its own thread; memory corruption inside FreeRDP
@@ -68,7 +90,15 @@ machine or a malicious local administrator.
 
 - Remote names containing `/`, `\`, `:`, control characters, `.` or `..` are
   hidden and refused. Downloads never overwrite local files (numbered names,
-  `.part` + atomic rename). Uploads use `CREATE|EXCLUDE` and never overwrite.
+  `.part` + atomic rename). Uploads check that the remote name is free, then
+  use `CREATE|EXCLUDE`, and never overwrite. Dropped files are uploaded in
+  batches of at most 100; folders are skipped.
+- File management stays inside the current directory: new names are trimmed
+  and validated (no `/`, `\`, `:`, control characters including NUL, `.`,
+  `..`, at most 255 bytes) and paths are built from validated components.
+  Creating a folder or renaming never replaces an existing entry. Deleting
+  requires an inline confirmation; only files and empty folders can be
+  deleted (no recursive delete), and symbolic links are removed, not followed.
 
 ### Logs
 

@@ -24,17 +24,20 @@ use application::{EventStreams, Services};
 use gpui::{AppContext, Application};
 
 use crate::state::AppState;
+pub use crate::state::LayoutPrefs;
 
 /// Time allowed for sessions to close when the application quits.
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Runs the GPUI application until the last window is closed. Blocks the
-/// calling thread (the UI thread).
-pub fn run(services: Services, streams: EventStreams) {
+/// calling thread (the UI thread). `layout` is the remembered window layout,
+/// loaded before the UI starts; changes are saved off the UI thread.
+pub fn run(services: Services, streams: EventStreams, layout: LayoutPrefs) {
     Application::new().run(move |cx| {
         text_input::bind_keys(cx);
+        root::bind_keys(cx);
         let state = cx.new(|cx| {
-            let mut state = AppState::new(services.clone());
+            let mut state = AppState::new(services.clone()).with_layout(layout);
             state.reload_catalog(cx);
             state
         });
@@ -67,9 +70,13 @@ pub fn run(services: Services, streams: EventStreams) {
         })
         .detach();
 
-        // Controlled shutdown: close every session before exiting.
+        // Controlled shutdown: close every session before exiting. The
+        // layout write (if any) runs on the runtime's blocking pool, which
+        // the caller drains before exiting.
         let quit_services = services.clone();
-        cx.on_app_quit(move |_| {
+        let quit_state = state.clone();
+        cx.on_app_quit(move |cx| {
+            quit_state.update(cx, |s, _| s.flush_prefs());
             let services = quit_services.clone();
             let runtime = services.runtime().clone();
             let handle = runtime.spawn(async move {

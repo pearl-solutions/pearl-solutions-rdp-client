@@ -8,11 +8,12 @@ use domain::{
     RdpOptions, RdpSecurityMode, SecretString, SshAuthMethod, SshOptions,
 };
 use gpui::{
-    App, AppContext, Context, Entity, EventEmitter, FontWeight, SharedString, Window, div, prelude::*, px,
+    App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, KeyDownEvent,
+    SharedString, Subscription, Window, div, prelude::*, px,
 };
 
 use crate::state::{AppState, NoticeLevel};
-use crate::text_input::TextInput;
+use crate::text_input::{Submitted, TextInput};
 use crate::theme;
 use crate::widgets::{button, checkbox, chip, danger_button, field};
 
@@ -28,6 +29,41 @@ enum AuthChoice {
     Key,
 }
 
+/// Opt-in RDP channels shown as checkboxes (all off unless the user ticks
+/// them, ADR 0012).
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+pub(crate) struct RdpChannelChoice {
+    pub(crate) graphics_pipeline: bool,
+    pub(crate) audio: bool,
+    pub(crate) clipboard: bool,
+}
+
+impl RdpChannelChoice {
+    fn from_options(options: &RdpOptions) -> Self {
+        Self {
+            graphics_pipeline: options.graphics_pipeline,
+            audio: options.audio,
+            clipboard: options.clipboard,
+        }
+    }
+
+    fn apply(self, options: &mut RdpOptions) {
+        options.graphics_pipeline = self.graphics_pipeline;
+        options.audio = self.audio;
+        options.clipboard = self.clipboard;
+    }
+}
+
+/// Checkbox labels and one-line descriptions of the opt-in RDP channels.
+const RDP_GRAPHICS_LABEL: &str = "Graphics pipeline (RDP 8+)";
+const RDP_GRAPHICS_NOTE: &str =
+    "Lets the server use its modern graphics codecs when it offers them; decoded in software, no H.264.";
+const RDP_AUDIO_LABEL: &str = "Play remote audio on this computer";
+const RDP_AUDIO_NOTE: &str = "Sound from the remote session plays here. Microphone, drives, printers and other devices are not shared.";
+const RDP_CLIPBOARD_LABEL: &str = "Share clipboard text";
+const RDP_CLIPBOARD_NOTE: &str = "Text only (up to 1 MiB), in both directions. Text you copy here is made \
+     available to the server when you return to this session. Files and images are not shared.";
+
 /// Profile editor.
 pub struct ProfileEditor {
     state: Entity<AppState>,
@@ -35,6 +71,7 @@ pub struct ProfileEditor {
     protocol: Protocol,
     auth: AuthChoice,
     security: RdpSecurityMode,
+    rdp_channels: RdpChannelChoice,
     forget_secret: bool,
     confirm_delete: bool,
     error: Option<String>,
@@ -54,6 +91,12 @@ pub struct ProfileEditor {
     width: Entity<TextInput>,
     height: Entity<TextInput>,
     domain: Entity<TextInput>,
+    /// Receives Escape when no field has the focus.
+    focus_handle: FocusHandle,
+    /// The name field takes the focus at the first render.
+    focus_name: bool,
+    /// Enter in any field saves the form.
+    _submits: Vec<Subscription>,
 }
 
 impl EventEmitter<EditorEvent> for ProfileEditor {}
@@ -103,7 +146,7 @@ impl ProfileEditor {
             SshAuthMethod::Password => (AuthChoice::Password, String::new()),
             SshAuthMethod::PublicKey { key_path } => (AuthChoice::Key, key_path.display().to_string()),
         };
-        Self {
+        let mut editor = Self {
             name: input(cx, "Display name", draft.name.clone()),
             host: input(cx, "host.example or 192.0.2.10", draft.host.clone()),
             port: input(cx, "Port", draft.port.to_string()),
@@ -131,11 +174,38 @@ impl ProfileEditor {
             protocol,
             auth,
             security: rdp.security,
+            rdp_channels: RdpChannelChoice::from_options(&rdp),
             forget_secret: false,
             confirm_delete: false,
             error: None,
             saving: false,
-        }
+            focus_handle: cx.focus_handle(),
+            focus_name: true,
+            _submits: Vec::new(),
+        };
+        let fields = [
+            &editor.name,
+            &editor.host,
+            &editor.port,
+            &editor.username,
+            &editor.group,
+            &editor.tags,
+            &editor.secret,
+            &editor.key_path,
+            &editor.term,
+            &editor.scrollback,
+            &editor.timeout,
+            &editor.keepalive,
+            &editor.width,
+            &editor.height,
+            &editor.domain,
+        ]
+        .map(Entity::clone);
+        editor._submits = fields
+            .iter()
+            .map(|field| cx.subscribe(field, |this: &mut Self, _, _: &Submitted, cx| this.save(cx)))
+            .collect();
+        editor
     }
 
     fn text(&self, input: &Entity<TextInput>, cx: &App) -> String {
@@ -167,13 +237,18 @@ impl ProfileEditor {
                 term: self.text(&self.term, cx),
                 scrollback_lines: self.number(&self.scrollback, "The scrollback", cx)?,
             }),
-            Protocol::Rdp => ConnectionOptions::Rdp(RdpOptions {
-                width: self.number(&self.width, "The width", cx)?,
-                height: self.number(&self.height, "The height", cx)?,
-                domain: Some(self.text(&self.domain, cx)).filter(|d| !d.is_empty()),
-                security: self.security,
-                connect_timeout_secs: self.number(&self.timeout, "The timeout", cx)?,
-            }),
+            Protocol::Rdp => {
+                let mut rdp = RdpOptions {
+                    width: self.number(&self.width, "The width", cx)?,
+                    height: self.number(&self.height, "The height", cx)?,
+                    domain: Some(self.text(&self.domain, cx)).filter(|d| !d.is_empty()),
+                    security: self.security,
+                    connect_timeout_secs: self.number(&self.timeout, "The timeout", cx)?,
+                    ..RdpOptions::default()
+                };
+                self.rdp_channels.apply(&mut rdp);
+                ConnectionOptions::Rdp(rdp)
+            }
         };
         let draft = ProfileDraft {
             name: self.text(&self.name, cx),
@@ -338,8 +413,22 @@ fn row() -> gpui::Div {
     div().flex().flex_row().items_end().gap_3()
 }
 
+/// A checkbox with a one-line description under it.
+fn option_row(checkbox: impl IntoElement, note: &'static str) -> gpui::Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .child(checkbox)
+        .child(div().pl_6().text_xs().text_color(theme::muted()).child(note))
+}
+
 impl Render for ProfileEditor {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.focus_name {
+            self.focus_name = false;
+            window.focus(&self.name.focus_handle(cx));
+        }
         let title = match &self.editing {
             Some(p) => format!("Edit connection — {}", p.name),
             None => "New connection".to_owned(),
@@ -473,54 +562,84 @@ impl Render for ProfileEditor {
                     );
             }
             Protocol::Rdp => {
-                form = form
-                    .child(field("Domain", self.domain.clone()))
-                    .child(section("Display"))
-                    .child(
-                        row()
-                            .child(div().flex_1().child(field("Initial width", self.width.clone())))
-                            .child(div().flex_1().child(field("Initial height", self.height.clone()))),
-                    )
-                    .child(
-                        div().text_xs().text_color(theme::muted()).child(
+                form =
+                    form.child(field("Domain", self.domain.clone()))
+                        .child(section("Display"))
+                        .child(
+                            row()
+                                .child(div().flex_1().child(field("Initial width", self.width.clone())))
+                                .child(div().flex_1().child(field("Initial height", self.height.clone()))),
+                        )
+                        .child(div().text_xs().text_color(theme::muted()).child(
                             "The resolution then follows the window size when the server supports it.",
-                        ),
-                    )
-                    .child(section("Security (certificates are always verified)"))
-                    .child(
-                        row()
-                            .child(
-                                chip(
-                                    "sec-neg",
-                                    "Negotiate",
-                                    self.security == RdpSecurityMode::Negotiate,
+                        ))
+                        .child(section("Security (certificates are always verified)"))
+                        .child(
+                            row()
+                                .child(
+                                    chip(
+                                        "sec-neg",
+                                        "Negotiate",
+                                        self.security == RdpSecurityMode::Negotiate,
+                                    )
+                                    .on_click(cx.listener(
+                                        |this, _, _, cx| {
+                                            this.security = RdpSecurityMode::Negotiate;
+                                            cx.notify();
+                                        },
+                                    )),
                                 )
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.security = RdpSecurityMode::Negotiate;
-                                    cx.notify();
-                                })),
-                            )
-                            .child(
-                                chip("sec-nla", "NLA only", self.security == RdpSecurityMode::Nla).on_click(
-                                    cx.listener(|this, _, _, cx| {
-                                        this.security = RdpSecurityMode::Nla;
-                                        cx.notify();
-                                    }),
+                                .child(
+                                    chip("sec-nla", "NLA only", self.security == RdpSecurityMode::Nla)
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.security = RdpSecurityMode::Nla;
+                                            cx.notify();
+                                        })),
+                                )
+                                .child(
+                                    chip("sec-tls", "TLS only", self.security == RdpSecurityMode::Tls)
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.security = RdpSecurityMode::Tls;
+                                            cx.notify();
+                                        })),
                                 ),
-                            )
-                            .child(
-                                chip("sec-tls", "TLS only", self.security == RdpSecurityMode::Tls).on_click(
-                                    cx.listener(|this, _, _, cx| {
-                                        this.security = RdpSecurityMode::Tls;
-                                        cx.notify();
-                                    }),
-                                ),
-                            ),
-                    )
-                    .child(field("Connect timeout (s)", self.timeout.clone()))
-                    .child(div().text_xs().text_center().text_color(theme::muted()).child(
-                        "Clipboard, drive, printer and audio redirection are not available in this version.",
-                    ));
+                        )
+                        .child(field("Connect timeout (s)", self.timeout.clone()));
+                form = form
+                    .child(section("Optional features (off unless ticked)"))
+                    .child(option_row(
+                        checkbox("rdp-gfx", RDP_GRAPHICS_LABEL, self.rdp_channels.graphics_pipeline)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.rdp_channels.graphics_pipeline = !this.rdp_channels.graphics_pipeline;
+                                cx.notify();
+                            })),
+                        RDP_GRAPHICS_NOTE,
+                    ))
+                    .child(option_row(
+                        checkbox("rdp-audio", RDP_AUDIO_LABEL, self.rdp_channels.audio).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.rdp_channels.audio = !this.rdp_channels.audio;
+                                cx.notify();
+                            }),
+                        ),
+                        RDP_AUDIO_NOTE,
+                    ))
+                    .child(option_row(
+                        checkbox("rdp-clipboard", RDP_CLIPBOARD_LABEL, self.rdp_channels.clipboard).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.rdp_channels.clipboard = !this.rdp_channels.clipboard;
+                                cx.notify();
+                            }),
+                        ),
+                        RDP_CLIPBOARD_NOTE,
+                    ))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_center()
+                            .text_color(theme::muted())
+                            .child("Drive, printer, smart-card and port redirection are not available."),
+                    );
             }
         }
 
@@ -591,6 +710,14 @@ impl Render for ProfileEditor {
         }
         div()
             .id("profile-editor")
+            .track_focus(&self.focus_handle)
+            // Escape closes the form (Enter in a field saves it).
+            .on_key_down(cx.listener(|_, event: &KeyDownEvent, _, cx| {
+                if event.keystroke.key == "escape" {
+                    cx.stop_propagation();
+                    cx.emit(EditorEvent::Close);
+                }
+            }))
             .flex()
             .flex_col()
             .items_center()
@@ -599,5 +726,33 @@ impl Render for ProfileEditor {
             .py_10()
             .overflow_y_scroll()
             .child(form.child(actions))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn channel_choice_round_trips_and_defaults_off() {
+        let defaults = RdpChannelChoice::from_options(&RdpOptions::default());
+        assert_eq!(defaults, RdpChannelChoice::default());
+        let choice = RdpChannelChoice {
+            graphics_pipeline: true,
+            audio: false,
+            clipboard: true,
+        };
+        let mut options = RdpOptions::default();
+        choice.apply(&mut options);
+        assert!(options.graphics_pipeline && !options.audio && options.clipboard);
+        assert_eq!(RdpChannelChoice::from_options(&options), choice);
+    }
+
+    #[test]
+    fn option_descriptions_are_one_line() {
+        for note in [RDP_GRAPHICS_NOTE, RDP_AUDIO_NOTE, RDP_CLIPBOARD_NOTE] {
+            assert!(!note.contains('\n'));
+            assert!(note.len() < 200, "{note}");
+        }
     }
 }

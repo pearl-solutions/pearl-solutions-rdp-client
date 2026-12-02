@@ -3,18 +3,22 @@
 //!
 //! The session content uses all the space below the tab bar. The status of
 //! a session is shown on its tab and on its connection in the sidebar; its
-//! actions are in a menu opened from the tab ("⋯" or right click).
+//! actions are in a menu opened from the tab ("⋯" or right click). A
+//! connection of the sidebar has its own menu (right click).
 
+mod profile_menu;
+mod shortcuts;
 mod sidebar;
 
 use application::{
     ConnectCredentials, CredentialNeed, TrustDecision, TrustPrompt, TrustReason, TrustSubject, WindowId,
+    WindowMode, WindowPlacement,
 };
-use domain::{ConnectionProfile, GroupId, Protocol, SecretString, SessionId, SessionStatus};
+use domain::{ConnectionProfile, GroupId, ProfileId, Protocol, SecretString, SessionId, SessionStatus};
 use gpui::{
     AnyElement, App, AppContext, Bounds, Context, Entity, FocusHandle, Focusable, FontWeight, MouseButton,
-    MouseDownEvent, Pixels, Point, SharedString, Subscription, WeakEntity, Window, WindowBounds,
-    WindowOptions, anchored, deferred, div, prelude::*, px, size,
+    MouseDownEvent, Pixels, Point, SharedString, Size, Subscription, WeakEntity, Window, WindowBounds,
+    WindowOptions, anchored, deferred, div, point, prelude::*, px, size,
 };
 use storage::KnownHost;
 
@@ -54,6 +58,13 @@ pub(crate) enum Dialog {
         name: String,
         count: usize,
     },
+    /// Confirms the deletion of a connection profile.
+    DeleteProfile {
+        id: ProfileId,
+        name: String,
+        /// Open sessions of the profile (they keep running).
+        sessions: usize,
+    },
 }
 
 /// Actions menu of a session, opened at `position` (window coordinates).
@@ -62,8 +73,28 @@ pub(crate) struct SessionMenu {
     position: Point<Pixels>,
 }
 
-/// Width of the session menu.
+/// Actions menu of a connection profile, opened at `position`.
+pub(crate) struct ProfileMenu {
+    pub(crate) profile: ProfileId,
+    position: Point<Pixels>,
+    /// The "Move to group" list is expanded.
+    pub(crate) show_groups: bool,
+}
+
+/// Width of the session and connection menus.
 const MENU_WIDTH: f32 = 220.0;
+/// Default size of a new window.
+const DEFAULT_WINDOW_SIZE: Size<Pixels> = size(px(1280.0), px(820.0));
+/// Minimum size of a window.
+const MIN_WINDOW_SIZE: Size<Pixels> = size(px(720.0), px(480.0));
+/// Largest remembered window size accepted (logical pixels).
+const MAX_WINDOW_EXTENT: f32 = 16_384.0;
+/// Part of a restored window that must lie on a display so it can be
+/// grabbed and moved.
+const MIN_VISIBLE_PART: Size<Pixels> = size(px(120.0), px(60.0));
+
+pub use shortcuts::bind_keys;
+pub(crate) use shortcuts::{NextTab, PreviousTab, ToggleFullScreen, ToggleSidebar};
 
 /// Root view of one window.
 pub struct RootView {
@@ -72,35 +103,55 @@ pub struct RootView {
     pub(crate) editor: Option<Entity<ProfileEditor>>,
     pub(crate) dialog: Option<Dialog>,
     pub(crate) session_menu: Option<SessionMenu>,
+    pub(crate) profile_menu: Option<ProfileMenu>,
     /// The connections sidebar is shown (per window). Hiding it gives the
     /// whole window to the session; the tabs stay at the top.
     pub(crate) sidebar_open: bool,
+    /// Connection search field of the sidebar (per window).
+    pub(crate) search: Entity<TextInput>,
     focus_handle: FocusHandle,
     focus_active: bool,
     _subscriptions: Vec<Subscription>,
 }
 
 /// Opens a new window. Returns its identifier.
+///
+/// The first window takes the remembered placement when it is still sane;
+/// other windows open centred.
 pub fn open_window(state: Entity<AppState>, cx: &mut App) -> Option<WindowId> {
-    let window_id = state.update(cx, |s, _| s.workspace.add_window());
-    let bounds = Bounds::centered(None, size(px(1280.0), px(820.0)), cx);
+    let (window_id, remembered) = state.update(cx, |s, _| {
+        let remembered = s.windows.is_empty().then(|| s.layout_prefs().window).flatten();
+        (s.workspace.add_window(), remembered)
+    });
+    let displays: Vec<Bounds<Pixels>> = cx.displays().iter().map(|d| d.bounds()).collect();
+    let window_bounds = remembered
+        .and_then(|placement| restored_bounds(&placement, &displays))
+        .unwrap_or_else(|| WindowBounds::Windowed(Bounds::centered(None, DEFAULT_WINDOW_SIZE, cx)));
     let handle = cx
         .open_window(
             WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                window_bounds: Some(window_bounds),
                 titlebar: Some(gpui::TitlebarOptions {
                     title: Some(brand::PRODUCT.into()),
                     ..Default::default()
                 }),
-                window_min_size: Some(size(px(720.0), px(480.0))),
+                window_min_size: Some(MIN_WINDOW_SIZE),
                 app_id: Some("remote-manager".into()),
                 ..Default::default()
             },
             |window, cx| {
-                let view = cx.new(|cx| RootView::new(window_id, state.clone(), cx));
+                let view = cx.new(|cx| {
+                    let mut root = RootView::new(window_id, state.clone(), cx);
+                    root.observe_window_layout(window, cx);
+                    root
+                });
                 let close_state = state.clone();
-                window.on_window_should_close(cx, move |_window, cx| {
-                    close_state.update(cx, |s, cx| should_close_window(s, window_id, cx))
+                window.on_window_should_close(cx, move |window, cx| {
+                    let placement = placement_of(window.window_bounds());
+                    close_state.update(cx, |s, cx| {
+                        s.remember_window(window_id, placement, cx);
+                        should_close_window(s, window_id, cx)
+                    })
                 });
                 view
             },
@@ -172,9 +223,62 @@ fn should_close_window(state: &mut AppState, window_id: WindowId, cx: &mut Conte
         );
     }
     if state.windows.is_empty() {
+        state.flush_prefs();
         cx.quit();
     }
     true
+}
+
+/// Remembered form of GPUI window bounds.
+fn placement_of(bounds: WindowBounds) -> WindowPlacement {
+    let (rect, mode) = match bounds {
+        WindowBounds::Windowed(rect) => (rect, WindowMode::Windowed),
+        WindowBounds::Maximized(rect) => (rect, WindowMode::Maximized),
+        WindowBounds::Fullscreen(rect) => (rect, WindowMode::FullScreen),
+    };
+    WindowPlacement {
+        x: f32::from(rect.origin.x),
+        y: f32::from(rect.origin.y),
+        width: f32::from(rect.size.width),
+        height: f32::from(rect.size.height),
+        mode,
+    }
+}
+
+/// Window bounds for a remembered placement, or `None` when it is not
+/// sane: a size below the minimum or absurdly large, non-finite values, or
+/// a window that would not be visible on any of `displays`.
+fn restored_bounds(placement: &WindowPlacement, displays: &[Bounds<Pixels>]) -> Option<WindowBounds> {
+    let values = [placement.x, placement.y, placement.width, placement.height];
+    if values
+        .iter()
+        .any(|v| !v.is_finite() || v.abs() > MAX_WINDOW_EXTENT * 8.0)
+    {
+        return None;
+    }
+    let min_width = f32::from(MIN_WINDOW_SIZE.width);
+    let min_height = f32::from(MIN_WINDOW_SIZE.height);
+    if !(min_width..=MAX_WINDOW_EXTENT).contains(&placement.width)
+        || !(min_height..=MAX_WINDOW_EXTENT).contains(&placement.height)
+    {
+        return None;
+    }
+    let rect = Bounds {
+        origin: point(px(placement.x), px(placement.y)),
+        size: size(px(placement.width), px(placement.height)),
+    };
+    let visible = displays.iter().any(|display| {
+        let common = rect.intersect(display);
+        common.size.width >= MIN_VISIBLE_PART.width && common.size.height >= MIN_VISIBLE_PART.height
+    });
+    if !visible {
+        return None;
+    }
+    Some(match placement.mode {
+        WindowMode::Windowed => WindowBounds::Windowed(rect),
+        WindowMode::Maximized => WindowBounds::Maximized(rect),
+        WindowMode::FullScreen => WindowBounds::Fullscreen(rect),
+    })
 }
 
 impl RootView {
@@ -186,17 +290,34 @@ impl RootView {
             }
             cx.notify();
         });
+        let search = cx.new(|cx| TextInput::new(cx, "Search connections"));
+        let observe_search = cx.observe(&search, |_, _, cx| cx.notify());
+        let sidebar_open = state.read(cx).layout_prefs().sidebar_open;
         Self {
             window_id,
             state,
             editor: None,
             dialog: None,
             session_menu: None,
-            sidebar_open: true,
+            profile_menu: None,
+            sidebar_open,
+            search,
             focus_handle: cx.focus_handle(),
             focus_active: false,
-            _subscriptions: vec![observe],
+            _subscriptions: vec![observe, observe_search],
         }
+    }
+
+    /// Remembers the placement of this window when it moves, is resized,
+    /// maximized or enters full screen (only the main window is kept).
+    pub(crate) fn observe_window_layout(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let sub = cx.observe_window_bounds(window, |this, window, cx| {
+            let placement = placement_of(window.window_bounds());
+            let window_id = this.window_id;
+            this.state
+                .update(cx, |s, cx| s.remember_window(window_id, placement, cx));
+        });
+        self._subscriptions.push(sub);
     }
 
     fn open_editor(&mut self, editor: Entity<ProfileEditor>, cx: &mut Context<Self>) {
@@ -493,14 +614,45 @@ impl RootView {
             for id in ids {
                 state.close_session(id, cx);
             }
+            state.flush_prefs();
             state.windows.clear();
         });
         cx.quit();
     }
 
+    /// Activates the next (`forward`) or previous tab of this window. Does
+    /// nothing while a dialog, a trust prompt or the connection form is
+    /// open, so it never discards a form in progress.
+    pub(crate) fn cycle_tab(&mut self, forward: bool, cx: &mut Context<Self>) {
+        if self.dialog.is_some() || self.editor.is_some() || !self.state.read(cx).prompts.is_empty() {
+            return;
+        }
+        let Some(tabs) = self.state.read(cx).workspace.window(self.window_id).cloned() else {
+            return;
+        };
+        let active = tabs.active.and_then(|id| tabs.tabs.iter().position(|t| *t == id));
+        let Some(next) = shortcuts::cycle_index(active, tabs.tabs.len(), forward) else {
+            return;
+        };
+        let target = tabs.tabs[next];
+        if Some(target) != tabs.active {
+            self.session_menu = None;
+            self.profile_menu = None;
+            self.activate(target, cx);
+        }
+    }
+
+    /// Enters or leaves full screen. Sessions are not affected; the RDP
+    /// view reports its new size.
+    pub(crate) fn toggle_full_screen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.session_menu = None;
+        window.toggle_fullscreen();
+        cx.notify();
+    }
+
     // ----- rendering --------------------------------------------------------
 
-    fn render_tabs(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_tabs(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let state = self.state.read(cx);
         let tabs = state
             .workspace
@@ -508,12 +660,15 @@ impl RootView {
             .cloned()
             .unwrap_or_default();
         let sidebar_open = self.sidebar_open;
+        let full_screen = window.is_fullscreen();
         let toggle = div()
             .flex()
+            .flex_row()
             .flex_none()
             .items_center()
             .justify_center()
-            .w(px(36.0))
+            .gap_1()
+            .px(px(5.0))
             .h_full()
             .border_r_1()
             .border_color(theme::border())
@@ -522,11 +677,23 @@ impl RootView {
                     .w(px(26.0))
                     .h(px(26.0))
                     .tooltip(tooltip(if sidebar_open {
-                        "Hide the connections"
+                        "Hide the connections (Ctrl+Alt+B)"
                     } else {
-                        "Show the connections"
+                        "Show the connections (Ctrl+Alt+B)"
                     }))
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx))),
+            )
+            .child(
+                tab_icon("full-screen-toggle", "⛶")
+                    .w(px(26.0))
+                    .h(px(26.0))
+                    .when(full_screen, |s| s.text_color(theme::accent()))
+                    .tooltip(tooltip(if full_screen {
+                        "Exit full screen (F11 or Ctrl+Alt+Enter)"
+                    } else {
+                        "Full screen (F11 or Ctrl+Alt+Enter)"
+                    }))
+                    .on_click(cx.listener(|this, _, window, cx| this.toggle_full_screen(window, cx))),
             );
         let mut bar = div()
             .id("tab-bar")
@@ -627,6 +794,12 @@ impl RootView {
     /// not affected; the RDP view reports its new size.
     pub(crate) fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
         self.sidebar_open = !self.sidebar_open;
+        if !self.sidebar_open {
+            // The connection menu belongs to the sidebar.
+            self.profile_menu = None;
+        }
+        let open = self.sidebar_open;
+        self.state.update(cx, |s, cx| s.remember_sidebar(open, cx));
         cx.notify();
     }
 
@@ -801,8 +974,20 @@ impl RootView {
                 )));
             }
         }
+        let full_screen_label = if window.is_fullscreen() {
+            "Exit full screen"
+        } else {
+            "Full screen"
+        };
         items = items
             .child(menu_separator())
+            .child(
+                menu_item("menu-full-screen", full_screen_label, false).on_click(cx.listener(
+                    |this, _, window, cx| {
+                        this.toggle_full_screen(window, cx);
+                    },
+                )),
+            )
             .child(
                 menu_item("menu-detach", "Send to background", false).on_click(cx.listener(
                     move |this, _, _, cx| {
@@ -832,7 +1017,6 @@ impl RootView {
                 )),
             );
 
-        let _ = window;
         Some(
             deferred(
                 anchored()
@@ -1321,6 +1505,52 @@ impl RootView {
                     );
                 modal("Delete group", body.into_any_element(), theme::warning())
             }
+            Dialog::DeleteProfile { id, name, sessions } => {
+                let id = *id;
+                let sessions_text = match sessions {
+                    0 => "It has no open session.".to_owned(),
+                    1 => "Its open session keeps running until you close it.".to_owned(),
+                    n => format!("Its {n} open sessions keep running until you close them."),
+                };
+                let body =
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(
+                            div()
+                                .text_sm()
+                                .text_center()
+                                .child(format!("Delete the connection “{name}”?")),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_center()
+                                .text_color(theme::muted())
+                                .child(sessions_text),
+                        )
+                        .child(
+                            div().text_xs().text_center().text_color(theme::muted()).child(
+                                "Its saved password or passphrase is removed from the system keychain.",
+                            ),
+                        )
+                        .child(
+                            actions_row()
+                                .child(
+                                    danger_button("profile-delete-confirm", "Delete connection").on_click(
+                                        cx.listener(move |this, _, _, cx| this.delete_profile(id, cx)),
+                                    ),
+                                )
+                                .child(button("profile-delete-cancel", "Cancel", false).on_click(
+                                    cx.listener(|this, _, _, cx| {
+                                        this.dialog = None;
+                                        cx.notify();
+                                    }),
+                                )),
+                        );
+                modal("Delete connection", body.into_any_element(), theme::warning())
+            }
             Dialog::Quit => {
                 let count = self.state.read(cx).open_session_count();
                 let body = div()
@@ -1476,10 +1706,14 @@ fn modal(title: &str, body: AnyElement, accent: gpui::Rgba) -> AnyElement {
         .into_any_element()
 }
 
-/// Item of the session menu.
-fn menu_item(id: &'static str, label: &'static str, danger: bool) -> gpui::Stateful<gpui::Div> {
+/// Item of the session and connection menus.
+fn menu_item(
+    id: impl Into<gpui::ElementId>,
+    label: impl Into<SharedString>,
+    danger: bool,
+) -> gpui::Stateful<gpui::Div> {
     div()
-        .id(id)
+        .id(id.into())
         .flex()
         .flex_row()
         .items_center()
@@ -1490,7 +1724,25 @@ fn menu_item(id: &'static str, label: &'static str, danger: bool) -> gpui::State
         .text_color(if danger { theme::danger() } else { theme::text() })
         .cursor_pointer()
         .hover(|s| s.bg(theme::surface_hover()))
-        .child(label)
+        .child(label.into())
+}
+
+/// A menu item that cannot be chosen (shown for information).
+fn menu_item_disabled(
+    id: impl Into<gpui::ElementId>,
+    label: impl Into<SharedString>,
+) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id.into())
+        .flex()
+        .flex_row()
+        .items_center()
+        .h(px(28.0))
+        .px_2()
+        .rounded_md()
+        .text_sm()
+        .text_color(theme::muted())
+        .child(label.into())
 }
 
 fn menu_separator() -> gpui::Div {
@@ -1598,6 +1850,16 @@ impl Render for RootView {
         };
         window.set_window_title(&title);
 
+        // Window shortcuts are dispatched along the focus path: when the
+        // focused element is not part of the drawn frame (start-up, closed
+        // dialog, hidden sidebar or session), give the focus back to the
+        // root so they keep working. Checked once this frame is drawn.
+        cx.defer_in(window, |this, window, cx| {
+            if !this.focus_handle.contains_focused(window, cx) {
+                window.focus(&this.focus_handle);
+            }
+        });
+
         // The connection form opens in front of the session, which keeps
         // its size (no RDP resolution change).
         let content: AnyElement = if let Some((id, view)) = &active_view {
@@ -1616,8 +1878,16 @@ impl Render for RootView {
             if let Some(banner) = self.render_status_banner(*id, cx) {
                 column = column.child(banner);
             }
+            // The session context keeps shortcuts that remote applications
+            // use (Ctrl+Tab, F11) for the session.
             column
-                .child(div().flex_1().overflow_hidden().child(body))
+                .child(
+                    div()
+                        .key_context(shortcuts::SESSION_CONTEXT)
+                        .flex_1()
+                        .overflow_hidden()
+                        .child(body),
+                )
                 .into_any_element()
         } else {
             self.render_welcome()
@@ -1648,7 +1918,14 @@ impl Render for RootView {
             .size_full()
             .bg(theme::background())
             .text_color(theme::text())
+            .key_context(shortcuts::ROOT_CONTEXT)
             .track_focus(&self.focus_handle)
+            .on_action(cx.listener(|this, _: &NextTab, _, cx| this.cycle_tab(true, cx)))
+            .on_action(cx.listener(|this, _: &PreviousTab, _, cx| this.cycle_tab(false, cx)))
+            .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| this.toggle_sidebar(cx)))
+            .on_action(
+                cx.listener(|this, _: &ToggleFullScreen, window, cx| this.toggle_full_screen(window, cx)),
+            )
             .when(self.sidebar_open, |root| root.child(self.render_sidebar(cx)))
             .child(
                 div()
@@ -1656,7 +1933,7 @@ impl Render for RootView {
                     .flex_col()
                     .flex_1()
                     .h_full()
-                    .child(self.render_tabs(cx))
+                    .child(self.render_tabs(window, cx))
                     .child(div().flex_1().overflow_hidden().child(content)),
             );
         // Notices float over the content instead of taking a row of the
@@ -1668,7 +1945,78 @@ impl Render for RootView {
             root = root.child(overlay);
         } else if let Some(menu) = self.render_session_menu(window, cx) {
             root = root.child(menu);
+        } else if let Some(menu) = self.render_profile_menu(cx) {
+            root = root.child(menu);
         }
         root
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn display(x: f32, y: f32, width: f32, height: f32) -> Bounds<Pixels> {
+        Bounds {
+            origin: point(px(x), px(y)),
+            size: size(px(width), px(height)),
+        }
+    }
+
+    fn placement(x: f32, y: f32, width: f32, height: f32, mode: WindowMode) -> WindowPlacement {
+        WindowPlacement {
+            x,
+            y,
+            width,
+            height,
+            mode,
+        }
+    }
+
+    #[test]
+    fn window_bounds_round_trip_through_placement() {
+        let rect = display(100.0, 50.0, 1200.0, 800.0);
+        for bounds in [
+            WindowBounds::Windowed(rect),
+            WindowBounds::Maximized(rect),
+            WindowBounds::Fullscreen(rect),
+        ] {
+            let restored = restored_bounds(&placement_of(bounds), &[display(0.0, 0.0, 1920.0, 1080.0)]);
+            assert_eq!(restored, Some(bounds));
+        }
+    }
+
+    #[test]
+    fn insane_placements_fall_back_to_the_default() {
+        let screens = [
+            display(0.0, 0.0, 1920.0, 1080.0),
+            display(1920.0, 0.0, 1280.0, 1024.0),
+        ];
+        let ok = |p: WindowPlacement| restored_bounds(&p, &screens).is_some();
+        // Sane, including on the second display.
+        assert!(ok(placement(10.0, 10.0, 1280.0, 820.0, WindowMode::Windowed)));
+        assert!(ok(placement(2000.0, 100.0, 900.0, 700.0, WindowMode::Maximized)));
+        // Partly off screen but still reachable.
+        assert!(ok(placement(-600.0, 900.0, 800.0, 600.0, WindowMode::Windowed)));
+        // Below the minimum size, or absurdly large.
+        assert!(!ok(placement(10.0, 10.0, 719.0, 600.0, WindowMode::Windowed)));
+        assert!(!ok(placement(10.0, 10.0, 800.0, 479.0, WindowMode::Windowed)));
+        assert!(!ok(placement(0.0, 0.0, 0.0, 0.0, WindowMode::Windowed)));
+        assert!(!ok(placement(0.0, 0.0, 100_000.0, 800.0, WindowMode::Windowed)));
+        // Non-finite values.
+        assert!(!ok(placement(f32::NAN, 0.0, 800.0, 600.0, WindowMode::Windowed)));
+        assert!(!ok(placement(
+            0.0,
+            0.0,
+            f32::INFINITY,
+            600.0,
+            WindowMode::Windowed
+        )));
+        // On no display (unplugged monitor), or only a sliver visible.
+        assert!(!ok(placement(5000.0, 100.0, 800.0, 600.0, WindowMode::Windowed)));
+        assert!(!ok(placement(-790.0, 100.0, 800.0, 600.0, WindowMode::Windowed)));
+        assert!(!ok(placement(100.0, 1060.0, 800.0, 600.0, WindowMode::Windowed)));
+        // No display information: never trust the placement.
+        assert!(restored_bounds(&placement(10.0, 10.0, 1280.0, 820.0, WindowMode::Windowed), &[]).is_none());
     }
 }

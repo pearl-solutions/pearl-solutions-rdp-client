@@ -22,8 +22,8 @@ use std::time::Duration;
 
 use domain::{FailureKind, ProfileId, Protocol, SessionFailure, SessionId, SessionSnapshot, SessionStatus};
 use protocol_api::{
-    ENGINE_COMMAND_CAPACITY, ENGINE_EVENT_CAPACITY, EngineCommand, EngineContext, EngineEvent, EngineFactory,
-    SessionSurface,
+    ClipboardText, ENGINE_COMMAND_CAPACITY, ENGINE_EVENT_CAPACITY, EngineCommand, EngineContext, EngineEvent,
+    EngineFactory, SessionSurface,
 };
 use time::OffsetDateTime;
 use tokio::runtime::Handle;
@@ -137,6 +137,14 @@ struct SessionEntry {
     surface: SessionSurface,
     control: mpsc::Sender<Control>,
     close: CancellationToken,
+    /// Latest text copied on the remote side, waiting for the view (latest
+    /// wins: at most one bounded value per session).
+    remote_clipboard: Option<ClipboardText>,
+    /// The current engine shares clipboard text (reset when it stops).
+    clipboard_sharing: bool,
+    /// Number of connections that reported clipboard sharing; lets views
+    /// detect a new connection (nothing exchanged with it yet).
+    clipboard_connections: u64,
 }
 
 struct Inner {
@@ -224,6 +232,9 @@ impl SessionManager {
                     surface: request.surface,
                     control: control_tx,
                     close: close.clone(),
+                    remote_clipboard: None,
+                    clipboard_sharing: false,
+                    clipboard_connections: 0,
                 },
             );
         }
@@ -276,6 +287,29 @@ impl SessionManager {
     /// Surface of a session.
     pub fn surface(&self, id: SessionId) -> Option<SessionSurface> {
         self.inner.sessions().get(&id).map(|e| e.surface.clone())
+    }
+
+    /// Takes the latest text copied on the remote side of a session (RDP
+    /// clipboard sharing), if any arrived since the last call. The view that
+    /// shows the session applies it to the local clipboard.
+    pub fn take_remote_clipboard(&self, id: SessionId) -> Option<ClipboardText> {
+        self.inner
+            .sessions()
+            .get_mut(&id)
+            .and_then(|e| e.remote_clipboard.take())
+    }
+
+    /// Whether the session's running engine shares clipboard text with the
+    /// remote side (opt-in per profile): `Some(connection number)` while it
+    /// is connected and does, `None` otherwise. The number changes with each
+    /// new connection. Views must not read the local clipboard for a session
+    /// that does not share it.
+    pub fn clipboard_sharing(&self, id: SessionId) -> Option<u64> {
+        self.inner
+            .sessions()
+            .get(&id)
+            .filter(|e| e.clipboard_sharing && e.snapshot.status == SessionStatus::Connected)
+            .map(|e| e.clipboard_connections)
     }
 
     fn control(&self, id: SessionId) -> Result<(mpsc::Sender<Control>, SessionStatus), ManagerError> {
@@ -395,6 +429,11 @@ impl Supervisor {
     }
 
     async fn start_engine(&mut self) {
+        // A new engine starts without clipboard state from the previous one.
+        if let Some(entry) = self.inner.sessions().get_mut(&self.id) {
+            entry.clipboard_sharing = false;
+            entry.remote_clipboard = None;
+        }
         let engine = match self.factory.create().await {
             Ok(engine) => engine,
             Err(failure) => {
@@ -478,6 +517,21 @@ impl Supervisor {
                     .await;
             }
             EngineEvent::Bell => self.inner.emit(SessionEvent::Bell { id: self.id }).await,
+            EngineEvent::RemoteClipboard(text) => {
+                if let Some(entry) = self.inner.sessions().get_mut(&self.id) {
+                    entry.remote_clipboard = Some(text);
+                }
+                // The view picks the text up when it redraws.
+                self.inner.emit(SessionEvent::OutputReady { id: self.id }).await;
+            }
+            EngineEvent::ClipboardSharing(enabled) => {
+                if let Some(entry) = self.inner.sessions().get_mut(&self.id) {
+                    if enabled && !entry.clipboard_sharing {
+                        entry.clipboard_connections = entry.clipboard_connections.wrapping_add(1);
+                    }
+                    entry.clipboard_sharing = enabled;
+                }
+            }
         }
     }
 

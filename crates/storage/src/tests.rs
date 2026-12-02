@@ -167,6 +167,34 @@ fn corrupted_rows_are_skipped() {
 }
 
 #[test]
+fn rdp_rows_written_before_opt_in_options_still_load() {
+    let mut store = Store::open_in_memory().expect("open");
+    store
+        .conn
+        .execute_batch(
+            r#"INSERT INTO connection_profiles VALUES
+               ('55555555-5555-4555-8555-555555555555', 'Old desktop', 'rdp', '192.0.2.7', 3389, 'u', NULL, 1, '{"protocol":"rdp","width":1024,"height":768,"domain":null,"security":"negotiate","connect_timeout_secs":30}', 0, '2025-01-01T00:00:00Z', '2025-01-01T00:00:00Z', NULL);"#,
+        )
+        .expect("fixture");
+    let profiles = store.list_profiles().expect("list");
+    assert_eq!(profiles.len(), 1);
+    let ConnectionOptions::Rdp(rdp) = &profiles[0].options else {
+        panic!("rdp options expected");
+    };
+    assert_eq!((rdp.width, rdp.height), (1024, 768));
+    assert!(!rdp.graphics_pipeline && !rdp.audio && !rdp.clipboard);
+
+    // Saving again writes the new fields and reads them back unchanged.
+    let mut profile = profiles[0].clone();
+    profile.options = ConnectionOptions::Rdp(RdpOptions {
+        clipboard: true,
+        ..rdp.clone()
+    });
+    store.upsert_profile(&profile).expect("update");
+    assert_eq!(store.get_profile(profile.id).expect("get"), Some(profile));
+}
+
+#[test]
 fn oversized_options_blob_is_rejected() {
     let huge = format!("{{\"protocol\":\"ssh\",\"pad\":\"{}\"}}", "x".repeat(70 * 1024));
     assert!(migrations::decode_options(1, &huge).is_none());

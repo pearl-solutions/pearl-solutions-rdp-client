@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result};
-use application::{AppConfig, AppPaths, Services};
+use application::{AppConfig, AppPaths, Services, UiPrefs};
 use credentials::{CredentialStore, KeyringStore};
 use storage::Store;
 use tracing_subscriber::EnvFilter;
@@ -133,9 +133,17 @@ fn main() -> Result<()> {
         )
     };
 
-    ui::run(services.clone(), streams);
+    // Remembered window layout; a missing or invalid file gives defaults.
+    let ui_prefs_path = UiPrefs::path_in(&dirs.data);
+    let layout = ui::LayoutPrefs {
+        prefs: UiPrefs::load(&ui_prefs_path),
+        path: Some(ui_prefs_path),
+    };
+
+    ui::run(services.clone(), streams, layout);
 
     // The UI already closed sessions on quit; make sure nothing is left.
+    // `shutdown_timeout` also lets a pending layout write finish.
     runtime.block_on(services.shutdown(Duration::from_secs(5)));
     runtime.shutdown_timeout(Duration::from_secs(2));
     tracing::info!("Remote Manager stopped");

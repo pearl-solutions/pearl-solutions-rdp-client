@@ -19,7 +19,9 @@ use protocol_api::{FrameBuffer, RenderSignal, SessionSurface};
 use session_manager::{
     ManagerError, OpenSession, SESSION_EVENT_CAPACITY, SessionEvent, SessionManager, SessionManagerConfig,
 };
-use sftp_engine::{Listing, SftpClient, SftpError};
+use sftp_engine::{
+    Listing, MAX_UPLOAD_BATCH, SftpClient, SftpError, UploadOutcome, is_safe_name, validate_new_name,
+};
 use ssh_engine::SshChannels;
 use storage::{KnownHost, StorageError, Store};
 use terminal_engine::TerminalEmulator;
@@ -179,6 +181,19 @@ pub struct EventStreams {
     pub sessions: mpsc::Receiver<SessionEvent>,
     /// Trust prompts and transfer progress.
     pub app: mpsc::Receiver<AppEvent>,
+}
+
+/// Sends [`AppEvent::TransferEnded`] when dropped (see
+/// `Services::progress_reporter`).
+struct TransferEndGuard {
+    events: mpsc::Sender<AppEvent>,
+    id: TransferId,
+}
+
+impl Drop for TransferEndGuard {
+    fn drop(&mut self) {
+        let _ = self.events.try_send(AppEvent::TransferEnded(self.id));
+    }
 }
 
 impl Services {
@@ -692,8 +707,16 @@ impl Services {
 
     fn progress_reporter(&self, id: TransferId) -> impl FnMut(sftp_engine::Progress) + Send + use<> {
         let events = self.inner.app_events.clone();
+        // Announces the end of the transfer when the reporter is dropped,
+        // whatever the outcome, so that a failed transfer does not leave
+        // its progress on screen.
+        let ended = TransferEndGuard {
+            events: events.clone(),
+            id,
+        };
         let mut last_report = 0u64;
         move |progress: sftp_engine::Progress| {
+            let _ = &ended;
             // Throttle to one event per MiB (and the final one).
             if progress.done - last_report >= 1024 * 1024 || Some(progress.done) == progress.total {
                 last_report = progress.done;
@@ -754,6 +777,102 @@ impl Services {
                 self.progress_reporter(transfer),
             )
             .await?)
+    }
+
+    /// Uploads several local files (for example dropped from the OS file
+    /// explorer) into `remote_dir`, one after the other. Folders are
+    /// skipped and existing remote names are never overwritten; see
+    /// [`SftpClient::upload_many`]. Each file gets its own transfer
+    /// identifier for progress events.
+    pub async fn sftp_upload_files(
+        &self,
+        session: SessionId,
+        locals: Vec<PathBuf>,
+        remote_dir: String,
+    ) -> Result<Vec<UploadOutcome>, AppError> {
+        if locals.len() > MAX_UPLOAD_BATCH {
+            return Err(SftpError::TooManyFiles.into());
+        }
+        let client = self.sftp_client(session).await?;
+        let cancel = self.inner.shutdown.child_token();
+        let mut reporters: Vec<_> = locals
+            .iter()
+            .map(|_| self.progress_reporter(self.new_transfer_id()))
+            .collect();
+        let result = client
+            .upload_many(&locals, &remote_dir, &cancel, |index, progress| {
+                if let Some(report) = reporters.get_mut(index) {
+                    report(progress);
+                }
+            })
+            .await;
+        self.forget_broken_sftp(session, result).await
+    }
+
+    /// Creates the folder `dir/name` (never replaces an existing entry).
+    /// Returns the new remote path.
+    pub async fn sftp_create_dir(
+        &self,
+        session: SessionId,
+        dir: String,
+        name: String,
+    ) -> Result<String, AppError> {
+        validate_new_name(&name).map_err(SftpError::InvalidName)?;
+        let client = self.sftp_client(session).await?;
+        let result = client.create_dir(&dir, &name).await;
+        self.forget_broken_sftp(session, result).await
+    }
+
+    /// Renames `dir/from` to `dir/to` within the same directory (never
+    /// replaces an existing entry). Returns the new remote path.
+    pub async fn sftp_rename(
+        &self,
+        session: SessionId,
+        dir: String,
+        from: String,
+        to: String,
+    ) -> Result<String, AppError> {
+        validate_new_name(&to).map_err(SftpError::InvalidName)?;
+        if !is_safe_name(&from) {
+            return Err(SftpError::UnsafeName.into());
+        }
+        let client = self.sftp_client(session).await?;
+        let result = client.rename(&dir, &from, &to).await;
+        self.forget_broken_sftp(session, result).await
+    }
+
+    /// Deletes the file `dir/name`, or the folder `dir/name` when `is_dir`
+    /// is set. Only empty folders are deleted (no recursive delete).
+    pub async fn sftp_delete(
+        &self,
+        session: SessionId,
+        dir: String,
+        name: String,
+        is_dir: bool,
+    ) -> Result<(), AppError> {
+        if !is_safe_name(&name) {
+            return Err(SftpError::UnsafeName.into());
+        }
+        let client = self.sftp_client(session).await?;
+        let result = if is_dir {
+            client.remove_empty_dir(&dir, &name).await
+        } else {
+            client.remove_file(&dir, &name).await
+        };
+        self.forget_broken_sftp(session, result).await
+    }
+
+    /// Drops the cached SFTP client after a protocol or connection error,
+    /// so that the next operation opens a fresh SFTP channel.
+    async fn forget_broken_sftp<T>(
+        &self,
+        session: SessionId,
+        result: Result<T, SftpError>,
+    ) -> Result<T, AppError> {
+        if matches!(result, Err(SftpError::Protocol(_))) {
+            self.drop_sftp(session).await;
+        }
+        Ok(result?)
     }
 
     /// Default download directory.

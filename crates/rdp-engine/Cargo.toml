@@ -13,7 +13,7 @@ name = "rdp_engine"
 [features]
 default = ["freerdp"]
 # Links FreeRDP 3. Without it the engine reports "not supported".
-freerdp = ["dep:rdp-ffi"]
+freerdp = ["dep:rdp-ffi", "dep:tracing"]
 
 [dependencies]
 domain.workspace = true
@@ -21,7 +21,7 @@ protocol-api.workspace = true
 rdp-ffi = { workspace = true, optional = true }
 tokio.workspace = true
 tokio-util.workspace = true
-tracing.workspace = true
+tracing = { workspace = true, optional = true }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }

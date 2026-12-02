@@ -13,10 +13,10 @@ use std::time::Duration;
 
 use domain::{FailureKind, RdpSecurityMode, SecretString, SessionId, SessionStatus};
 use protocol_api::{
-    BoxFuture, EngineCommand, EngineContext, EngineEvent, FrameBuffer, RdpCertificate, RdpInput,
-    RenderSignal, SessionEngine, SshHostKey, TrustOutcome, TrustVerifier,
+    BoxFuture, ClipboardText, EngineCommand, EngineContext, EngineEvent, FrameBuffer, RdpCertificate,
+    RdpInput, RenderSignal, SessionEngine, SshHostKey, TrustOutcome, TrustVerifier,
 };
-use rdp_engine::{RdpConnectRequest, RdpEngine};
+use rdp_engine::{RdpChannelOptions, RdpConnectRequest, RdpEngine};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
@@ -78,6 +78,10 @@ struct Running {
 }
 
 fn start(env: &Env, password: &str, verifier: Arc<Verifier>) -> Running {
+    start_with(env, password, verifier, RdpChannelOptions::default())
+}
+
+fn start_with(env: &Env, password: &str, verifier: Arc<Verifier>, channels: RdpChannelOptions) -> Running {
     let dir = tempfile::tempdir().expect("tempdir");
     let frame = Arc::new(Mutex::new(FrameBuffer::default()));
     let signal = Arc::new(RenderSignal::default());
@@ -93,6 +97,7 @@ fn start(env: &Env, password: &str, verifier: Arc<Verifier>) -> Running {
             security: RdpSecurityMode::Negotiate,
             connect_timeout: Duration::from_secs(10),
             config_dir: PathBuf::from(dir.path()),
+            channels,
         },
         Arc::clone(&frame),
         Arc::clone(&signal),
@@ -201,6 +206,54 @@ async fn connects_renders_and_stops() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn connects_with_every_optional_channel() {
+    let Some(env) = env() else {
+        eprintln!("skipped: RM_RDP_TEST_* not set");
+        return;
+    };
+    let verifier = Arc::new(Verifier {
+        accept: true,
+        seen: Mutex::new(Vec::new()),
+    });
+    let channels = RdpChannelOptions {
+        graphics_pipeline: true,
+        audio: true,
+        clipboard: true,
+    };
+    let mut run = start_with(&env, &env.password, verifier, channels);
+    run.until_status(|s| *s == SessionStatus::Connected).await;
+    // Pixels arrive whether the server uses the graphics pipeline or not.
+    tokio::time::timeout(WAIT, async {
+        loop {
+            run.signal.clear();
+            {
+                let frame = run.frame.lock().expect("lock");
+                if frame.width() > 0 && frame.generation() > 2 {
+                    return;
+                }
+            }
+            match run.events.recv().await {
+                Some(_) => {}
+                None => panic!("engine ended"),
+            }
+        }
+    })
+    .await
+    .expect("frames");
+    let text = ClipboardText::new("remote-manager e2e").expect("text");
+    run.commands
+        .send(EngineCommand::Rdp(RdpInput::LocalClipboard(text)))
+        .await
+        .expect("send");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    run.cancel.cancel();
+    tokio::time::timeout(WAIT, run.task)
+        .await
+        .expect("stops")
+        .expect("no panic");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn rejected_certificate_fails_with_certificate_error() {
     let Some(env) = env() else {
         eprintln!("skipped: RM_RDP_TEST_* not set");
@@ -270,6 +323,7 @@ async fn cancel_during_connect_releases_resources() {
             security: RdpSecurityMode::Negotiate,
             connect_timeout: Duration::from_secs(10),
             config_dir: PathBuf::from(dir.path()),
+            channels: RdpChannelOptions::default(),
         },
         Arc::new(Mutex::new(FrameBuffer::default())),
         Arc::new(RenderSignal::default()),

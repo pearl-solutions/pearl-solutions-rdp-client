@@ -24,11 +24,14 @@ Option 3, with option 1 as the fallback.
 
 - `rdp-ffi` enables `SupportDynamicChannels`, `SupportDisplayControl` and
   `DesktopResize`. FreeRDP then loads the `drdynvc` static channel and the
-  `disp` dynamic channel. GFX, audio, clipboard, device redirection and every
-  other channel stay disabled.
+  `disp` dynamic channel. GFX, audio and the clipboard are opt-in per profile
+  since ADR 0012; device redirection stays disabled.
 - FreeRDP announces the channel (`ChannelConnected`) and the server
-  capabilities (`DisplayControlCaps`) on its internal `drdynvc` thread. The
-  callbacks only update a `DisplayControl` value. That value is shared through
+  capabilities (`DisplayControlCaps`). When this ADR was written that
+  happened on FreeRDP's internal `drdynvc` thread; since ADR 0012 the
+  dynamic channels are synchronous and these callbacks run on the engine
+  thread. The code stays correct in both modes: the callbacks only update a
+  `DisplayControl` value. That value is shared through
   an `Arc`, protected by a mutex and an atomic flag, and outlives the native
   context. A layout is sent from the engine thread only after the server
   announced its capabilities, with the channel mutex held.

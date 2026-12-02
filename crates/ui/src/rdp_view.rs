@@ -8,6 +8,19 @@
 //! A texture is rebuilt only when the frame changed *and* the view is
 //! rendered; the previous texture is released explicitly so the GPU atlas
 //! does not grow.
+//!
+//! Clipboard sharing (opt-in per profile, ADR 0012) runs on the UI thread,
+//! which owns the system clipboard:
+//! * remote → local: text copied on the server is written to the local
+//!   clipboard when this view renders while it has focus in the active
+//!   window (it waits in the session manager otherwise);
+//! * local → remote: when the view gains focus in the active window, the
+//!   local clipboard text is offered to the server if it changed since the
+//!   last exchange. That local copy is the most recent one, so remote text
+//!   received meanwhile is then discarded. The local clipboard is never read
+//!   for sessions that do not share it.
+//!
+//! Clipboard contents are never logged.
 
 use std::cell::Cell;
 use std::collections::HashSet;
@@ -17,12 +30,13 @@ use std::sync::{Arc, PoisonError};
 use application::Services;
 use domain::SessionId;
 use gpui::{
-    App, Bounds, Context, Corners, FocusHandle, Focusable, KeyDownEvent, KeyUpEvent, Modifiers,
-    ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, RenderImage,
-    ScrollDelta, ScrollWheelEvent, SharedString, Window, canvas, div, fill, point, prelude::*, px, size,
+    App, Bounds, ClipboardItem, Context, Corners, FocusHandle, Focusable, KeyDownEvent, KeyUpEvent,
+    Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
+    RenderImage, ScrollDelta, ScrollWheelEvent, SharedString, Window, canvas, div, fill, point, prelude::*,
+    px, size,
 };
 use protocol_api::{
-    DisplaySize, EngineCommand, MouseButton as RdpButton, RdpInput, RenderSignal, SharedFrame,
+    ClipboardText, DisplaySize, EngineCommand, MouseButton as RdpButton, RdpInput, RenderSignal, SharedFrame,
 };
 use rdp_engine::keymap::scancode_for_key;
 
@@ -43,6 +57,37 @@ pub struct RdpView {
     modifiers: Modifiers,
     scancode_keys: HashSet<String>,
     was_focused: bool,
+    /// Focused in the active window at the previous render.
+    was_active: bool,
+    /// Connection number that last shared its clipboard with this view.
+    sharing_connection: Option<u64>,
+    /// The view became active and the local clipboard was not checked yet
+    /// (e.g. it got focus while the session was still connecting).
+    local_check_pending: bool,
+    /// Last text exchanged with the server, in local form: not offered back
+    /// (no echo) and not offered twice.
+    last_clipboard: Option<String>,
+}
+
+/// Remote clipboard text in the local platform's convention: Windows keeps
+/// CRLF, other platforms use LF.
+fn local_clipboard_text(remote: String, windows: bool) -> String {
+    if windows || !remote.contains("\r\n") {
+        remote
+    } else {
+        remote.replace("\r\n", "\n")
+    }
+}
+
+/// Local clipboard text to offer, unless it is what was last exchanged or
+/// cannot be shared (empty or too large).
+fn clipboard_offer(local: Option<String>, last: Option<&str>) -> Option<(String, ClipboardText)> {
+    let local = local?;
+    if last == Some(local.as_str()) {
+        return None;
+    }
+    let text = ClipboardText::new(local.as_str())?;
+    Some((local, text))
 }
 
 impl RdpView {
@@ -68,6 +113,55 @@ impl RdpView {
             modifiers: Modifiers::default(),
             scancode_keys: HashSet::new(),
             was_focused: false,
+            was_active: false,
+            sharing_connection: None,
+            local_check_pending: false,
+            last_clipboard: None,
+        }
+    }
+
+    /// Exchanges clipboard text with the server (see the module
+    /// documentation). `active` means focused in the active window.
+    fn sync_clipboard(&mut self, active: bool, cx: &mut Context<Self>) {
+        let sessions = self.services.sessions();
+        let Some(connection) = sessions.clipboard_sharing(self.session) else {
+            self.was_active = active;
+            return;
+        };
+        if self.sharing_connection != Some(connection) {
+            // A new connection (first connect or explicit reconnect):
+            // nothing has been exchanged with it yet.
+            self.sharing_connection = Some(connection);
+            self.last_clipboard = None;
+            self.local_check_pending = true;
+        }
+        if active && !self.was_active {
+            self.local_check_pending = true;
+        }
+        self.was_active = active;
+        if !active {
+            return;
+        }
+        if self.local_check_pending {
+            self.local_check_pending = false;
+            let local = cx.read_from_clipboard().and_then(|item| item.text());
+            if let Some((local, text)) = clipboard_offer(local, self.last_clipboard.as_deref()) {
+                // Copied here while the session was in the background: newer
+                // than anything the server sent meanwhile.
+                let _ = sessions.take_remote_clipboard(self.session);
+                if sessions
+                    .send(self.session, EngineCommand::Rdp(RdpInput::LocalClipboard(text)))
+                    .is_ok()
+                {
+                    self.last_clipboard = Some(local);
+                }
+                return;
+            }
+        }
+        if let Some(remote) = sessions.take_remote_clipboard(self.session) {
+            let text = local_clipboard_text(remote.into_string(), cfg!(windows));
+            cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+            self.last_clipboard = Some(text);
         }
     }
 
@@ -302,6 +396,7 @@ impl Render for RdpView {
             self.release_all();
         }
         self.was_focused = focused;
+        self.sync_clipboard(focused && window.is_window_active(), cx);
 
         let image = self.image.clone();
         let frame_size = self.frame_size;
@@ -381,5 +476,27 @@ mod tests {
         assert_eq!(display_size_for(bounds(800.0, f32::NAN), 1.0), None);
         let fallback = display_size_for(bounds(800.0, 600.0), f32::NAN).expect("size");
         assert_eq!(fallback.scale_percent, 100);
+    }
+
+    #[test]
+    fn remote_line_endings_follow_the_local_platform() {
+        assert_eq!(local_clipboard_text("a\r\nb".into(), true), "a\r\nb");
+        assert_eq!(local_clipboard_text("a\r\nb\r\n".into(), false), "a\nb\n");
+        assert_eq!(local_clipboard_text("a\nb".into(), false), "a\nb");
+    }
+
+    #[test]
+    fn local_text_is_offered_once_and_never_echoed() {
+        assert_eq!(clipboard_offer(None, None), None);
+        let (local, text) = clipboard_offer(Some("copied".into()), None).expect("offer");
+        assert_eq!((local.as_str(), text.as_str()), ("copied", "copied"));
+        // Same text as last exchanged (sent before or received from the
+        // server): not offered again.
+        assert_eq!(clipboard_offer(Some("copied".into()), Some("copied")), None);
+        assert!(clipboard_offer(Some("new".into()), Some("copied")).is_some());
+        // Empty or oversized text is never offered.
+        assert_eq!(clipboard_offer(Some(String::new()), None), None);
+        let huge = "x".repeat(protocol_api::MAX_CLIPBOARD_TEXT_BYTES + 1);
+        assert_eq!(clipboard_offer(Some(huge), None), None);
     }
 }

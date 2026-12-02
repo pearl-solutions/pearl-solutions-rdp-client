@@ -20,14 +20,19 @@ used (`freerdp_client_context_new`, settings setters, `freerdp_connect`, event
 handles, GDI, input). No FreeRDP call happens outside `rdp-ffi`.
 
 Security settings are forced: NLA/TLS only, certificate validation on, no
-auto-accept, every redirection off, no auto-reconnect, a
-private configuration directory, FreeRDP console logs off.
+auto-accept, device redirection (drives, printers, smart cards, ports,
+WebAuthn, microphone) always off, no auto-reconnect, a private configuration
+directory, FreeRDP console logs off. Since ADR 0012, the graphics pipeline,
+audio playback and a text-only clipboard can be enabled per profile (all off
+by default); the channel loader is wrapped so that a connection whose loaded
+channels do not match that policy is refused before any network traffic.
 
 ## Consequences
 Struct layouts always match the installed library. Building requires FreeRDP
-development files and libclang. Dynamic channels are limited to Display
-Control for dynamic resolution (ADR 0011). The GFX pipeline is not used
-(classic bitmap updates): correct but less efficient.
+development files and libclang. Without opt-in options, dynamic channels are
+limited to Display Control for dynamic resolution (ADR 0011) and the classic
+bitmap update path is used. The opt-in channels and their threading are
+described in ADR 0012.
 
 ## Risks
 FreeRDP API/ABI changes between 3.x releases; packaging must ship FreeRDP on

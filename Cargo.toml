@@ -69,8 +69,6 @@ rusqlite = { version = "0.43", features = ["bundled"] }
 keyring = { version = "3.6", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust"] }
 gpui = "0.2.2"
 directories = "6"
-sha2 = "0.10"
-base64 = "0.22"
 tempfile = "3"
 
 # GPUI 0.2.2 pulls `xattr 0.2.3` (through `zed-async-tar`), which no longer

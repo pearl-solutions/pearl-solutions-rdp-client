@@ -97,7 +97,7 @@ Get-ChildItem (Join-Path $VcpkgInstalled 'share') -Directory |
     }
 Copy-Item (Join-Path $repo 'LICENSE') (Join-Path $licences 'remote-manager.txt')
 
-Compress-Archive -Path $stage -DestinationPath $zip -CompressionLevel Optimal
+Compress-Archive -Path $stage -DestinationPath $zip -CompressionLevel Optimal -ErrorAction Stop
 
 Write-Host "Portable folder: $stage"
 Write-Host "Archive:         $zip"

@@ -15,7 +15,7 @@ use domain::{FailureKind, ProfileId, RdpOptions, SecretString, SessionFailure, S
 use protocol_api::{
     BoxFuture, EngineFactory, RenderSignal, SessionEngine, SharedFrame, SharedTerminal, TrustVerifier,
 };
-use rdp_engine::{RdpConnectRequest, RdpEngine};
+use rdp_engine::{RdpChannelOptions, RdpConnectRequest, RdpEngine};
 use ssh_engine::{SshAuth, SshChannels, SshConnectRequest, SshEngine};
 use tokio::runtime::Handle;
 
@@ -182,6 +182,9 @@ impl EngineFactory for RdpFactory {
                 security: options.security,
                 connect_timeout: Duration::from_secs(u64::from(options.connect_timeout_secs)),
                 config_dir,
+                // Opt-in channels exactly as stored in the profile (all off
+                // unless the user enabled them, ADR 0012).
+                channels: RdpChannelOptions::from(&options),
             };
             let engine = RdpEngine::new(request, frame, signal, verifier, runtime);
             Ok(Box::new(engine) as Box<dyn SessionEngine>)

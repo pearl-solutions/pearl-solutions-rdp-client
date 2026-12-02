@@ -5,8 +5,8 @@ use std::sync::{Arc, Mutex};
 
 use domain::{FailureKind, SessionFailure, SessionStatus};
 use protocol_api::{
-    BoxFuture, EngineCommand, EngineContext, EngineEvent, EngineFactory, RenderSignal, SessionEngine,
-    SessionSurface,
+    BoxFuture, EngineCommand, EngineContext, EngineEvent, EngineFactory, RdpInput, RenderSignal,
+    SessionEngine, SessionSurface,
 };
 use terminal_engine::TerminalEmulator;
 
@@ -14,7 +14,8 @@ use terminal_engine::TerminalEmulator;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MockBehavior {
     /// Connects, then echoes terminal input until cancelled. The input
-    /// `exit` makes the "server" close the session.
+    /// `exit` makes the "server" close the session. Local clipboard text is
+    /// echoed as remote clipboard text.
     Echo,
     /// Fails during authentication.
     FailAuth,
@@ -142,6 +143,7 @@ impl SessionEngine for MockEngine {
             if self.behavior == MockBehavior::Panic {
                 panic!("mock engine panic");
             }
+            let _ = ctx.events.send(EngineEvent::ClipboardSharing(true)).await;
             loop {
                 tokio::select! {
                     () = ctx.cancel.cancelled() => return,
@@ -163,6 +165,10 @@ impl SessionEngine for MockEngine {
                             if let Ok(mut term) = self.terminal.lock() {
                                 term.resize(cols, rows);
                             }
+                        }
+                        // Echoes clipboard text as if copied on the server.
+                        Some(EngineCommand::Rdp(RdpInput::LocalClipboard(text))) => {
+                            let _ = ctx.events.send(EngineEvent::RemoteClipboard(text)).await;
                         }
                         Some(EngineCommand::Rdp(_) | EngineCommand::RdpResize(_)) => {}
                     }

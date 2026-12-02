@@ -147,8 +147,11 @@ pub enum RdpSecurityMode {
 
 /// RDP-specific options.
 ///
-/// Device, drive, printer, smart-card, audio and clipboard redirection are
-/// not implemented in V1 and are always disabled by the engine.
+/// Every optional channel is off by default and must be enabled explicitly
+/// per profile (ADR 0012). Drive, printer, smart-card, serial and parallel
+/// port redirection are not implemented and are always disabled by the
+/// engine. The opt-in fields use `#[serde(default)]` so that options stored
+/// before they existed still load (as "off").
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RdpOptions {
@@ -162,6 +165,15 @@ pub struct RdpOptions {
     pub security: RdpSecurityMode,
     /// Timeout for the whole connection sequence, in seconds.
     pub connect_timeout_secs: u32,
+    /// Use the RDP graphics pipeline (MS-RDPEGFX) when the server offers it.
+    #[serde(default)]
+    pub graphics_pipeline: bool,
+    /// Play the remote session's sound on this computer.
+    #[serde(default)]
+    pub audio: bool,
+    /// Share plain text through the clipboard, in both directions.
+    #[serde(default)]
+    pub clipboard: bool,
 }
 
 impl Default for RdpOptions {
@@ -172,7 +184,21 @@ impl Default for RdpOptions {
             domain: None,
             security: RdpSecurityMode::Negotiate,
             connect_timeout_secs: 30,
+            graphics_pipeline: false,
+            audio: false,
+            clipboard: false,
         }
+    }
+}
+
+impl RdpOptions {
+    /// Turns off the options that share local resources with the server
+    /// (audio playback and clipboard). Used for profiles that were not
+    /// configured in this application's editor, such as imported files.
+    pub fn without_redirections(mut self) -> Self {
+        self.audio = false;
+        self.clipboard = false;
+        self
     }
 }
 
@@ -701,6 +727,57 @@ mod tests {
         assert!(json.contains("\"protocol\":\"ssh\""));
         let unknown = r#"{"protocol":"rdp","width":1280,"height":800,"domain":null,"security":"negotiate","connect_timeout_secs":30,"ignore_certificate":true}"#;
         assert!(serde_json::from_str::<ConnectionOptions>(unknown).is_err());
+    }
+
+    #[test]
+    fn rdp_options_stored_before_redirections_still_load() {
+        // Exact shape written by earlier versions (no opt-in fields).
+        let old = r#"{"protocol":"rdp","width":1024,"height":768,"domain":"CORP","security":"nla","connect_timeout_secs":20}"#;
+        let options: ConnectionOptions = serde_json::from_str(old).expect("old options load");
+        let ConnectionOptions::Rdp(rdp) = options else {
+            panic!("rdp options expected");
+        };
+        assert_eq!((rdp.width, rdp.height), (1024, 768));
+        assert_eq!(rdp.security, RdpSecurityMode::Nla);
+        assert!(!rdp.graphics_pipeline);
+        assert!(!rdp.audio);
+        assert!(!rdp.clipboard);
+    }
+
+    #[test]
+    fn rdp_opt_in_options_round_trip() {
+        let options = ConnectionOptions::Rdp(RdpOptions {
+            graphics_pipeline: true,
+            audio: true,
+            clipboard: true,
+            ..RdpOptions::default()
+        });
+        let json = serde_json_like(&options);
+        assert!(json.contains("\"graphics_pipeline\":true"));
+        assert!(json.contains("\"audio\":true"));
+        assert!(json.contains("\"clipboard\":true"));
+        let back: ConnectionOptions = serde_json::from_str(&json).expect("round trip");
+        assert_eq!(back, options);
+    }
+
+    #[test]
+    fn rdp_opt_in_options_are_off_by_default() {
+        let rdp = RdpOptions::default();
+        assert!(!rdp.graphics_pipeline && !rdp.audio && !rdp.clipboard);
+    }
+
+    #[test]
+    fn without_redirections_keeps_graphics_settings() {
+        let rdp = RdpOptions {
+            graphics_pipeline: true,
+            audio: true,
+            clipboard: true,
+            ..RdpOptions::default()
+        }
+        .without_redirections();
+        assert!(rdp.graphics_pipeline);
+        assert!(!rdp.audio);
+        assert!(!rdp.clipboard);
     }
 
     fn serde_json_like(options: &ConnectionOptions) -> String {

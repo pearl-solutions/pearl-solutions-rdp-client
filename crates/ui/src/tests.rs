@@ -1,19 +1,25 @@
 //! Headless UI tests on GPUI's test platform: they build the real views,
 //! run layout and paint, and drive the main flows (profile creation,
-//! credential prompt, session tab, background, explicit close).
+//! credential prompt, session tab, background, explicit close, search,
+//! connection menu, shortcuts, remembered layout).
 
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use application::{AppConfig, AppPaths, Services, WindowId};
-use credentials::MemoryStore;
-use domain::{ConnectionProfile, FailureKind, Protocol, SessionId, SessionStatus};
-use gpui::{AppContext, Entity, TestAppContext, VisualTestContext};
+use application::{
+    AppConfig, AppPaths, SecretUpdate, Services, UiPrefs, WindowId, WindowMode, WindowPlacement,
+};
+use credentials::{CredentialKey, CredentialStore, MemoryStore};
+use domain::{
+    ConnectionGroup, ConnectionProfile, FailureKind, GroupId, ProfileDraft, Protocol, SessionId,
+    SessionStatus,
+};
+use gpui::{AppContext, Entity, Focusable, TestAppContext, VisualTestContext, px, size};
 use storage::Store;
 
-use crate::root::{Dialog, RootView};
-use crate::state::AppState;
+use crate::root::{Dialog, RootView, ToggleFullScreen, ToggleSidebar};
+use crate::state::{AppState, LayoutPrefs, NoticeLevel};
 
 fn wait_until(
     cx: &mut VisualTestContext,
@@ -31,6 +37,11 @@ fn wait_until(
     }
 }
 
+/// Private temporary directory of a test (removed by `Harness::shutdown`).
+fn harness_dir(name: &str) -> PathBuf {
+    std::env::temp_dir().join(format!("rm-ui-{name}-{}", std::process::id()))
+}
+
 /// Services, app state and one root window, wired as in `run`.
 struct Harness {
     runtime: tokio::runtime::Runtime,
@@ -38,23 +49,36 @@ struct Harness {
     state: Entity<AppState>,
     window_id: WindowId,
     root: Entity<RootView>,
+    credentials: Arc<MemoryStore>,
     dir: PathBuf,
 }
 
 impl Harness {
     fn new<'a>(cx: &'a mut TestAppContext, name: &str) -> (Self, &'a mut VisualTestContext) {
+        Self::with_layout(cx, name, None)
+    }
+
+    /// Like [`Harness::new`]; `layout` is applied as at start-up. The root
+    /// view observes its window bounds and the window is registered, as in
+    /// `open_window`.
+    fn with_layout<'a>(
+        cx: &'a mut TestAppContext,
+        name: &str,
+        layout: Option<LayoutPrefs>,
+    ) -> (Self, &'a mut VisualTestContext) {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
             .build()
             .expect("runtime");
-        let dir = std::env::temp_dir().join(format!("rm-ui-{name}-{}", std::process::id()));
+        let dir = harness_dir(name);
+        let credentials = Arc::new(MemoryStore::default());
         let (services, streams) = {
             let _guard = runtime.enter();
             Services::new(
                 &AppConfig::default(),
                 Store::open_in_memory().expect("store"),
-                Arc::new(MemoryStore::default()),
+                credentials.clone(),
                 AppPaths {
                     freerdp_dir: dir.join("freerdp"),
                     downloads_dir: dir.join("downloads"),
@@ -63,7 +87,14 @@ impl Harness {
             )
         };
         cx.update(crate::text_input::bind_keys);
-        let state: Entity<AppState> = cx.new(|_| AppState::new(services.clone()));
+        cx.update(crate::root::bind_keys);
+        let state: Entity<AppState> = cx.new(|_| {
+            let state = AppState::new(services.clone());
+            match layout {
+                Some(layout) => state.with_layout(layout),
+                None => state,
+            }
+        });
 
         // Event pumps, as in `run`.
         let application::EventStreams {
@@ -98,13 +129,22 @@ impl Harness {
 
         let window_id = state.update(cx, |s, _| s.workspace.add_window());
         let root_state = state.clone();
-        let (root, cx) = cx.add_window_view(|_, cx| RootView::new(window_id, root_state, cx));
+        let (root, cx) = cx.add_window_view(|window, cx| {
+            let mut root = RootView::new(window_id, root_state, cx);
+            root.observe_window_layout(window, cx);
+            root
+        });
+        let handle = cx.update(|window, _| window.window_handle());
+        state.update(cx, |s, _| {
+            s.windows.insert(window_id, handle);
+        });
         let harness = Self {
             runtime,
             services,
             state,
             window_id,
             root,
+            credentials,
             dir,
         };
         (harness, cx)
@@ -162,6 +202,63 @@ impl Harness {
         });
         assert!(matches!(status, SessionStatus::Failed(f) if f.kind == FailureKind::ConnectionRefused));
         session
+    }
+
+    /// Saves a profile directly through the services and reloads the
+    /// catalog.
+    fn add_profile(
+        &self,
+        cx: &mut VisualTestContext,
+        name: &str,
+        host: &str,
+        tags: &[&str],
+        group: Option<GroupId>,
+    ) -> ConnectionProfile {
+        let mut draft = ProfileDraft::new(Protocol::Ssh);
+        draft.name = name.to_owned();
+        draft.host = host.to_owned();
+        draft.username = "tester".to_owned();
+        draft.tags = tags.iter().map(|t| (*t).to_owned()).collect();
+        draft.group_id = group;
+        let profile = self
+            .runtime
+            .block_on(self.services.save_profile(None, draft, SecretUpdate::Keep))
+            .expect("save profile");
+        self.reload(cx);
+        profile
+    }
+
+    /// Saves a group directly through the services and reloads the catalog.
+    fn add_group(&self, cx: &mut VisualTestContext, id: GroupId, name: &str) {
+        self.runtime
+            .block_on(self.services.save_group(ConnectionGroup {
+                id,
+                name: name.to_owned(),
+            }))
+            .expect("save group");
+        self.reload(cx);
+    }
+
+    /// Reloads the catalog and waits until the state has it.
+    fn reload(&self, cx: &mut VisualTestContext) {
+        let expected = self.runtime.block_on(self.services.load()).expect("load");
+        self.state.update(cx, |s, cx| s.reload_catalog(cx));
+        let state = &self.state;
+        wait_until(cx, "catalog reloaded", |cx| {
+            state.read_with(cx, |s, _| s.catalog == expected)
+        });
+    }
+
+    fn sessions_alive(&self, sessions: &[SessionId]) -> bool {
+        sessions
+            .iter()
+            .all(|id| self.services.sessions().snapshot(*id).is_some())
+    }
+
+    fn active_tab(&self, cx: &mut VisualTestContext) -> Option<SessionId> {
+        self.state.read_with(cx, |s, _| {
+            s.workspace.window(self.window_id).and_then(|w| w.active)
+        })
     }
 
     fn shutdown(self) {
@@ -403,5 +500,438 @@ fn connection_form_opens_in_front_and_notices_float(cx: &mut TestAppContext) {
     let after = texts(cx);
     assert!(!after.contains(&"test info".to_owned()));
     assert!(after.contains(&"test error".to_owned()));
+    h.shutdown();
+}
+
+/// Sets the text of the connection search field.
+fn set_search(root: &Entity<RootView>, cx: &mut VisualTestContext, text: &str) {
+    root.update(cx, |r, cx| {
+        r.search.update(cx, |i, cx| i.set_text(text.to_owned(), cx))
+    });
+    cx.run_until_parked();
+}
+
+/// Gives the keyboard focus to the connection search field.
+fn focus_search(root: &Entity<RootView>, cx: &mut VisualTestContext) {
+    let handle = root.read_with(cx, |r, cx| r.search.focus_handle(cx));
+    cx.update(|window, _| window.focus(&handle));
+    cx.run_until_parked();
+}
+
+fn is_full_screen(cx: &mut VisualTestContext) -> bool {
+    cx.update(|window, _| window.is_fullscreen())
+}
+
+#[gpui::test]
+fn search_filters_connections_without_changing_collapsed_groups(cx: &mut TestAppContext) {
+    let (h, cx) = Harness::new(cx, "search");
+    let (state, root) = (h.state.clone(), h.root.clone());
+    let servers = GroupId::new();
+    let desktops = GroupId::new();
+    h.add_group(cx, servers, "Servers");
+    h.add_group(cx, desktops, "Desktops");
+    let web = h.add_profile(cx, "Web front", "web.example.test", &[], Some(servers));
+    let db = h.add_profile(cx, "Database", "db.example.test", &["Postgres"], Some(servers));
+    let office = h.add_profile(cx, "Office PC", "10.0.0.5", &[], Some(desktops));
+    let jump = h.add_profile(cx, "Jump host", "jump.example.test", &["postgres-admin"], None);
+
+    // "Servers" is collapsed before searching.
+    state.update(cx, |s, cx| s.toggle_group(Some(servers), cx));
+    cx.run_until_parked();
+    let sections = root.read_with(cx, |r, cx| r.visible_sections(cx));
+    assert_eq!(sections.len(), 3);
+    let servers_section = sections
+        .iter()
+        .find(|s| s.group == Some(servers))
+        .expect("servers");
+    assert!(!servers_section.expanded);
+
+    // A tag matches, whatever the case: matching groups are shown expanded,
+    // the others are hidden.
+    set_search(&root, cx, "  POSTGRES ");
+    let sections = root.read_with(cx, |r, cx| r.visible_sections(cx));
+    assert_eq!(sections.len(), 2, "{sections:?}");
+    assert_eq!(sections[0].group, Some(servers));
+    assert!(sections[0].expanded);
+    assert_eq!(sections[0].profiles, vec![db.id]);
+    assert_eq!(sections[1].group, None);
+    assert_eq!(sections[1].profiles, vec![jump.id]);
+    // The saved collapsed state is untouched.
+    assert!(state.read_with(cx, |s, _| s.is_group_collapsed(Some(servers))));
+
+    // Host and name matches.
+    set_search(&root, cx, "10.0.0");
+    let sections = root.read_with(cx, |r, cx| r.visible_sections(cx));
+    assert_eq!(sections.len(), 1);
+    assert_eq!(sections[0].group, Some(desktops));
+    assert_eq!(sections[0].profiles, vec![office.id]);
+    set_search(&root, cx, "web");
+    let sections = root.read_with(cx, |r, cx| r.visible_sections(cx));
+    assert_eq!(sections.len(), 1);
+    assert_eq!(sections[0].profiles, vec![web.id]);
+
+    // No match: nothing is listed (the sidebar shows a message).
+    set_search(&root, cx, "no-such-connection");
+    assert!(root.read_with(cx, |r, cx| r.visible_sections(cx)).is_empty());
+
+    // Escape in the search field clears it; groups get their saved state.
+    focus_search(&root, cx);
+    cx.simulate_keystrokes("escape");
+    assert_eq!(
+        root.read_with(cx, |r, cx| r.search.read(cx).text().to_owned()),
+        ""
+    );
+    let sections = root.read_with(cx, |r, cx| r.visible_sections(cx));
+    assert_eq!(sections.len(), 3);
+    assert!(
+        !sections
+            .iter()
+            .find(|s| s.group == Some(servers))
+            .expect("servers")
+            .expanded
+    );
+
+    // Typing in the focused field filters too; the clear button empties it.
+    focus_search(&root, cx);
+    cx.simulate_input("front");
+    let sections = root.read_with(cx, |r, cx| r.visible_sections(cx));
+    assert_eq!(sections.len(), 1);
+    assert_eq!(sections[0].profiles, vec![web.id]);
+    root.update(cx, |r, cx| r.clear_search(cx));
+    cx.run_until_parked();
+    assert_eq!(root.read_with(cx, |r, cx| r.visible_sections(cx)).len(), 3);
+    h.shutdown();
+}
+
+#[gpui::test]
+fn connection_menu_duplicates_moves_and_deletes_explicitly(cx: &mut TestAppContext) {
+    let (h, cx) = Harness::new(cx, "profile-menu");
+    let (state, root) = (h.state.clone(), h.root.clone());
+    let profile = h.create_ssh_profile(cx, "saved-test-secret");
+    assert!(profile.has_saved_secret);
+    let group = GroupId::new();
+    h.add_group(cx, group, "Lab");
+    root.update(cx, |r, cx| r.move_profile(profile.id, Some(group), cx));
+    wait_until(cx, "profile moved", |cx| {
+        state.read_with(cx, |s, _| s.catalog.profiles[0].group_id == Some(group))
+    });
+    let profile = state.read_with(cx, |s, _| s.catalog.profiles[0].clone());
+
+    // An open (failed) session of the profile.
+    root.update(cx, |r, cx| r.connect(profile.clone(), cx));
+    let session = h.wait_refused_session(cx);
+
+    // The menu opens and renders, with the group list expanded.
+    root.update(cx, |r, cx| {
+        r.open_session_menu(session, gpui::point(px(80.0), px(120.0)), cx);
+        r.open_profile_menu(profile.id, gpui::point(px(80.0), px(200.0)), cx);
+    });
+    cx.run_until_parked();
+    assert!(root.read_with(cx, |r, _| r.profile_menu.is_some() && r.session_menu.is_none()));
+    root.update(cx, |r, cx| {
+        if let Some(menu) = &mut r.profile_menu {
+            menu.show_groups = true;
+        }
+        cx.notify();
+    });
+    cx.run_until_parked();
+    root.update(cx, |r, cx| {
+        r.profile_menu = None;
+        cx.notify();
+    });
+
+    // Duplicate: same settings and group, new name, no saved password.
+    root.update(cx, |r, cx| r.duplicate_profile(profile.clone(), cx));
+    wait_until(cx, "copy created", |cx| {
+        state.read_with(cx, |s, _| s.catalog.profiles.len() == 2)
+    });
+    let copy = state
+        .read_with(cx, |s, _| {
+            s.catalog.profiles.iter().find(|p| p.id != profile.id).cloned()
+        })
+        .expect("copy");
+    assert_eq!(copy.name, "Local test (copy)");
+    assert_eq!(
+        (
+            &copy.host,
+            copy.port,
+            &copy.username,
+            copy.group_id,
+            &copy.tags,
+            &copy.options
+        ),
+        (
+            &profile.host,
+            profile.port,
+            &profile.username,
+            Some(group),
+            &profile.tags,
+            &profile.options
+        )
+    );
+    assert!(!copy.has_saved_secret);
+    let notices = state.read_with(cx, |s, _| s.notices.clone());
+    assert!(
+        notices
+            .iter()
+            .any(|n| n.level == NoticeLevel::Info && n.text.contains("not copied")),
+        "{notices:?}"
+    );
+    assert!(
+        h.credentials
+            .get(CredentialKey::password(copy.id))
+            .expect("get")
+            .is_none()
+    );
+
+    // Move the copy out of the group.
+    root.update(cx, |r, cx| r.move_profile(copy.id, None, cx));
+    wait_until(cx, "copy ungrouped", |cx| {
+        state.read_with(cx, |s, _| {
+            s.catalog
+                .profiles
+                .iter()
+                .any(|p| p.id == copy.id && p.group_id.is_none())
+        })
+    });
+
+    // Delete asks first and reports the session that keeps running.
+    root.update(cx, |r, cx| r.confirm_delete_profile(&profile, cx));
+    cx.run_until_parked();
+    assert!(root.read_with(cx, |r, _| matches!(
+        r.dialog,
+        Some(Dialog::DeleteProfile { id, sessions: 1, .. }) if id == profile.id
+    )));
+    assert_eq!(state.read_with(cx, |s, _| s.catalog.profiles.len()), 2);
+    assert!(
+        h.credentials
+            .get(CredentialKey::password(profile.id))
+            .expect("get")
+            .is_some()
+    );
+    root.update(cx, |r, cx| r.delete_profile(profile.id, cx));
+    wait_until(cx, "profile deleted", |cx| {
+        state.read_with(cx, |s, _| s.catalog.profiles.len() == 1)
+    });
+    assert!(root.read_with(cx, |r, _| r.dialog.is_none()));
+    // The saved password is gone; the session is still open.
+    assert!(
+        h.credentials
+            .get(CredentialKey::password(profile.id))
+            .expect("get")
+            .is_none()
+    );
+    assert!(h.sessions_alive(&[session]));
+    assert!(state.read_with(cx, |s, _| s.session(session).is_some()));
+    h.shutdown();
+}
+
+#[gpui::test]
+fn shortcuts_switch_tabs_and_never_steal_session_keys(cx: &mut TestAppContext) {
+    let (h, cx) = Harness::new(cx, "shortcuts");
+    let (state, root) = (h.state.clone(), h.root.clone());
+    let profile = h.create_ssh_profile(cx, "saved-test-secret");
+    root.update(cx, |r, cx| r.connect(profile.clone(), cx));
+    let first = h.wait_refused_session(cx);
+    root.update(cx, |r, cx| r.connect(profile.clone(), cx));
+    wait_until(cx, "second session failure", |cx| {
+        state.read_with(cx, |s, _| {
+            s.sessions.len() == 2
+                && s.sessions
+                    .iter()
+                    .all(|i| matches!(i.snapshot.status, SessionStatus::Failed(_)))
+        })
+    });
+    let second = state.read_with(cx, |s, _| s.sessions[1].snapshot.id);
+    let sessions = [first, second];
+    cx.run_until_parked();
+    assert_eq!(h.active_tab(cx), Some(second));
+
+    // The terminal of the active session has the keyboard.
+    let Some(crate::state::SessionView::Terminal(terminal)) =
+        state.read_with(cx, |s, _| s.existing_view(second))
+    else {
+        panic!("terminal view not rendered");
+    };
+    assert!(cx.update(|window, cx| terminal.focus_handle(cx).is_focused(window)));
+
+    // Ctrl+Tab and F11 stay with the session (remote applications use them).
+    cx.simulate_keystrokes("ctrl-tab");
+    assert_eq!(h.active_tab(cx), Some(second));
+    cx.simulate_keystrokes("ctrl-shift-tab");
+    assert_eq!(h.active_tab(cx), Some(second));
+    cx.simulate_keystrokes("f11");
+    assert!(!is_full_screen(cx));
+
+    // The Ctrl+Alt alternatives work from inside the session.
+    cx.simulate_keystrokes("ctrl-alt-pageup");
+    assert_eq!(h.active_tab(cx), Some(first));
+    cx.simulate_keystrokes("ctrl-alt-pagedown");
+    assert_eq!(h.active_tab(cx), Some(second));
+    cx.simulate_keystrokes("ctrl-alt-pagedown");
+    assert_eq!(h.active_tab(cx), Some(first), "wraps around");
+    cx.simulate_keystrokes("ctrl-alt-b");
+    assert!(!root.read_with(cx, |r, _| r.sidebar_open));
+    assert!(h.sessions_alive(&sessions));
+    cx.simulate_keystrokes("ctrl-alt-b");
+    assert!(root.read_with(cx, |r, _| r.sidebar_open));
+    cx.simulate_keystrokes("ctrl-alt-enter");
+    assert!(is_full_screen(cx));
+    assert!(h.sessions_alive(&sessions));
+    cx.simulate_keystrokes("ctrl-alt-enter");
+    assert!(!is_full_screen(cx));
+
+    // Outside a session (here in the search field) Ctrl+Tab and F11 work.
+    focus_search(&root, cx);
+    cx.simulate_keystrokes("ctrl-tab");
+    assert_eq!(h.active_tab(cx), Some(second));
+    focus_search(&root, cx);
+    cx.simulate_keystrokes("ctrl-shift-tab");
+    assert_eq!(h.active_tab(cx), Some(first));
+    focus_search(&root, cx);
+    cx.simulate_keystrokes("f11");
+    assert!(is_full_screen(cx));
+    cx.dispatch_action(ToggleFullScreen);
+    cx.run_until_parked();
+    assert!(!is_full_screen(cx));
+    cx.dispatch_action(ToggleSidebar);
+    cx.run_until_parked();
+    assert!(!root.read_with(cx, |r, _| r.sidebar_open));
+    // With the sidebar (and its focused field) hidden, the shortcuts still
+    // reach the window.
+    cx.simulate_keystrokes("ctrl-alt-b");
+    assert!(root.read_with(cx, |r, _| r.sidebar_open));
+
+    // Tab shortcuts do nothing while a dialog is open.
+    root.update(cx, |r, cx| {
+        r.dialog = Some(Dialog::CloseSession(first));
+        cx.notify();
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes("ctrl-alt-pagedown");
+    assert_eq!(h.active_tab(cx), Some(first));
+    root.update(cx, |r, cx| {
+        r.dialog = None;
+        cx.notify();
+    });
+
+    // Full screen from the session menu path keeps every session.
+    cx.update(|window, cx| root.update(cx, |r, cx| r.toggle_full_screen(window, cx)));
+    assert!(is_full_screen(cx));
+    cx.update(|window, cx| root.update(cx, |r, cx| r.toggle_full_screen(window, cx)));
+    assert!(h.sessions_alive(&sessions));
+    assert_eq!(state.read_with(cx, |s, _| s.sessions.len()), 2);
+    h.shutdown();
+}
+
+#[gpui::test]
+fn layout_is_restored_and_saved_after_changes(cx: &mut TestAppContext) {
+    let name = "layout";
+    let dir = harness_dir(name);
+    std::fs::create_dir_all(&dir).expect("dir");
+    let path = UiPrefs::path_in(&dir);
+    let _ = std::fs::remove_file(&path);
+    let kept = GroupId::new();
+    let gone = GroupId::new();
+    let prefs = UiPrefs {
+        sidebar_open: false,
+        collapsed_groups: vec![kept, gone],
+        ungrouped_collapsed: true,
+        window: None,
+    };
+    let (h, cx) = Harness::with_layout(
+        cx,
+        name,
+        Some(LayoutPrefs {
+            prefs,
+            path: Some(path.clone()),
+        }),
+    );
+    let (state, root) = (h.state.clone(), h.root.clone());
+
+    // Restored at start-up.
+    assert!(!root.read_with(cx, |r, _| r.sidebar_open));
+    assert!(state.read_with(cx, |s, _| s.is_group_collapsed(Some(kept))
+        && s.is_group_collapsed(Some(gone))
+        && s.is_group_collapsed(None)));
+
+    // Groups that no longer exist are forgotten once the catalog loads.
+    h.add_group(cx, kept, "Kept");
+    assert_eq!(
+        state.read_with(cx, |s, _| s.layout_prefs().collapsed_groups.clone()),
+        vec![kept]
+    );
+    assert!(!state.read_with(cx, |s, _| s.is_group_collapsed(Some(gone))));
+
+    // Changes update the remembered layout.
+    cx.dispatch_action(ToggleSidebar);
+    cx.run_until_parked();
+    assert!(root.read_with(cx, |r, _| r.sidebar_open));
+    state.update(cx, |s, cx| {
+        s.toggle_group(Some(kept), cx);
+        s.toggle_group(None, cx);
+    });
+    cx.simulate_resize(size(px(1000.0), px(700.0)));
+    cx.run_until_parked();
+    let expected = state.read_with(cx, |s, _| s.layout_prefs().clone());
+    assert!(expected.sidebar_open);
+    assert!(expected.collapsed_groups.is_empty());
+    assert!(!expected.ungrouped_collapsed);
+    let window = expected.window.expect("window placement");
+    assert_eq!((window.width, window.height), (1000.0, 700.0));
+    assert_eq!(window.mode, WindowMode::Windowed);
+
+    // The file is written after a short delay, off the UI thread.
+    assert!(!path.exists());
+    cx.executor().advance_clock(Duration::from_secs(1));
+    wait_until(cx, "layout saved", |_| {
+        path.exists() && UiPrefs::load(&path) == expected
+    });
+
+    // A window that is not the main one does not change the placement.
+    let other = WindowId(u64::MAX);
+    let placement = WindowPlacement {
+        x: 0.0,
+        y: 0.0,
+        width: 900.0,
+        height: 600.0,
+        mode: WindowMode::Windowed,
+    };
+    state.update(cx, |s, cx| s.remember_window(other, placement, cx));
+    assert_eq!(state.read_with(cx, |s, _| s.layout_prefs().window), Some(window));
+    h.shutdown();
+}
+
+#[gpui::test]
+fn connection_form_keys_save_and_close(cx: &mut TestAppContext) {
+    let (h, cx) = Harness::new(cx, "form-keys");
+    let (state, root) = (h.state.clone(), h.root.clone());
+
+    // Esc closes the form without saving.
+    root.update(cx, |root, cx| root.new_profile(Protocol::Ssh, None, cx));
+    cx.run_until_parked();
+    assert!(root.read_with(cx, |r, _| r.editor.is_some()));
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(root.read_with(cx, |r, _| r.editor.is_none()));
+    assert!(state.read_with(cx, |s, _| s.catalog.profiles.is_empty()));
+
+    // Enter in a field saves (the name field has the focus when it opens).
+    root.update(cx, |root, cx| root.new_profile(Protocol::Ssh, None, cx));
+    cx.run_until_parked();
+    let editor = root.read_with(cx, |r, _| r.editor.clone()).expect("editor open");
+    editor.update(cx, |editor, cx| {
+        editor.host.update(cx, |i, cx| i.set_text("127.0.0.1", cx));
+        editor.username.update(cx, |i, cx| i.set_text("tester", cx));
+    });
+    cx.simulate_keystrokes("K e y s enter");
+    wait_until(cx, "profile saved with Enter", |cx| {
+        state.read_with(cx, |s, _| s.catalog.profiles.len() == 1)
+    });
+    assert_eq!(
+        state.read_with(cx, |s, _| s.catalog.profiles[0].name.clone()),
+        "Keys"
+    );
+    assert!(root.read_with(cx, |r, _| r.editor.is_none()));
     h.shutdown();
 }

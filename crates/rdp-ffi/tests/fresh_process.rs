@@ -4,7 +4,9 @@
 //! it every connection fails with `ERRCONNECT_DNS_NAME_NOT_FOUND`, even for
 //! an IP address.
 
-use rdp_ffi::{CertificateInfo, ClientCallbacks, ClientConfig, FrameUpdate, RdpClient, SecurityMode};
+use rdp_ffi::{
+    CertificateInfo, ChannelOptions, ClientCallbacks, ClientConfig, FrameUpdate, RdpClient, SecurityMode,
+};
 
 struct NoopCallbacks;
 
@@ -33,6 +35,7 @@ fn ip_address_is_resolved_without_prior_socket_use() {
         security: SecurityMode::Negotiate,
         tcp_timeout_ms: 2000,
         config_dir: &dir,
+        options: ChannelOptions::default(),
     };
     let mut client = RdpClient::new(&config, Box::new(NoopCallbacks)).expect("client");
     let err = client.connect().expect_err("nothing listens on port 1");

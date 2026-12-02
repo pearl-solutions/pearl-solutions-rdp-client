@@ -4,6 +4,9 @@
 //! * Imports are size-limited, strictly validated (unknown fields are
 //!   rejected) and never overwrite existing profiles: a conflicting
 //!   identifier is replaced by a fresh one.
+//! * Imported RDP profiles never enable a redirection: audio playback and
+//!   clipboard sharing are turned off and must be enabled again by the user
+//!   in the profile editor (ADR 0012). Exports keep the stored values.
 
 use std::collections::HashSet;
 
@@ -129,6 +132,15 @@ pub struct ImportPlan {
     pub rejected: Vec<RejectedEntry>,
 }
 
+/// Options of an imported profile: a file must not be able to turn on a
+/// redirection that shares local resources with a server.
+fn imported_options(options: ConnectionOptions) -> ConnectionOptions {
+    match options {
+        ConnectionOptions::Rdp(rdp) => ConnectionOptions::Rdp(rdp.without_redirections()),
+        other @ ConnectionOptions::Ssh(_) => other,
+    }
+}
+
 /// Parses and validates an import file against existing identifiers.
 pub fn plan_import(
     bytes: &[u8],
@@ -175,7 +187,7 @@ pub fn plan_import(
             username: entry.username,
             group_id,
             tags: entry.tags,
-            options: entry.options,
+            options: imported_options(entry.options),
         };
         match draft.into_new_profile(now) {
             Ok(mut profile) => {
@@ -258,6 +270,35 @@ mod tests {
         assert_eq!(plan.profiles[0].group_id, ssh.group_id);
         assert!(!plan.profiles[0].has_saved_secret);
         assert!(plan.rejected.is_empty());
+    }
+
+    #[test]
+    fn imported_rdp_profiles_never_enable_redirections() {
+        let rdp = profile(
+            "rdp",
+            ConnectionOptions::Rdp(RdpOptions {
+                graphics_pipeline: true,
+                audio: true,
+                clipboard: true,
+                ..RdpOptions::default()
+            }),
+        );
+        let json = export(std::slice::from_ref(&rdp), &[]).expect("export");
+        // The export keeps what the user configured.
+        assert!(json.contains("\"clipboard\": true"));
+        let plan = plan_import(
+            json.as_bytes(),
+            &HashSet::new(),
+            &HashSet::new(),
+            OffsetDateTime::UNIX_EPOCH,
+        )
+        .expect("import");
+        let ConnectionOptions::Rdp(imported) = &plan.profiles[0].options else {
+            panic!("rdp options expected");
+        };
+        assert!(imported.graphics_pipeline);
+        assert!(!imported.audio);
+        assert!(!imported.clipboard);
     }
 
     #[test]

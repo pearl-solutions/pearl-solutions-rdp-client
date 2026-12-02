@@ -340,6 +340,18 @@ async fn ssh_connect_with_trust_prompt_then_known_host() {
 
     // SFTP is refused by this server and reported as an error, not a crash.
     assert!(services.sftp_list(second, None).await.is_err());
+    assert!(matches!(
+        services
+            .sftp_create_dir(second, "/tmp".into(), "new".into())
+            .await,
+        Err(AppError::Sftp(_))
+    ));
+    assert!(matches!(
+        services
+            .sftp_delete(second, "/tmp".into(), "old".into(), false)
+            .await,
+        Err(AppError::Sftp(_))
+    ));
 
     // Closing one session leaves the other connected.
     services.sessions().close(id).expect("close");
@@ -464,4 +476,95 @@ async fn deleting_a_group_keeps_its_profiles() {
     assert!(catalog.groups.is_empty());
     assert_eq!(catalog.profiles.len(), 1);
     assert_eq!(catalog.profiles[0].group_id, None);
+}
+
+#[tokio::test]
+async fn sftp_file_management_validates_before_connecting() {
+    let (services, _events, _creds, _dir) = services();
+    let unknown = SessionId::new();
+    // Invalid names are refused before any SFTP channel is looked up.
+    assert!(matches!(
+        services
+            .sftp_create_dir(unknown, "/home".into(), "a/b".into())
+            .await,
+        Err(AppError::Sftp(SftpError::InvalidName(
+            sftp_engine::NameError::ForbiddenCharacter
+        )))
+    ));
+    assert!(matches!(
+        services
+            .sftp_rename(unknown, "/home".into(), "a".into(), "..".into())
+            .await,
+        Err(AppError::Sftp(SftpError::InvalidName(
+            sftp_engine::NameError::Reserved
+        )))
+    ));
+    assert!(matches!(
+        services
+            .sftp_rename(unknown, "/home".into(), "../x".into(), "y".into())
+            .await,
+        Err(AppError::Sftp(SftpError::UnsafeName))
+    ));
+    assert!(matches!(
+        services
+            .sftp_delete(unknown, "/home".into(), "..".into(), true)
+            .await,
+        Err(AppError::Sftp(SftpError::UnsafeName))
+    ));
+    let too_many = vec![PathBuf::from("f.txt"); sftp_engine::MAX_UPLOAD_BATCH + 1];
+    assert!(matches!(
+        services
+            .sftp_upload_files(unknown, too_many, "/home".into())
+            .await,
+        Err(AppError::Sftp(SftpError::TooManyFiles))
+    ));
+    // Valid requests on a session without SFTP fail cleanly.
+    assert!(matches!(
+        services
+            .sftp_create_dir(unknown, "/home".into(), "new".into())
+            .await,
+        Err(AppError::Unsupported(_))
+    ));
+    assert!(matches!(
+        services
+            .sftp_rename(unknown, "/home".into(), "a".into(), "b".into())
+            .await,
+        Err(AppError::Unsupported(_))
+    ));
+    assert!(matches!(
+        services
+            .sftp_delete(unknown, "/home".into(), "a".into(), false)
+            .await,
+        Err(AppError::Unsupported(_))
+    ));
+    assert!(matches!(
+        services
+            .sftp_upload_files(unknown, vec![PathBuf::from("f.txt")], "/home".into())
+            .await,
+        Err(AppError::Unsupported(_))
+    ));
+}
+
+#[tokio::test]
+async fn transfer_progress_always_ends() {
+    let (services, mut events, _creds, _dir) = services();
+    let id = services.new_transfer_id();
+    {
+        // A transfer that stops halfway (failure or cancellation).
+        let mut report = services.progress_reporter(id);
+        report(sftp_engine::Progress {
+            done: 2 * 1024 * 1024,
+            total: Some(10 * 1024 * 1024),
+        });
+    }
+    let mut received = Vec::new();
+    while let Ok(event) = events.app.try_recv() {
+        received.push(event);
+    }
+    assert_eq!(received.last(), Some(&AppEvent::TransferEnded(id)));
+    assert!(received.contains(&AppEvent::TransferProgress {
+        id,
+        done: 2 * 1024 * 1024,
+        total: Some(10 * 1024 * 1024),
+    }));
 }

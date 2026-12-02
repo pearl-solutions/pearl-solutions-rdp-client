@@ -126,8 +126,58 @@ pub enum MouseButton {
     Middle,
 }
 
+/// Largest clipboard text exchanged with a remote session, in UTF-8 bytes.
+pub const MAX_CLIPBOARD_TEXT_BYTES: usize = 1024 * 1024;
+
+/// Plain text exchanged through a remote clipboard (RDP clipboard
+/// redirection, opt-in per profile).
+///
+/// The content is never printed: `Debug` only shows the length. A value is
+/// never empty, never contains NUL and is at most
+/// [`MAX_CLIPBOARD_TEXT_BYTES`] long.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ClipboardText(String);
+
+impl ClipboardText {
+    /// Wraps `text`, removing NUL characters. Returns `None` when the result
+    /// is empty or larger than [`MAX_CLIPBOARD_TEXT_BYTES`].
+    pub fn new(text: impl Into<String>) -> Option<Self> {
+        let mut text = text.into();
+        if text.contains('\0') {
+            text.retain(|c| c != '\0');
+        }
+        (!text.is_empty() && text.len() <= MAX_CLIPBOARD_TEXT_BYTES).then_some(Self(text))
+    }
+
+    /// The text.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// The text, consuming the value.
+    pub fn into_string(self) -> String {
+        self.0
+    }
+
+    /// Length in UTF-8 bytes.
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    /// Always `false` (empty text is rejected by [`ClipboardText::new`]).
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+impl std::fmt::Debug for ClipboardText {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "ClipboardText({} bytes)", self.0.len())
+    }
+}
+
 /// RDP input event, in remote desktop coordinates.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RdpInput {
     /// Physical key by RDP scancode (set 1). `extended` sets KBDFLAGS_EXTENDED.
     Key {
@@ -176,6 +226,10 @@ pub enum RdpInput {
     },
     /// Release every key and button (sent when the view loses focus).
     ReleaseAll,
+    /// Text copied on the local machine, offered to the server's clipboard.
+    /// Ignored unless clipboard sharing is enabled for the session; only the
+    /// latest offer is kept (no queue).
+    LocalClipboard(ClipboardText),
 }
 
 /// Remote desktop size requested by an RDP view (dynamic resolution,
@@ -244,6 +298,12 @@ pub enum EngineEvent {
     TitleChanged(String),
     /// The terminal bell rang.
     Bell,
+    /// Text was copied on the remote side (RDP clipboard sharing). The
+    /// session manager keeps only the latest value for the view to apply.
+    RemoteClipboard(ClipboardText),
+    /// Whether the connected engine shares clipboard text with the remote
+    /// side. Views read the local clipboard only when it does.
+    ClipboardSharing(bool),
 }
 
 /// Runtime context handed to an engine.
@@ -326,6 +386,31 @@ mod tests {
             size(8192, 8192, 500)
         );
         assert_eq!(size(199, 10_000, 99).normalized(), size(200, 8192, 100));
+    }
+
+    #[test]
+    fn clipboard_text_is_bounded_and_never_printed() {
+        let text = ClipboardText::new("secret value").expect("text");
+        assert_eq!(text.as_str(), "secret value");
+        assert_eq!(text.len(), 12);
+        let debug = format!("{text:?}");
+        assert!(!debug.contains("secret"), "{debug}");
+        let command = format!("{:?}", EngineCommand::Rdp(RdpInput::LocalClipboard(text.clone())));
+        assert!(!command.contains("secret"), "{command}");
+        let event = format!("{:?}", EngineEvent::RemoteClipboard(text));
+        assert!(!event.contains("secret"), "{event}");
+    }
+
+    #[test]
+    fn clipboard_text_rejects_empty_nul_and_oversized_input() {
+        assert_eq!(ClipboardText::new(""), None);
+        assert_eq!(ClipboardText::new("\0\0"), None);
+        assert_eq!(
+            ClipboardText::new("a\0b").map(ClipboardText::into_string),
+            Some("ab".to_owned())
+        );
+        assert!(ClipboardText::new("x".repeat(MAX_CLIPBOARD_TEXT_BYTES)).is_some());
+        assert_eq!(ClipboardText::new("x".repeat(MAX_CLIPBOARD_TEXT_BYTES + 1)), None);
     }
 
     #[test]

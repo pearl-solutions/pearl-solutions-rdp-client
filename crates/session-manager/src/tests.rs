@@ -111,6 +111,72 @@ async fn input_reaches_engine_and_output_is_signalled() {
 }
 
 #[tokio::test]
+async fn remote_clipboard_is_kept_once_for_the_view() {
+    let mut h = Harness::new(SessionManagerConfig::default());
+    let factory = MockFactory::new(MockBehavior::Echo);
+    let id = h.open(&factory).expect("open");
+    h.wait_status(id, is_connected).await;
+    assert_eq!(h.manager.take_remote_clipboard(id), None);
+    // The mock engine reports clipboard sharing right after connecting.
+    tokio::time::timeout(WAIT, async {
+        while h.manager.clipboard_sharing(id).is_none() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("clipboard sharing reported");
+    for text in ["first", "latest"] {
+        let text = protocol_api::ClipboardText::new(text).expect("text");
+        h.manager
+            .send(
+                id,
+                EngineCommand::Rdp(protocol_api::RdpInput::LocalClipboard(text)),
+            )
+            .expect("send");
+    }
+    // Each clipboard event is followed by an output notification; wait for
+    // the latest value (latest wins, no queue).
+    let latest = tokio::time::timeout(WAIT, async {
+        loop {
+            if let Some(SessionEvent::OutputReady { id: got }) = h.events.recv().await
+                && got == id
+                && let Some(text) = h.manager.take_remote_clipboard(id)
+                && text.as_str() == "latest"
+            {
+                return text;
+            }
+        }
+    })
+    .await
+    .expect("clipboard");
+    assert_eq!(latest.as_str(), "latest");
+    // Taken once.
+    assert_eq!(h.manager.take_remote_clipboard(id), None);
+    // Unknown sessions have nothing.
+    assert_eq!(h.manager.take_remote_clipboard(SessionId::new()), None);
+    assert_eq!(h.manager.clipboard_sharing(SessionId::new()), None);
+    // Not shared once the session is disconnected.
+    let first = h.manager.clipboard_sharing(id).expect("sharing");
+    h.manager.disconnect(id).expect("disconnect");
+    h.wait_status(id, |s| *s == SessionStatus::Disconnected).await;
+    assert_eq!(h.manager.clipboard_sharing(id), None);
+    // An explicit reconnect is a new connection for the view.
+    h.manager.reconnect(id).expect("reconnect");
+    h.wait_status(id, is_connected).await;
+    let second = tokio::time::timeout(WAIT, async {
+        loop {
+            if let Some(n) = h.manager.clipboard_sharing(id) {
+                return n;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("clipboard sharing reported again");
+    assert_ne!(first, second);
+}
+
+#[tokio::test]
 async fn remote_close_disconnects_and_explicit_reconnect_works() {
     let mut h = Harness::new(SessionManagerConfig::default());
     let factory = MockFactory::new(MockBehavior::Echo);

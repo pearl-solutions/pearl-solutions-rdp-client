@@ -19,13 +19,15 @@ never disconnects it. Closing a session is always an explicit action.
 | Secrets | OS credential store only (Secret Service / Keychain / Credential Manager via `keyring`); never in SQLite, exports or logs |
 | SSH | Password and private-key authentication, encrypted keys (passphrase), strict host-key verification (unknown → explicit decision, changed → blocked unless explicitly replaced), keepalive, timeouts, PTY resize |
 | Terminal | `alacritty_terminal` VT engine: UTF-8, 16/256/true colour, wide characters, bounded scrollback, selection/copy, bracketed paste, OSC 52 disabled |
-| SFTP | Browse, download (never overwrites, `.part` + rename), upload (never overwrites), hostile remote names filtered |
+| SFTP | Browse, download (never overwrites, `.part` + rename), upload (never overwrites, also by drag and drop from the file explorer), create folder, rename, delete files and empty folders, hostile remote names filtered |
 | RDP | FreeRDP 3 on a dedicated thread per session, NLA/TLS (legacy RDP security disabled), certificate verification with explicit trust decisions, frame rendering, keyboard (scancodes + Unicode), mouse and wheel, server-side desktop resize, dynamic resolution following the window size (Display Control channel; servers without it keep the profile size, scaled to fit) |
+| RDP opt-in (per profile, off by default) | Graphics pipeline (RDP 8 GFX, software codecs, no H.264), playback of remote audio, text-only clipboard in both directions (1 MiB limit). Drives, printers, smart cards, ports and microphone are never redirected. Not yet verified against a real server (ADR 0012) |
 | Sessions | Explicit connect / disconnect / reconnect / close, typed failures, bounded queues, background sessions, multiple windows |
 | Import/export | Versioned JSON, strict validation, size limits, no secrets |
 
-Not implemented in V1 (by design, see `PLAN.md`): RDP clipboard/drive/audio/printer
-redirection, RD Gateway, SSH agent, tunnels, jump hosts, automatic reconnection.
+Not implemented in V1 (by design, see `PLAN.md`): RDP drive/printer/smart-card/port
+and microphone redirection, clipboard files and images, RD Gateway, SSH agent,
+tunnels, jump hosts, automatic reconnection.
 
 ## Quick start (Linux)
 
@@ -42,19 +44,51 @@ test procedure.
 ## Usage
 
 - **+ New connection** opens the connection form in front of the window;
-  choose SSH or RDP at the top. Passwords typed in the form are saved in the
-  system keychain; leave the field empty to be asked at connection time.
+  choose SSH or RDP at the top. `Enter` in a field saves, `Esc` closes it.
+  Passwords typed in the form are saved in the system keychain; leave the
+  field empty to be asked at connection time.
 - **+ Group** creates a group; drag a connection onto a group to move it.
+- **Search connections** (top of the list) filters by name, host or tag,
+  ignoring case. Groups without a match are hidden and matching groups are
+  shown expanded while the search is active (their saved state is kept).
+  **×** or `Esc` in the field clears the search.
 - **Connect** opens a session in a tab. Unknown host keys and untrusted
   certificates require an explicit decision.
+- Right click on a connection opens its menu: **Connect** (or **Open
+  session**), **Session actions…** when a session is open, **Edit**,
+  **Duplicate**, **Move to group**, **Delete…**. A duplicate keeps the
+  settings, group and tags but not the saved password (it is asked at the
+  first connection). Deleting a connection asks for confirmation, removes its
+  saved password, and leaves its open sessions running until you close them.
 - **«** in the tab bar hides the connections list, so the session uses the
-  whole window; **»** shows it again.
+  whole window; **»** shows it again. **⛶** next to it switches the window to
+  full screen and back; sessions keep running and remote desktops adapt to
+  the new size.
 - Session actions are in the tab menu (**⋯** or right click): **Disconnect** /
-  **Reconnect**, **Send to background**, **Move to a new window**, **Close
-  session**. Terminal copy/paste: `Ctrl+Shift+C` / `Ctrl+Shift+V`; scrollback:
-  mouse wheel or `Shift+PageUp/PageDown`.
+  **Reconnect**, **Full screen**, **Send to background**, **Move to a new
+  window**, **Close session**. Terminal copy/paste: `Ctrl+Shift+C` /
+  `Ctrl+Shift+V`; scrollback: mouse wheel or `Shift+PageUp/PageDown`.
+- Keyboard shortcuts:
+
+  | Action | Outside a session | Everywhere, including inside a session |
+  |---|---|---|
+  | Next / previous tab | `Ctrl+Tab` / `Ctrl+Shift+Tab` | `Ctrl+Alt+PageDown` / `Ctrl+Alt+PageUp` |
+  | Show / hide the connections | `Ctrl+Alt+B` | `Ctrl+Alt+B` |
+  | Full screen | `F11` | `Ctrl+Alt+Enter` |
+
+  `Ctrl+Tab`, `Ctrl+Shift+Tab` and `F11` are left to the focused terminal or
+  remote desktop (remote applications use them); the `Ctrl+Alt` shortcuts are
+  handled by Remote Manager and are not sent to the remote side.
+- The layout is remembered across restarts: connections list shown or hidden,
+  collapsed groups, and the main window size, position and maximized / full
+  screen state (`ui-prefs.json` in the application data directory; it holds no
+  host, user name or password). A saved position that is no longer on a
+  connected display is ignored.
 - **Files** (SSH) opens the SFTP panel. Downloads go to the user's Downloads
-  directory.
+  directory. Upload by typing a local path or by dropping files from the file
+  explorer onto the panel (folders are skipped; existing remote names are
+  never overwritten). **New folder** creates a folder; **…** on an entry
+  offers **Rename** and **Delete** (with confirmation; only empty folders).
 - **Trusted hosts** lists and forgets trusted SSH keys and RDP certificates.
 
 Configuration (optional): `config.toml` in the platform configuration directory

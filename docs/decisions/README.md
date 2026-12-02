@@ -15,3 +15,4 @@ Each record states context, options, decision, consequences, risks and date.
 | [0009](0009-credentials.md) | OS credential store through `keyring` 3 |
 | [0010](0010-platforms.md) | Linux x86_64 verified first; Windows/macOS pending |
 | [0011](0011-rdp-dynamic-resolution.md) | RDP desktop follows the view size through the Display Control channel |
+| [0012](0012-rdp-redirections.md) | Opt-in RDP graphics pipeline, audio playback and text clipboard; channels processed on the engine thread; devices never redirected |

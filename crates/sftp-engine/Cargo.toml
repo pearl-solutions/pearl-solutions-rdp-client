@@ -15,7 +15,6 @@ protocol-api.workspace = true
 russh-sftp.workspace = true
 tokio = { workspace = true, features = ["fs"] }
 tokio-util.workspace = true
-tracing.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
