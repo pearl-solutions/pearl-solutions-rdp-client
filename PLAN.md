@@ -27,6 +27,10 @@ in `docs/decisions/` (ADR 0001–0014). Summary:
   new `platform` crate on Windows and macOS), saved workspaces (schema v2,
   opened explicitly, connections started in order), tab reordering by drag
   and drop.
+- **Release pipeline (ADR 0015):** a `v*` tag matching the `Cargo.toml`
+  version builds the Windows, Linux and macOS portable archives and creates
+  a draft GitHub release with SHA-256 sums; publishing stays a manual step.
+  Not exercised yet (first run planned with the next feature).
 - **Phase gates:** session survival across tab switch/move/detach/window close
   is covered by `application::workspace` tests; SSH integration tests run
   against an in-process server; RDP end-to-end tests run against a local
