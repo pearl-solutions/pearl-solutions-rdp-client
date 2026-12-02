@@ -143,6 +143,21 @@ cargo run -p pearl-solutions-remote-client
 - `x64-windows-release` builds only the release variant of the native
   libraries, which halves the vcpkg build time.
 
+#### Local build folder
+
+```powershell
+.\scripts\build-windows.ps1
+```
+
+Builds the release binary and copies it with the vcpkg DLLs and their
+licence notices into `build\` at the root of the repository, to start
+`build\pearl-solutions-remote-client.exe` without setting `PATH`. The folder
+is updated in place (existing files replaced, other files kept) and is
+ignored by git: the script adds `/build` to `.gitignore` if the entry is
+missing. It refuses to run while the application is started from `build\`,
+because Windows locks the running exe and DLLs. `-OutDir` writes elsewhere
+(`.gitignore` is then left alone).
+
 #### Portable folder
 
 ```powershell
