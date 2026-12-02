@@ -1411,7 +1411,7 @@ impl RootView {
                                 },
                             ))),
                     );
-                modal("Close session", body.into_any_element(), theme::warning())
+                plain_modal("Close session", body.into_any_element())
             }
             Dialog::Transfer { export, path, .. } => {
                 let (title, hint, action) = if *export {
@@ -1858,7 +1858,18 @@ impl RootView {
     }
 }
 
+/// A dialog with a thin coloured strip at the top (accent, warning or
+/// danger colour).
 fn modal(title: &str, body: AnyElement, accent: gpui::Rgba) -> AnyElement {
+    modal_frame(title, body, Some(accent))
+}
+
+/// A dialog without the coloured strip.
+fn plain_modal(title: &str, body: AnyElement) -> AnyElement {
+    modal_frame(title, body, None)
+}
+
+fn modal_frame(title: &str, body: AnyElement, accent: Option<gpui::Rgba>) -> AnyElement {
     div()
         .absolute()
         .top_0()
@@ -1884,7 +1895,9 @@ fn modal(title: &str, body: AnyElement, accent: gpui::Rgba) -> AnyElement {
                 .text_color(theme::text())
                 // Thin accent strip: blue for regular dialogs, amber or
                 // red for warnings and security decisions.
-                .child(div().h(px(3.0)).w_full().bg(accent))
+                .when_some(accent, |frame, accent| {
+                    frame.child(div().h(px(3.0)).w_full().bg(accent))
+                })
                 .child(
                     div()
                         .flex()
