@@ -145,7 +145,8 @@ max_files = 7
 
 Documentation: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md),
 [`docs/SECURITY.md`](docs/SECURITY.md), [`docs/BUILDING.md`](docs/BUILDING.md),
-[`docs/DEPENDENCIES.md`](docs/DEPENDENCIES.md), decisions in
+[`docs/DEPENDENCIES.md`](docs/DEPENDENCIES.md),
+[`docs/RELEASING.md`](docs/RELEASING.md) (publishing a version), decisions in
 [`docs/decisions/`](docs/decisions/).
 
 ## Verification status

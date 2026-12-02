@@ -182,6 +182,10 @@ archives.
 
 ### Publishing a release
 
+The full guide, from merged pull requests to the downloadable release
+(versioning, troubleshooting, what users download), is
+[`RELEASING.md`](RELEASING.md). In short:
+
 1. Merge the changes into `main` through pull requests (CI green).
 2. Set the new version in `[workspace.package]` of `Cargo.toml` (for
    example `0.2.0`; a pre-release is `0.2.0-rc.1`), update `Cargo.lock`
