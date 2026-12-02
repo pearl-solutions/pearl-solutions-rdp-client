@@ -4668,7 +4668,7 @@ dependencies = [
 
 [[package]]
 name = "pearl-application"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "pearl-credentials",
  "pearl-domain",
@@ -4694,7 +4694,7 @@ dependencies = [
 
 [[package]]
 name = "pearl-credentials"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "keyring",
  "pearl-domain",
@@ -4704,7 +4704,7 @@ dependencies = [
 
 [[package]]
 name = "pearl-domain"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -4716,7 +4716,7 @@ dependencies = [
 
 [[package]]
 name = "pearl-platform"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "objc2",
  "objc2-app-kit",
@@ -4727,7 +4727,7 @@ dependencies = [
 
 [[package]]
 name = "pearl-protocol-api"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "pearl-domain",
  "pearl-terminal-engine",
@@ -4737,7 +4737,7 @@ dependencies = [
 
 [[package]]
 name = "pearl-rdp-engine"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "pearl-domain",
  "pearl-protocol-api",
@@ -4750,7 +4750,7 @@ dependencies = [
 
 [[package]]
 name = "pearl-rdp-ffi"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "bindgen 0.72.1",
  "pkg-config",
@@ -4760,7 +4760,7 @@ dependencies = [
 
 [[package]]
 name = "pearl-session-manager"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "pearl-domain",
  "pearl-protocol-api",
@@ -4774,7 +4774,7 @@ dependencies = [
 
 [[package]]
 name = "pearl-sftp-engine"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "pearl-protocol-api",
  "russh-sftp",
@@ -4786,7 +4786,7 @@ dependencies = [
 
 [[package]]
 name = "pearl-solutions-remote-client"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "directories",
@@ -4805,7 +4805,7 @@ dependencies = [
 
 [[package]]
 name = "pearl-ssh-engine"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "pearl-domain",
  "pearl-protocol-api",
@@ -4821,7 +4821,7 @@ dependencies = [
 
 [[package]]
 name = "pearl-storage"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "pearl-domain",
  "rusqlite",
@@ -4836,14 +4836,14 @@ dependencies = [
 
 [[package]]
 name = "pearl-terminal-engine"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "alacritty_terminal",
 ]
 
 [[package]]
 name = "pearl-ui"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "gpui",
  "image",
