@@ -152,6 +152,7 @@ releases.
 |---|---|
 | "Release version" fails: `tag "vX" does not match the Cargo.toml version` | The tag points to a commit whose `Cargo.toml` has another version. Delete the tag (`git push --delete origin vX && git tag -d vX`), fix the version on `main`, tag again. |
 | One platform job fails | No release is created. Fix the cause, then use **Re-run failed jobs** on the same run, or delete and push the tag again once the fix is merged. |
+| A job is cancelled after a second with `The configuration '…' is not supported` | GitHub retired that runner image (this happened to `macos-14`). Change its `runs-on` in `.github/workflows/package.yml` to a label listed at https://github.com/actions/runner-images, merge, then delete and push the tag again. **Re-run** is not enough: it uses the workflow of the tagged commit, still with the old label. |
 | Re-run fails with `Release vX is already published` | Intended: published files are never changed. Release a new version. |
 | The release job fails with a gh error other than "release not found" | A GitHub API problem; nothing was created. Re-run the failed job. If it fails the same way on the first release of a tag, the gh CLI may have changed its "release not found" message: update the match in `.github/workflows/package.yml`. |
 | Two drafts for the same tag | Should not happen; delete the extra draft on the Releases page. |

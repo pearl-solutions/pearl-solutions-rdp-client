@@ -122,7 +122,10 @@ jobs:
   macos:
     name: macOS arm64
     needs: version
-    runs-on: macos-14
+    # macOS 15 on Apple Silicon (arm64). GitHub retires old images: a job
+    # cancelled at once with "The configuration '...' is not supported"
+    # needs a label listed at https://github.com/actions/runner-images.
+    runs-on: macos-15
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
