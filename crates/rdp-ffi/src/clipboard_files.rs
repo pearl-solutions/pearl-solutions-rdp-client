@@ -417,8 +417,10 @@ fn decode_record(record: &[u8]) -> Result<RemoteFile, FileListError> {
     let flags = read_u32(record, OFF_FLAGS);
     let attributes = read_u32(record, OFF_ATTRIBUTES);
     let units: Vec<u16> = record[OFF_NAME..OFF_NAME + 2 * NAME_UNITS]
-        .chunks_exact(2)
-        .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|pair| u16::from_le_bytes(*pair))
         .collect();
     // The name must be terminated inside its 260-unit field.
     let end = units
@@ -466,8 +468,10 @@ pub fn decode_file_list(data: &[u8]) -> Result<RemoteFileList, FileListError> {
         return Err(FileListError::Malformed);
     }
     let files = data[4..needed]
-        .chunks_exact(FILE_DESCRIPTOR_SIZE)
-        .map(decode_record)
+        .as_chunks::<FILE_DESCRIPTOR_SIZE>()
+        .0
+        .iter()
+        .map(|record| decode_record(record))
         .collect::<Result<Vec<_>, _>>()?;
     // Case-insensitive, as on Windows and macOS: two entries never map to
     // the same local path, and a file is never used as a folder.
@@ -1133,7 +1137,7 @@ mod tests {
         assert_eq!(decode_file_list(&short), Err(FileListError::Malformed));
         // A name without terminator.
         let mut unterminated = record("a", false, Some(1));
-        for unit in unterminated[OFF_NAME..].chunks_exact_mut(2) {
+        for unit in unterminated[OFF_NAME..].as_chunks_mut::<2>().0 {
             unit.copy_from_slice(&u16::from(b'a').to_le_bytes());
         }
         assert_eq!(
