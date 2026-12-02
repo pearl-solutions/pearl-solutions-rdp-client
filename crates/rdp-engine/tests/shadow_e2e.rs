@@ -13,8 +13,8 @@ use std::time::Duration;
 
 use domain::{FailureKind, RdpSecurityMode, SecretString, SessionId, SessionStatus};
 use protocol_api::{
-    BoxFuture, ClipboardText, EngineCommand, EngineContext, EngineEvent, FrameBuffer, RdpCertificate,
-    RdpInput, RenderSignal, SessionEngine, SshHostKey, TrustOutcome, TrustVerifier,
+    BoxFuture, ClipboardText, EngineCommand, EngineContext, EngineEvent, FileNotice, FrameBuffer,
+    RdpCertificate, RdpInput, RenderSignal, SessionEngine, SshHostKey, TrustOutcome, TrustVerifier,
 };
 use rdp_engine::{RdpChannelOptions, RdpConnectRequest, RdpEngine};
 use tokio::sync::mpsc;
@@ -219,6 +219,7 @@ async fn connects_with_every_optional_channel() {
         graphics_pipeline: true,
         audio: true,
         clipboard: true,
+        clipboard_files: true,
     };
     let mut run = start_with(&env, &env.password, verifier, channels);
     run.until_status(|s| *s == SessionStatus::Connected).await;
@@ -245,6 +246,48 @@ async fn connects_with_every_optional_channel() {
         .send(EngineCommand::Rdp(RdpInput::LocalClipboard(text)))
         .await
         .expect("send");
+    // Files are expanded off the engine thread and announced on the
+    // clipboard channel (the shadow server never pastes them).
+    let dir = tempfile::tempdir().expect("tempdir");
+    let file = dir.path().join("tool.exe");
+    std::fs::write(&file, b"MZ").expect("write");
+    run.commands
+        .send(EngineCommand::Rdp(RdpInput::LocalFiles(vec![file])))
+        .await
+        .expect("send");
+    tokio::time::timeout(WAIT, async {
+        loop {
+            match run.events.recv().await {
+                Some(EngineEvent::FileNotice(FileNotice::Offered { files: 1, bytes: 2 })) => return,
+                Some(EngineEvent::FileNotice(other)) => panic!("unexpected notice: {other:?}"),
+                Some(_) => {}
+                None => panic!("engine ended"),
+            }
+        }
+    })
+    .await
+    .expect("files offered");
+    // Saving with nothing on the server's clipboard fails cleanly.
+    run.commands
+        .send(EngineCommand::Rdp(RdpInput::SaveRemoteFiles(
+            dir.path().join("out"),
+        )))
+        .await
+        .expect("send");
+    tokio::time::timeout(WAIT, async {
+        loop {
+            match run.events.recv().await {
+                Some(EngineEvent::FileNotice(FileNotice::SaveFailed { saved, .. })) => {
+                    assert!(saved.is_empty());
+                    return;
+                }
+                Some(_) => {}
+                None => panic!("engine ended"),
+            }
+        }
+    })
+    .await
+    .expect("save refused");
     tokio::time::sleep(Duration::from_millis(300)).await;
     run.cancel.cancel();
     tokio::time::timeout(WAIT, run.task)

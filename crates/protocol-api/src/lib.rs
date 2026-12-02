@@ -14,6 +14,7 @@ pub mod frame;
 pub mod trust;
 
 use std::future::Future;
+use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -176,6 +177,102 @@ impl std::fmt::Debug for ClipboardText {
     }
 }
 
+/// Largest number of paths offered at once (files dropped on a session or
+/// copied in the file manager).
+pub const MAX_OFFERED_PATHS: usize = 4096;
+
+/// Files copied on the remote side (RDP file copy-paste, opt-in per
+/// profile). Names are validated by the engine (safe relative names);
+/// `Debug` does not print them.
+#[derive(Clone, PartialEq, Eq)]
+pub struct RemoteFilesSummary {
+    /// Top-level names, in order (what the user copied).
+    pub names: Vec<String>,
+    /// Number of regular files, folders' content included.
+    pub files: usize,
+    /// Total size of the files, when the server sent every size.
+    pub total_bytes: Option<u64>,
+}
+
+impl std::fmt::Debug for RemoteFilesSummary {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RemoteFilesSummary")
+            .field("items", &self.names.len())
+            .field("files", &self.files)
+            .field("total_bytes", &self.total_bytes)
+            .finish()
+    }
+}
+
+/// Progress of a copy of the remote side's files to this computer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct FileProgress {
+    /// Files written completely.
+    pub files_done: usize,
+    /// Files to write.
+    pub files_total: usize,
+    /// Bytes written.
+    pub bytes_done: u64,
+    /// Bytes to write (sizes known so far).
+    pub bytes_total: u64,
+}
+
+/// Outcome of a file copy-paste operation, reported once to the view.
+#[derive(Clone, PartialEq, Eq)]
+pub enum FileNotice {
+    /// Local files were put on the remote clipboard: the user can paste
+    /// them in the session.
+    Offered {
+        /// Regular files.
+        files: usize,
+        /// Total size.
+        bytes: u64,
+    },
+    /// Local files could not be offered.
+    OfferRejected(String),
+    /// The remote files were saved on this computer. `saved` holds the
+    /// top-level items created.
+    Saved {
+        /// Top-level items created.
+        saved: Vec<PathBuf>,
+        /// Regular files written.
+        files: usize,
+        /// Bytes written.
+        bytes: u64,
+    },
+    /// Saving the remote files stopped. Completed files are kept (`saved`).
+    SaveFailed {
+        /// Why it stopped.
+        reason: String,
+        /// Top-level items that exist on this computer.
+        saved: Vec<PathBuf>,
+        /// The user cancelled it.
+        cancelled: bool,
+    },
+}
+
+impl std::fmt::Debug for FileNotice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Paths are user data: only counts are printed.
+        match self {
+            FileNotice::Offered { files, bytes } => write!(f, "Offered({files} files, {bytes} bytes)"),
+            FileNotice::OfferRejected(reason) => write!(f, "OfferRejected({reason})"),
+            FileNotice::Saved { saved, files, bytes } => {
+                write!(f, "Saved({} items, {files} files, {bytes} bytes)", saved.len())
+            }
+            FileNotice::SaveFailed {
+                reason,
+                saved,
+                cancelled,
+            } => write!(
+                f,
+                "SaveFailed({reason}, {} items kept, cancelled: {cancelled})",
+                saved.len()
+            ),
+        }
+    }
+}
+
 /// RDP input event, in remote desktop coordinates.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RdpInput {
@@ -230,6 +327,16 @@ pub enum RdpInput {
     /// Ignored unless clipboard sharing is enabled for the session; only the
     /// latest offer is kept (no queue).
     LocalClipboard(ClipboardText),
+    /// Files and folders of the local machine (dropped on the session or
+    /// copied in the file manager), offered to the server's clipboard so
+    /// the user can paste them. Ignored unless file copy-paste is enabled;
+    /// at most [`MAX_OFFERED_PATHS`] paths; the latest offer wins.
+    LocalFiles(Vec<PathBuf>),
+    /// Copies the files on the server's clipboard into this local folder
+    /// (never overwriting anything).
+    SaveRemoteFiles(PathBuf),
+    /// Stops the copy started by [`RdpInput::SaveRemoteFiles`].
+    CancelFileTransfer,
 }
 
 /// Remote desktop size requested by an RDP view (dynamic resolution,
@@ -304,6 +411,15 @@ pub enum EngineEvent {
     /// Whether the connected engine shares clipboard text with the remote
     /// side. Views read the local clipboard only when it does.
     ClipboardSharing(bool),
+    /// Whether the connected engine copies files through the clipboard.
+    /// Views read local file lists only when it does.
+    FileClipboard(bool),
+    /// Files on the remote clipboard changed (`None`: no files any more).
+    RemoteFiles(Option<RemoteFilesSummary>),
+    /// Progress of the copy of remote files (`None`: no copy running).
+    FileProgress(Option<FileProgress>),
+    /// Outcome of a file operation, for the user.
+    FileNotice(FileNotice),
 }
 
 /// Runtime context handed to an engine.
@@ -411,6 +527,30 @@ mod tests {
         );
         assert!(ClipboardText::new("x".repeat(MAX_CLIPBOARD_TEXT_BYTES)).is_some());
         assert_eq!(ClipboardText::new("x".repeat(MAX_CLIPBOARD_TEXT_BYTES + 1)), None);
+    }
+
+    #[test]
+    fn file_events_never_print_names_or_paths() {
+        let summary = RemoteFilesSummary {
+            names: vec!["secret-report.pdf".into()],
+            files: 1,
+            total_bytes: Some(10),
+        };
+        let text = format!("{:?}", EngineEvent::RemoteFiles(Some(summary)));
+        assert!(!text.contains("secret"), "{text}");
+        let notice = FileNotice::Saved {
+            saved: vec![PathBuf::from("/home/secret-user/Downloads/a")],
+            files: 1,
+            bytes: 1,
+        };
+        let text = format!("{notice:?}");
+        assert!(!text.contains("secret"), "{text}");
+        let failed = FileNotice::SaveFailed {
+            reason: "interrupted".into(),
+            saved: vec![PathBuf::from("/secret")],
+            cancelled: false,
+        };
+        assert!(!format!("{failed:?}").contains("secret"));
     }
 
     #[test]

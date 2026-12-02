@@ -4,9 +4,10 @@
 //! * Imports are size-limited, strictly validated (unknown fields are
 //!   rejected) and never overwrite existing profiles: a conflicting
 //!   identifier is replaced by a fresh one.
-//! * Imported RDP profiles never enable a redirection: audio playback and
-//!   clipboard sharing are turned off and must be enabled again by the user
-//!   in the profile editor (ADR 0012). Exports keep the stored values.
+//! * Imported RDP profiles never enable a redirection: audio playback,
+//!   clipboard sharing and file copy-paste are turned off and must be
+//!   enabled again by the user in the profile editor (ADR 0012, ADR 0013).
+//!   Exports keep the stored values. Saved workspaces are not exported.
 
 use std::collections::HashSet;
 
@@ -280,12 +281,14 @@ mod tests {
                 graphics_pipeline: true,
                 audio: true,
                 clipboard: true,
+                clipboard_files: true,
                 ..RdpOptions::default()
             }),
         );
         let json = export(std::slice::from_ref(&rdp), &[]).expect("export");
         // The export keeps what the user configured.
         assert!(json.contains("\"clipboard\": true"));
+        assert!(json.contains("\"clipboard_files\": true"));
         let plan = plan_import(
             json.as_bytes(),
             &HashSet::new(),
@@ -299,6 +302,7 @@ mod tests {
         assert!(imported.graphics_pipeline);
         assert!(!imported.audio);
         assert!(!imported.clipboard);
+        assert!(!imported.clipboard_files);
     }
 
     #[test]

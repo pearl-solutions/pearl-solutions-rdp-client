@@ -177,6 +177,95 @@ async fn remote_clipboard_is_kept_once_for_the_view() {
 }
 
 #[tokio::test]
+async fn file_clipboard_state_and_notices_reach_the_view() {
+    use protocol_api::{FileNotice, RdpInput};
+    let mut h = Harness::new(SessionManagerConfig::default());
+    let factory = MockFactory::new(MockBehavior::Echo);
+    let id = h.open(&factory).expect("open");
+    h.wait_status(id, is_connected).await;
+    tokio::time::timeout(WAIT, async {
+        while h.manager.file_clipboard(id).is_none() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("file copy-paste reported");
+    assert_eq!(h.manager.file_clipboard(id), Some(FileClipboardStatus::default()));
+    assert!(h.manager.take_file_notices(id).is_empty());
+
+    let paths = vec![std::path::PathBuf::from("/tmp/a.exe")];
+    h.manager
+        .send(id, EngineCommand::Rdp(RdpInput::LocalFiles(paths)))
+        .expect("send");
+    tokio::time::timeout(WAIT, async {
+        while h.manager.file_clipboard(id).and_then(|s| s.remote).is_none() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("remote files");
+    let remote = h
+        .manager
+        .file_clipboard(id)
+        .and_then(|s| s.remote)
+        .expect("remote");
+    assert_eq!(remote.names, vec!["a.exe".to_owned()]);
+    assert!(matches!(
+        h.manager.take_file_notices(id).as_slice(),
+        [FileNotice::Offered { files: 1, .. }]
+    ));
+    // Taken once.
+    assert!(h.manager.take_file_notices(id).is_empty());
+
+    // Notices are bounded: the oldest are dropped.
+    for _ in 0..(MAX_FILE_NOTICES + 3) {
+        h.manager
+            .send(id, EngineCommand::Rdp(RdpInput::SaveRemoteFiles("/tmp".into())))
+            .expect("send");
+    }
+    tokio::time::timeout(WAIT, async {
+        loop {
+            let pending = h
+                .manager
+                .inner
+                .sessions()
+                .get(&id)
+                .map_or(0, |e| e.file_notices.len());
+            if pending == MAX_FILE_NOTICES
+                && h.manager.file_clipboard(id).is_some_and(|s| s.progress.is_none())
+            {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("notices");
+    let notices = h.manager.take_file_notices(id);
+    assert_eq!(notices.len(), MAX_FILE_NOTICES);
+    assert!(notices.iter().all(|n| matches!(n, FileNotice::Saved { .. })));
+
+    // Nothing is reported once disconnected, and a reconnection starts
+    // without the previous state.
+    h.manager.disconnect(id).expect("disconnect");
+    h.wait_status(id, |s| *s == SessionStatus::Disconnected).await;
+    assert_eq!(h.manager.file_clipboard(id), None);
+    h.manager.reconnect(id).expect("reconnect");
+    h.wait_status(id, is_connected).await;
+    tokio::time::timeout(WAIT, async {
+        while h.manager.file_clipboard(id).is_none() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("file copy-paste reported again");
+    assert_eq!(h.manager.file_clipboard(id), Some(FileClipboardStatus::default()));
+    assert_eq!(h.manager.file_clipboard(SessionId::new()), None);
+    assert!(h.manager.take_file_notices(SessionId::new()).is_empty());
+}
+
+#[tokio::test]
 async fn remote_close_disconnects_and_explicit_reconnect_works() {
     let mut h = Harness::new(SessionManagerConfig::default());
     let factory = MockFactory::new(MockBehavior::Echo);

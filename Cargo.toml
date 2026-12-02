@@ -11,6 +11,7 @@ members = [
     "crates/rdp-engine",
     "crates/storage",
     "crates/credentials",
+    "crates/platform",
     "crates/application",
     "crates/ui",
     "crates/app",
@@ -25,6 +26,7 @@ default-members = [
     "crates/rdp-engine",
     "crates/storage",
     "crates/credentials",
+    "crates/platform",
     "crates/application",
 ]
 
@@ -46,6 +48,7 @@ rdp-ffi = { path = "crates/rdp-ffi", package = "rm-rdp-ffi" }
 rdp-engine = { path = "crates/rdp-engine", package = "rm-rdp-engine", default-features = false }
 storage = { path = "crates/storage", package = "rm-storage" }
 credentials = { path = "crates/credentials", package = "rm-credentials" }
+platform = { path = "crates/platform", package = "rm-platform" }
 application = { path = "crates/application", package = "rm-application", default-features = false }
 ui = { path = "crates/ui", package = "rm-ui" }
 

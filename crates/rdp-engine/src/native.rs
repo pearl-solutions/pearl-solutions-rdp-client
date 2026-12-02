@@ -1,19 +1,21 @@
 //! FreeRDP-backed implementation (feature `freerdp`).
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc as std_mpsc;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use domain::{FailureKind, RdpSecurityMode, SessionFailure, SessionId, SessionStatus};
 use protocol_api::{
-    ClipboardText, DisplaySize, EngineCommand, EngineContext, EngineEvent, MouseButton, RdpCertificate,
-    RdpInput, RenderSignal, SharedFrame, TrustOutcome, TrustVerifier,
+    ClipboardText, DisplaySize, EngineCommand, EngineContext, EngineEvent, FileNotice, FileProgress,
+    MAX_OFFERED_PATHS, MouseButton, RdpCertificate, RdpInput, RemoteFilesSummary, RenderSignal, SharedFrame,
+    TrustOutcome, TrustVerifier,
 };
 use rdp_ffi::{
     AbortHandle, CertificateInfo, ChannelOptions, ClientCallbacks, ClientConfig, ClipboardOffer,
-    ConnectError, DisplayLayout, DisplayOutcome, FrameUpdate, ProcessOutcome, RdpClient, SecurityMode,
-    WakeHandle,
+    ConnectError, DisplayLayout, DisplayOutcome, DownloadError, DownloadEvent, DownloadProgress, FrameUpdate,
+    LocalFileList, ProcessOutcome, RdpClient, RemoteFileList, SecurityMode, WakeHandle, collect_local_files,
 };
 use tokio::runtime::Handle;
 use tokio::sync::{mpsc, oneshot};
@@ -42,6 +44,21 @@ type ResizeSlot = Arc<Mutex<Option<DisplaySize>>>;
 /// bounded value).
 type ClipboardSlot = Arc<Mutex<Option<ClipboardText>>>;
 
+/// Latest local file list offered by the UI, already expanded (latest
+/// wins: an offer only replaces an older one).
+#[derive(Default)]
+struct FilesSlot {
+    /// Sequence number of the newest offer started.
+    started: AtomicU64,
+    /// Newest expanded offer, with its sequence number.
+    ready: Mutex<Option<(u64, LocalFileList)>>,
+}
+
+type SharedFilesSlot = Arc<FilesSlot>;
+
+/// Minimum interval between two progress events of a file copy.
+const PROGRESS_INTERVAL: Duration = Duration::from_millis(250);
+
 pub(crate) async fn run(engine: RdpEngine, mut ctx: EngineContext) {
     if !ctx.status(SessionStatus::Connecting).await {
         return;
@@ -52,6 +69,8 @@ pub(crate) async fn run(engine: RdpEngine, mut ctx: EngineContext) {
     let (input_tx, input_rx) = std_mpsc::sync_channel::<RdpInput>(INPUT_QUEUE_CAPACITY);
     let resize_slot = ResizeSlot::default();
     let clipboard_slot = ClipboardSlot::default();
+    let files_slot = SharedFilesSlot::default();
+    let files_enabled = engine.request.channels.clipboard && engine.request.channels.clipboard_files;
     let (done_tx, done_rx) = oneshot::channel::<()>();
 
     let thread = {
@@ -62,6 +81,7 @@ pub(crate) async fn run(engine: RdpEngine, mut ctx: EngineContext) {
         let session_id = ctx.session_id;
         let resize_slot = Arc::clone(&resize_slot);
         let clipboard_slot = Arc::clone(&clipboard_slot);
+        let files_slot = Arc::clone(&files_slot);
         std::thread::Builder::new()
             .name("rdp-session".to_owned())
             .spawn(move || {
@@ -69,6 +89,7 @@ pub(crate) async fn run(engine: RdpEngine, mut ctx: EngineContext) {
                     inputs: input_rx,
                     resize: resize_slot,
                     clipboard: clipboard_slot,
+                    files: files_slot,
                 };
                 thread_main(engine, session_id, events, channels, cancelled, cancel, controls);
                 let _ = done_tx.send(());
@@ -112,6 +133,11 @@ pub(crate) async fn run(engine: RdpEngine, mut ctx: EngineContext) {
                         wake.wake();
                     }
                 }
+                Some(EngineCommand::Rdp(RdpInput::LocalFiles(paths))) => {
+                    if files_enabled {
+                        offer_local_files(paths, &files_slot, &controls, &ctx.events, &cancel);
+                    }
+                }
                 Some(EngineCommand::Rdp(input)) => {
                     if input_tx.try_send(input).is_err() {
                         debug!(session = %ctx.session_id, "rdp input queue full; event dropped");
@@ -131,6 +157,52 @@ pub(crate) async fn run(engine: RdpEngine, mut ctx: EngineContext) {
             },
         }
     }
+}
+
+/// Expands dropped or copied local paths off the engine thread (folder
+/// walks are blocking I/O), then hands the list to the engine thread.
+fn offer_local_files(
+    paths: Vec<PathBuf>,
+    slot: &SharedFilesSlot,
+    controls: &Arc<Mutex<Controls>>,
+    events: &mpsc::Sender<EngineEvent>,
+    cancel: &CancellationToken,
+) {
+    let sequence = slot.started.fetch_add(1, Ordering::SeqCst) + 1;
+    let (slot, controls, events, cancel) = (
+        Arc::clone(slot),
+        Arc::clone(controls),
+        events.clone(),
+        cancel.clone(),
+    );
+    tokio::spawn(async move {
+        let result = if paths.len() > MAX_OFFERED_PATHS {
+            Err(rdp_ffi::LocalFilesError::TooMany)
+        } else {
+            tokio::task::spawn_blocking(move || collect_local_files(&paths))
+                .await
+                .unwrap_or(Err(rdp_ffi::LocalFilesError::Unreadable))
+        };
+        if cancel.is_cancelled() || slot.started.load(Ordering::SeqCst) != sequence {
+            // The session stopped, or a newer offer replaced this one.
+            return;
+        }
+        match result {
+            Ok(list) => {
+                *slot.ready.lock().unwrap_or_else(PoisonError::into_inner) = Some((sequence, list));
+                if let Some(wake) = &controls.lock().unwrap_or_else(PoisonError::into_inner).wake {
+                    wake.wake();
+                }
+            }
+            Err(err) => {
+                let _ = events
+                    .send(EngineEvent::FileNotice(FileNotice::OfferRejected(
+                        err.to_string(),
+                    )))
+                    .await;
+            }
+        }
+    });
 }
 
 struct Callbacks {
@@ -276,7 +348,7 @@ pub(crate) fn map_connect_error(err: &ConnectError) -> SessionFailure {
     SessionFailure::new(FailureKind::Protocol, name)
 }
 
-fn apply_input(client: &mut RdpClient, input: RdpInput) {
+fn apply_input(client: &mut RdpClient, input: RdpInput, events: &mpsc::Sender<EngineEvent>) {
     const DOWN: u16 = 0x8000;
     const MOVE: u16 = 0x0800;
     match input {
@@ -308,6 +380,95 @@ fn apply_input(client: &mut RdpClient, input: RdpInput) {
         // Normally routed through the clipboard slot by `run`.
         RdpInput::LocalClipboard(text) => {
             let _ = client.offer_clipboard_text(text.as_str());
+        }
+        // Routed through the files slot by `run` (expanded off-thread).
+        RdpInput::LocalFiles(_) => {}
+        RdpInput::SaveRemoteFiles(folder) => {
+            // Folder creation is blocking I/O on this (session) thread.
+            if let Err(err) = client.save_remote_files(&folder) {
+                let _ = events.blocking_send(EngineEvent::FileNotice(failure_notice(&err, Vec::new())));
+            }
+        }
+        RdpInput::CancelFileTransfer => client.cancel_file_download(),
+    }
+}
+
+fn failure_notice(error: &DownloadError, saved: Vec<PathBuf>) -> FileNotice {
+    FileNotice::SaveFailed {
+        reason: error.to_string(),
+        saved,
+        cancelled: *error == DownloadError::Cancelled,
+    }
+}
+
+fn file_progress(progress: DownloadProgress) -> FileProgress {
+    FileProgress {
+        files_done: progress.files_done,
+        files_total: progress.files_total,
+        bytes_done: progress.bytes_done,
+        bytes_total: progress.bytes_total,
+    }
+}
+
+/// What the view shows about the server's clipboard files (no paths).
+fn remote_summary(list: &RemoteFileList) -> RemoteFilesSummary {
+    RemoteFilesSummary {
+        names: list.top_level_names(),
+        files: list.file_count(),
+        total_bytes: list.total_bytes(),
+    }
+}
+
+/// Offers the latest expanded local file list to the server, if any.
+fn apply_local_files(client: &mut RdpClient, slot: &FilesSlot, events: &mpsc::Sender<EngineEvent>) {
+    let Some((_, list)) = slot.ready.lock().unwrap_or_else(PoisonError::into_inner).take() else {
+        return;
+    };
+    let (files, bytes) = (list.file_count(), list.total_bytes());
+    let notice = match client.offer_clipboard_files(list) {
+        ClipboardOffer::Announced | ClipboardOffer::Pending => FileNotice::Offered { files, bytes },
+        ClipboardOffer::Rejected => FileNotice::OfferRejected("there is nothing to copy".into()),
+        ClipboardOffer::Disabled => return,
+    };
+    debug!(files, bytes, "local files offered");
+    let _ = events.blocking_send(EngineEvent::FileNotice(notice));
+}
+
+/// Reports changes of the server's clipboard files and the progress of a
+/// copy (throttled; outcomes are always reported).
+fn forward_file_clipboard(
+    client: &mut RdpClient,
+    events: &mpsc::Sender<EngineEvent>,
+    last_progress: &mut Option<Instant>,
+) {
+    if let Some(files) = client.take_remote_files() {
+        let summary = files.as_ref().map(remote_summary);
+        let _ = events.blocking_send(EngineEvent::RemoteFiles(summary));
+    }
+    let Some(event) = client.take_download_event() else {
+        return;
+    };
+    match event {
+        DownloadEvent::Progress(progress) => {
+            let now = Instant::now();
+            if last_progress.is_none_or(|at| now.duration_since(at) >= PROGRESS_INTERVAL) {
+                *last_progress = Some(now);
+                let _ = events.blocking_send(EngineEvent::FileProgress(Some(file_progress(progress))));
+            }
+        }
+        DownloadEvent::Completed { saved, progress } => {
+            *last_progress = None;
+            let _ = events.blocking_send(EngineEvent::FileProgress(None));
+            let _ = events.blocking_send(EngineEvent::FileNotice(FileNotice::Saved {
+                saved,
+                files: progress.files_done,
+                bytes: progress.bytes_done,
+            }));
+        }
+        DownloadEvent::Failed { error, saved } => {
+            *last_progress = None;
+            let _ = events.blocking_send(EngineEvent::FileProgress(None));
+            let _ = events.blocking_send(EngineEvent::FileNotice(failure_notice(&error, saved)));
         }
     }
 }
@@ -352,6 +513,7 @@ fn channel_options(request: &RdpConnectRequest) -> ChannelOptions {
         graphics_pipeline: request.channels.graphics_pipeline,
         audio: request.channels.audio,
         clipboard: request.channels.clipboard,
+        clipboard_files: request.channels.clipboard && request.channels.clipboard_files,
     }
 }
 
@@ -364,6 +526,7 @@ struct ThreadChannels {
     inputs: std_mpsc::Receiver<RdpInput>,
     resize: ResizeSlot,
     clipboard: ClipboardSlot,
+    files: SharedFilesSlot,
 }
 
 /// Sends a debounced view size to the server once dynamic resolution is
@@ -476,9 +639,13 @@ fn thread_main(
         // already sees it.
         let _ = events.blocking_send(EngineEvent::ClipboardSharing(true));
     }
+    if client.options().files_enabled() {
+        let _ = events.blocking_send(EngineEvent::FileClipboard(true));
+    }
     send_status(&events, SessionStatus::Connected);
 
     let mut debouncer = ResizeDebouncer::default();
+    let mut last_progress = None;
     loop {
         if cancelled.load(Ordering::SeqCst) {
             break;
@@ -486,12 +653,14 @@ fn thread_main(
         // Before the input queue, so that a paste typed right after the
         // view got focus follows the clipboard announcement.
         apply_local_clipboard(&mut client, session_id, &channels.clipboard);
+        apply_local_files(&mut client, &channels.files, &events);
         while let Ok(input) = channels.inputs.try_recv() {
-            apply_input(&mut client, input);
+            apply_input(&mut client, input, &events);
         }
         apply_resize(&mut client, session_id, &channels.resize, &mut debouncer);
         let outcome = client.process(PROCESS_TIMEOUT_MS);
         forward_remote_clipboard(&mut client, session_id, &events);
+        forward_file_clipboard(&mut client, &events, &mut last_progress);
         match outcome {
             ProcessOutcome::Running => {}
             ProcessOutcome::Disconnected(reason) => {
@@ -552,6 +721,75 @@ mod tests {
     }
 
     #[test]
+    fn download_failures_become_notices() {
+        let cancelled = failure_notice(&DownloadError::Cancelled, vec![PathBuf::from("kept")]);
+        assert!(matches!(
+            cancelled,
+            FileNotice::SaveFailed { cancelled: true, ref saved, .. } if saved.len() == 1
+        ));
+        let interrupted = failure_notice(&DownloadError::Interrupted, Vec::new());
+        assert!(matches!(
+            interrupted,
+            FileNotice::SaveFailed { cancelled: false, .. }
+        ));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn local_file_offers_are_expanded_off_thread_and_latest_wins() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let first = dir.path().join("first.exe");
+        let second = dir.path().join("second.exe");
+        std::fs::write(&first, b"1").expect("write");
+        std::fs::write(&second, b"22").expect("write");
+        let slot = SharedFilesSlot::default();
+        let controls = Arc::new(Mutex::new(Controls::default()));
+        let (events, mut rx) = mpsc::channel(8);
+        let cancel = CancellationToken::new();
+        offer_local_files(vec![first], &slot, &controls, &events, &cancel);
+        offer_local_files(vec![second], &slot, &controls, &events, &cancel);
+        let list = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let Some((sequence, list)) = slot.ready.lock().expect("lock").take() {
+                    return (sequence, list);
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("expanded");
+        assert_eq!(list.0, 2, "only the newest offer is kept");
+        assert_eq!(list.1.total_bytes(), 2);
+
+        // Unreadable or oversized selections are reported, never offered.
+        offer_local_files(
+            vec![dir.path().join("missing")],
+            &slot,
+            &controls,
+            &events,
+            &cancel,
+        );
+        let too_many = vec![dir.path().join("x"); MAX_OFFERED_PATHS + 1];
+        let event = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+            .await
+            .expect("event")
+            .expect("open");
+        assert!(matches!(
+            event,
+            EngineEvent::FileNotice(FileNotice::OfferRejected(_))
+        ));
+        offer_local_files(too_many, &slot, &controls, &events, &cancel);
+        let event = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+            .await
+            .expect("event")
+            .expect("open");
+        assert!(matches!(
+            event,
+            EngineEvent::FileNotice(FileNotice::OfferRejected(_))
+        ));
+        assert!(slot.ready.lock().expect("lock").is_none());
+    }
+
+    #[test]
     fn channel_options_reach_the_client_config() {
         let request = RdpConnectRequest {
             host: String::new(),
@@ -568,6 +806,7 @@ mod tests {
                 graphics_pipeline: true,
                 audio: false,
                 clipboard: true,
+                clipboard_files: true,
             },
         };
         assert_eq!(
@@ -576,6 +815,7 @@ mod tests {
                 graphics_pipeline: true,
                 audio: false,
                 clipboard: true,
+                clipboard_files: true,
             }
         );
     }

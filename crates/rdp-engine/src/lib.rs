@@ -72,6 +72,9 @@ pub struct RdpChannelOptions {
     pub audio: bool,
     /// Plain-text clipboard in both directions.
     pub clipboard: bool,
+    /// Files through the clipboard in both directions (ADR 0013); only
+    /// effective with `clipboard`.
+    pub clipboard_files: bool,
 }
 
 impl From<&domain::RdpOptions> for RdpChannelOptions {
@@ -80,6 +83,7 @@ impl From<&domain::RdpOptions> for RdpChannelOptions {
             graphics_pipeline: options.graphics_pipeline,
             audio: options.audio,
             clipboard: options.clipboard,
+            clipboard_files: options.clipboard && options.clipboard_files,
         }
     }
 }
@@ -212,6 +216,7 @@ mod tests {
             graphics_pipeline: true,
             audio: false,
             clipboard: true,
+            clipboard_files: true,
             ..domain::RdpOptions::default()
         };
         assert_eq!(
@@ -220,8 +225,15 @@ mod tests {
                 graphics_pipeline: true,
                 audio: false,
                 clipboard: true,
+                clipboard_files: true,
             }
         );
+        // Files never travel without the clipboard.
+        let files_only = domain::RdpOptions {
+            clipboard_files: true,
+            ..domain::RdpOptions::default()
+        };
+        assert!(!RdpChannelOptions::from(&files_only).clipboard_files);
     }
 
     #[test]

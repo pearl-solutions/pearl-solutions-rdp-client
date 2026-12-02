@@ -36,6 +36,8 @@ pub(crate) struct RdpChannelChoice {
     pub(crate) graphics_pipeline: bool,
     pub(crate) audio: bool,
     pub(crate) clipboard: bool,
+    /// Only effective (and only shown as ticked) with `clipboard`.
+    pub(crate) clipboard_files: bool,
 }
 
 impl RdpChannelChoice {
@@ -44,6 +46,7 @@ impl RdpChannelChoice {
             graphics_pipeline: options.graphics_pipeline,
             audio: options.audio,
             clipboard: options.clipboard,
+            clipboard_files: options.clipboard && options.clipboard_files,
         }
     }
 
@@ -51,6 +54,7 @@ impl RdpChannelChoice {
         options.graphics_pipeline = self.graphics_pipeline;
         options.audio = self.audio;
         options.clipboard = self.clipboard;
+        options.clipboard_files = self.clipboard && self.clipboard_files;
     }
 }
 
@@ -61,8 +65,11 @@ const RDP_GRAPHICS_NOTE: &str =
 const RDP_AUDIO_LABEL: &str = "Play remote audio on this computer";
 const RDP_AUDIO_NOTE: &str = "Sound from the remote session plays here. Microphone, drives, printers and other devices are not shared.";
 const RDP_CLIPBOARD_LABEL: &str = "Share clipboard text";
-const RDP_CLIPBOARD_NOTE: &str = "Text only (up to 1 MiB), in both directions. Text you copy here is made \
-     available to the server when you return to this session. Files and images are not shared.";
+const RDP_CLIPBOARD_NOTE: &str = "Text (up to 1 MiB), in both directions. Text you copy here is made \
+     available to the server when you return to this session. Images are not shared.";
+const RDP_FILES_LABEL: &str = "Copy and paste files";
+const RDP_FILES_NOTE: &str = "Files you copy here or drop on the session can be pasted on the server; \
+     files copied there can be saved here. Needs clipboard text sharing.";
 
 /// Profile editor.
 pub struct ProfileEditor {
@@ -633,6 +640,25 @@ impl Render for ProfileEditor {
                         ),
                         RDP_CLIPBOARD_NOTE,
                     ))
+                    .child(option_row(
+                        checkbox(
+                            "rdp-clipboard-files",
+                            RDP_FILES_LABEL,
+                            self.rdp_channels.clipboard && self.rdp_channels.clipboard_files,
+                        )
+                        .when(!self.rdp_channels.clipboard, |s| s.opacity(0.5))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if this.rdp_channels.clipboard {
+                                this.rdp_channels.clipboard_files = !this.rdp_channels.clipboard_files;
+                            } else {
+                                // Ticking files turns text sharing on too.
+                                this.rdp_channels.clipboard = true;
+                                this.rdp_channels.clipboard_files = true;
+                            }
+                            cx.notify();
+                        })),
+                        RDP_FILES_NOTE,
+                    ))
                     .child(
                         div()
                             .text_xs()
@@ -741,16 +767,30 @@ mod tests {
             graphics_pipeline: true,
             audio: false,
             clipboard: true,
+            clipboard_files: true,
         };
         let mut options = RdpOptions::default();
         choice.apply(&mut options);
-        assert!(options.graphics_pipeline && !options.audio && options.clipboard);
+        assert!(options.graphics_pipeline && !options.audio && options.clipboard && options.clipboard_files);
         assert_eq!(RdpChannelChoice::from_options(&options), choice);
+        // Files never stay on without the clipboard.
+        let files_only = RdpChannelChoice {
+            clipboard_files: true,
+            ..RdpChannelChoice::default()
+        };
+        let mut options = RdpOptions::default();
+        files_only.apply(&mut options);
+        assert!(!options.clipboard_files);
     }
 
     #[test]
     fn option_descriptions_are_one_line() {
-        for note in [RDP_GRAPHICS_NOTE, RDP_AUDIO_NOTE, RDP_CLIPBOARD_NOTE] {
+        for note in [
+            RDP_GRAPHICS_NOTE,
+            RDP_AUDIO_NOTE,
+            RDP_CLIPBOARD_NOTE,
+            RDP_FILES_NOTE,
+        ] {
             assert!(!note.contains('\n'));
             assert!(note.len() < 200, "{note}");
         }

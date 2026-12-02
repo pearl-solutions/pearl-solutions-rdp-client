@@ -5,8 +5,8 @@ use std::sync::{Arc, Mutex};
 
 use domain::{FailureKind, SessionFailure, SessionStatus};
 use protocol_api::{
-    BoxFuture, EngineCommand, EngineContext, EngineEvent, EngineFactory, RdpInput, RenderSignal,
-    SessionEngine, SessionSurface,
+    BoxFuture, EngineCommand, EngineContext, EngineEvent, EngineFactory, FileNotice, FileProgress, RdpInput,
+    RemoteFilesSummary, RenderSignal, SessionEngine, SessionSurface,
 };
 use terminal_engine::TerminalEmulator;
 
@@ -144,6 +144,7 @@ impl SessionEngine for MockEngine {
                 panic!("mock engine panic");
             }
             let _ = ctx.events.send(EngineEvent::ClipboardSharing(true)).await;
+            let _ = ctx.events.send(EngineEvent::FileClipboard(true)).await;
             loop {
                 tokio::select! {
                     () = ctx.cancel.cancelled() => return,
@@ -169,6 +170,41 @@ impl SessionEngine for MockEngine {
                         // Echoes clipboard text as if copied on the server.
                         Some(EngineCommand::Rdp(RdpInput::LocalClipboard(text))) => {
                             let _ = ctx.events.send(EngineEvent::RemoteClipboard(text)).await;
+                        }
+                        // Offered files appear on the "server" clipboard.
+                        Some(EngineCommand::Rdp(RdpInput::LocalFiles(paths))) => {
+                            let names = paths
+                                .iter()
+                                .filter_map(|p| p.file_name().and_then(|n| n.to_str()).map(str::to_owned))
+                                .collect::<Vec<_>>();
+                            let notice = FileNotice::Offered {
+                                files: names.len(),
+                                bytes: 0,
+                            };
+                            let _ = ctx.events.send(EngineEvent::FileNotice(notice)).await;
+                            let summary = RemoteFilesSummary {
+                                files: names.len(),
+                                names,
+                                total_bytes: Some(0),
+                            };
+                            let _ = ctx.events.send(EngineEvent::RemoteFiles(Some(summary))).await;
+                        }
+                        // "Saves" the files into the folder itself.
+                        Some(EngineCommand::Rdp(RdpInput::SaveRemoteFiles(folder))) => {
+                            let progress = FileProgress {
+                                files_done: 0,
+                                files_total: 1,
+                                bytes_done: 0,
+                                bytes_total: 1,
+                            };
+                            let _ = ctx.events.send(EngineEvent::FileProgress(Some(progress))).await;
+                            let _ = ctx.events.send(EngineEvent::FileProgress(None)).await;
+                            let notice = FileNotice::Saved {
+                                saved: vec![folder],
+                                files: 1,
+                                bytes: 1,
+                            };
+                            let _ = ctx.events.send(EngineEvent::FileNotice(notice)).await;
                         }
                         Some(EngineCommand::Rdp(_) | EngineCommand::RdpResize(_)) => {}
                     }

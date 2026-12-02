@@ -13,7 +13,7 @@ use std::time::Duration;
 use credentials::{CredentialError, CredentialKey, CredentialStore};
 use domain::{
     ConnectionGroup, ConnectionOptions, ConnectionProfile, GroupId, ProfileDraft, ProfileId, Protocol,
-    SecretString, SessionId, SessionStatus, SshAuthMethod, ValidationError,
+    SavedWorkspace, SavedWorkspaceId, SecretString, SessionId, SessionStatus, SshAuthMethod, ValidationError,
 };
 use protocol_api::{FrameBuffer, RenderSignal, SessionSurface};
 use session_manager::{
@@ -124,13 +124,15 @@ pub enum SecretUpdate {
     Clear,
 }
 
-/// Profiles and groups.
+/// Profiles, groups and saved workspaces.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Catalog {
     /// Profiles sorted by name.
     pub profiles: Vec<ConnectionProfile>,
     /// Groups sorted by name.
     pub groups: Vec<ConnectionGroup>,
+    /// Saved workspaces sorted by name.
+    pub workspaces: Vec<SavedWorkspace>,
 }
 
 /// Result of an import.
@@ -331,12 +333,13 @@ impl Services {
 
     // ----- profiles -------------------------------------------------------
 
-    /// Loads profiles and groups.
+    /// Loads profiles, groups and saved workspaces.
     pub async fn load(&self) -> Result<Catalog, AppError> {
         self.blocking(|store| {
             Ok(Catalog {
                 profiles: store.list_profiles()?,
                 groups: store.list_groups()?,
+                workspaces: store.list_workspaces()?,
             })
         })
         .await
@@ -397,6 +400,22 @@ impl Services {
             warn!(profile = %id, %err, "could not delete saved secrets");
         }
         self.blocking(move |store| store.delete_profile(id)).await
+    }
+
+    /// Creates or replaces a saved workspace (name and connections).
+    /// Opening it later is an explicit action of the user; nothing connects
+    /// when it is saved or when the application starts.
+    pub async fn save_workspace(&self, workspace: SavedWorkspace) -> Result<(), AppError> {
+        let id = workspace.id;
+        self.blocking(move |store| store.upsert_workspace(&workspace))
+            .await?;
+        info!(workspace = %id, "workspace saved");
+        Ok(())
+    }
+
+    /// Deletes a saved workspace (never its connections or sessions).
+    pub async fn delete_workspace(&self, id: SavedWorkspaceId) -> Result<(), AppError> {
+        self.blocking(move |store| store.delete_workspace(id)).await
     }
 
     /// Creates or renames a group.

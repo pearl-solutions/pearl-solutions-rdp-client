@@ -568,3 +568,59 @@ async fn transfer_progress_always_ends() {
         total: Some(10 * 1024 * 1024),
     }));
 }
+
+#[tokio::test]
+async fn saved_workspaces_lifecycle() {
+    let (services, _events, _creds, _dir) = services();
+    let a = services
+        .save_profile(None, ssh_draft(22), SecretUpdate::Keep)
+        .await
+        .expect("save");
+    let b = services
+        .save_profile(None, ssh_draft(2222), SecretUpdate::Keep)
+        .await
+        .expect("save");
+    let mut workspace = SavedWorkspace::new("Lab", [b.id, a.id]);
+    services
+        .save_workspace(workspace.clone())
+        .await
+        .expect("save workspace");
+    assert_eq!(
+        services.load().await.expect("load").workspaces,
+        vec![workspace.clone()]
+    );
+    // Saving never opens a session.
+    assert!(services.sessions().is_empty());
+
+    workspace.profiles = vec![a.id];
+    services.save_workspace(workspace.clone()).await.expect("update");
+    assert_eq!(
+        services.load().await.expect("load").workspaces,
+        vec![workspace.clone()]
+    );
+
+    // Invalid or dangling workspaces are refused.
+    assert!(
+        services
+            .save_workspace(SavedWorkspace::new("", [a.id]))
+            .await
+            .is_err()
+    );
+    assert!(
+        services
+            .save_workspace(SavedWorkspace::new("Gone", [ProfileId::new()]))
+            .await
+            .is_err()
+    );
+
+    // Deleting its last connection removes the workspace.
+    services.delete_profile(a.id).await.expect("delete profile");
+    assert!(services.load().await.expect("load").workspaces.is_empty());
+
+    let other = SavedWorkspace::new("Other", [b.id]);
+    services.save_workspace(other.clone()).await.expect("save");
+    services.delete_workspace(other.id).await.expect("delete");
+    let catalog = services.load().await.expect("load");
+    assert!(catalog.workspaces.is_empty());
+    assert_eq!(catalog.profiles.len(), 1);
+}

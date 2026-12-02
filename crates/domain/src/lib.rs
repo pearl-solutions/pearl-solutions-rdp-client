@@ -7,13 +7,16 @@
 
 pub mod ids;
 pub mod profile;
+pub mod saved_workspace;
 pub mod secret;
 pub mod session;
 
-pub use ids::{GroupId, ProfileId, SessionId};
+pub use ids::{GroupId, ProfileId, SavedWorkspaceId, SessionId};
+pub use profile::MAX_WORKSPACE_ENTRIES;
 pub use profile::{
     ConnectionGroup, ConnectionOptions, ConnectionProfile, ProfileDraft, Protocol, RdpOptions,
     RdpSecurityMode, SshAuthMethod, SshOptions, ValidationError,
 };
+pub use saved_workspace::SavedWorkspace;
 pub use secret::SecretString;
 pub use session::{FailureKind, InvalidTransition, SessionFailure, SessionSnapshot, SessionStatus};

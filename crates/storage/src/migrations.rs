@@ -8,7 +8,7 @@ use time::format_description::well_known::Rfc3339;
 use crate::{Result, StorageError};
 
 /// Schema version written by this build.
-pub const CURRENT_SCHEMA_VERSION: i64 = 1;
+pub const CURRENT_SCHEMA_VERSION: i64 = 2;
 
 /// Ordered migrations; index `i` upgrades the schema to version `i + 1`.
 const MIGRATIONS: &[&str] = &[
@@ -58,6 +58,27 @@ const MIGRATIONS: &[&str] = &[
         key    TEXT PRIMARY KEY NOT NULL,
         value  TEXT NOT NULL
     );
+    ",
+    // Version 2: saved workspaces (named, ordered lists of profiles). An
+    // entry disappears with its profile; `Store::delete_profile` removes
+    // workspaces left without entries.
+    r"
+    CREATE TABLE saved_workspaces (
+        id          TEXT PRIMARY KEY NOT NULL,
+        name        TEXT NOT NULL,
+        created_at  TEXT NOT NULL,
+        updated_at  TEXT NOT NULL
+    );
+
+    CREATE TABLE saved_workspace_entries (
+        workspace_id  TEXT NOT NULL REFERENCES saved_workspaces(id) ON DELETE CASCADE,
+        position      INTEGER NOT NULL CHECK (position >= 0),
+        profile_id    TEXT NOT NULL REFERENCES connection_profiles(id) ON DELETE CASCADE,
+        PRIMARY KEY (workspace_id, position),
+        UNIQUE (workspace_id, profile_id)
+    );
+
+    CREATE INDEX saved_workspace_entries_profile ON saved_workspace_entries(profile_id);
     ",
 ];
 
