@@ -90,7 +90,7 @@ Option 2.
     Nothing is written until the user clicks "Save to Downloads". Saved
     items are then also put on the local clipboard where supported, so they
     can be pasted in the file manager.
-- `rm-platform` (new crate, planned in PLAN §4.3) reads and writes file
+- `pearl-platform` (new crate, planned in PLAN §4.3) reads and writes file
   lists on the system clipboard: `CF_HDROP` on Windows (`windows-sys`),
   file URLs on the general pasteboard on macOS (`objc2-app-kit`). Both
   crates were already in the dependency graph through GPUI. On Linux it

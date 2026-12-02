@@ -89,9 +89,9 @@ In the **Actions** tab, open the `Package` run for the tag. It runs:
    runs its packaging script (`scripts/package-*.{ps1,sh}`).
 3. **Draft GitHub release**, only if the three builds succeeded. It creates
    the draft release `v0.3.0` with:
-   - `remote-manager-0.3.0-windows-x86_64.zip`
-   - `remote-manager-0.3.0-linux-x86_64.tar.gz`
-   - `remote-manager-0.3.0-macos-arm64.zip`
+   - `pearl-solutions-remote-client-0.3.0-windows-x86_64.zip`
+   - `pearl-solutions-remote-client-0.3.0-linux-x86_64.tar.gz`
+   - `pearl-solutions-remote-client-0.3.0-macos-arm64.zip`
    - `SHA256SUMS.txt`
    - notes generated from the merged pull requests.
 
@@ -114,9 +114,24 @@ To ship new builds, release a new version.
 
 | Platform | File | Requirements and first launch |
 |---|---|---|
-| Windows 10/11 x64 | `…-windows-x86_64.zip` | Unzip and run `remote-manager.exe`; FreeRDP is included. The executable is not signed: SmartScreen warns ("More info" → "Run anyway"). |
-| macOS (Apple Silicon) | `…-macos-arm64.zip` | `brew install freerdp`, unzip, move `Remote Manager.app` to Applications. Not notarized: right-click → Open the first time. |
+| Windows 10/11 x64 | `…-windows-x86_64.zip` | Unzip and run `pearl-solutions-remote-client.exe`; FreeRDP is included. The executable is not signed: SmartScreen warns ("More info" → "Run anyway"). |
+| macOS (Apple Silicon) | `…-macos-arm64.zip` | `brew install freerdp`, unzip, move `Pearl Solutions Remote Client.app` to Applications. Not notarized: right-click → Open the first time. |
 | Linux x86_64 | `…-linux-x86_64.tar.gz` | Ubuntu 24.04 or newer (or equivalent) with the FreeRDP 3 libraries (on Ubuntu: `sudo apt install libfreerdp3-3 libfreerdp-client3-3 libwinpr3-3`); see the README inside the archive. |
+
+### Upgrading from Remote Manager
+
+The application was called Remote Manager in earlier versions. On first
+start, the new version moves its data (profiles, trusted hosts,
+workspaces, settings) and saved passwords to the new names. Users should
+then remove the former launchers so the old version is not started by
+mistake (it would start empty):
+
+- Linux: `rm ~/.local/bin/remote-manager ~/.local/share/applications/remote-manager.desktop`
+  and `find ~/.local/share/icons -name remote-manager.png -delete`.
+- macOS: move `Remote Manager.app` to the Trash. The first start of the new
+  app can ask for Keychain access to the saved passwords (once or twice per
+  password; "Always Allow" avoids repeated prompts).
+- Windows: delete the former `remote-manager-…` folder and its shortcuts.
 
 Users can check a download with:
 
@@ -125,7 +140,7 @@ sha256sum -c SHA256SUMS.txt --ignore-missing     # Linux
 shasum -a 256 -c SHA256SUMS.txt --ignore-missing # macOS
 ```
 
-On Windows: `Get-FileHash .\remote-manager-0.3.0-windows-x86_64.zip` and
+On Windows: `Get-FileHash .\pearl-solutions-remote-client-0.3.0-windows-x86_64.zip` and
 compare with the line in `SHA256SUMS.txt`.
 
 If the repository is private, only its members can see and download
@@ -149,9 +164,9 @@ as the workflow):
 
 | Platform | Command | Output |
 |---|---|---|
-| Windows | `.\scripts\package-windows.ps1` (FreeRDP from vcpkg, see `BUILDING.md`) | `dist\remote-manager-<version>-windows-x86_64.zip` |
-| Linux | `bash scripts/package-linux.sh` | `dist/remote-manager-<version>-linux-x86_64.tar.gz` |
-| macOS | `bash scripts/package-macos.sh` | `dist/remote-manager-<version>-macos-arm64.zip` |
+| Windows | `.\scripts\package-windows.ps1` (FreeRDP from vcpkg, see `BUILDING.md`) | `dist\pearl-solutions-remote-client-<version>-windows-x86_64.zip` |
+| Linux | `bash scripts/package-linux.sh` | `dist/pearl-solutions-remote-client-<version>-linux-x86_64.tar.gz` |
+| macOS | `bash scripts/package-macos.sh` | `dist/pearl-solutions-remote-client-<version>-macos-arm64.zip` |
 
 Each script builds in release mode for the machine it runs on; there is no
 cross-compilation.

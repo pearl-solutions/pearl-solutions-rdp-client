@@ -1,4 +1,4 @@
-# PLAN.md — Remote Manager
+# PLAN.md — Pearl Solutions Remote Client
 
 > Plan technique de référence pour un client desktop multi-protocoles, développé en Rust et GPUI.
 >
@@ -27,6 +27,10 @@ in `docs/decisions/` (ADR 0001–0014). Summary:
   new `platform` crate on Windows and macOS), saved workspaces (schema v2,
   opened explicitly, connections started in order), tab reordering by drag
   and drop.
+- **Product rename (ADR 0016):** Remote Manager became Pearl Solutions Remote
+  Client (binary `pearl-solutions-remote-client`, crates `pearl-*`); data
+  directories, saved passwords and profile exports of the former name are
+  migrated automatically.
 - **Release pipeline (ADR 0015):** a `v*` tag matching the `Cargo.toml`
   version builds the Windows, Linux and macOS portable archives and creates
   a draft GitHub release with SHA-256 sums; publishing stays a manual step.
@@ -315,7 +319,7 @@ Application
 ### 4.3 Workspace Cargo envisagé
 
 ```text
-remote-manager/
+pearl-solutions-remote-client/
 ├── Cargo.toml
 ├── Cargo.lock
 ├── rust-toolchain.toml

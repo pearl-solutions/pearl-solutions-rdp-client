@@ -1,5 +1,5 @@
 [package]
-name = "rm-rdp-ffi"
+name = "pearl-rdp-ffi"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

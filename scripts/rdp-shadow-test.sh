@@ -47,4 +47,4 @@ RM_RDP_TEST_REQUIRED=1 \
 RM_RDP_TEST_PORT="$port" \
 RM_RDP_TEST_USER="$user" \
 RM_RDP_TEST_PASSWORD="$password" \
-    cargo test -p rm-rdp-engine --test shadow_e2e -- --test-threads=1 "$@"
+    cargo test -p pearl-rdp-engine --test shadow_e2e -- --test-threads=1 "$@"

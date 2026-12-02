@@ -241,7 +241,7 @@ async fn connects_with_every_optional_channel() {
     })
     .await
     .expect("frames");
-    let text = ClipboardText::new("remote-manager e2e").expect("text");
+    let text = ClipboardText::new("pearl-solutions-remote-client e2e").expect("text");
     run.commands
         .send(EngineCommand::Rdp(RdpInput::LocalClipboard(text)))
         .await

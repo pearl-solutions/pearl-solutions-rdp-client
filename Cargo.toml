@@ -38,19 +38,19 @@ license = "MIT"
 publish = false
 
 [workspace.dependencies]
-domain = { path = "crates/domain", package = "rm-domain" }
-protocol-api = { path = "crates/protocol-api", package = "rm-protocol-api" }
-session-manager = { path = "crates/session-manager", package = "rm-session-manager" }
-terminal-engine = { path = "crates/terminal-engine", package = "rm-terminal-engine" }
-ssh-engine = { path = "crates/ssh-engine", package = "rm-ssh-engine" }
-sftp-engine = { path = "crates/sftp-engine", package = "rm-sftp-engine" }
-rdp-ffi = { path = "crates/rdp-ffi", package = "rm-rdp-ffi" }
-rdp-engine = { path = "crates/rdp-engine", package = "rm-rdp-engine", default-features = false }
-storage = { path = "crates/storage", package = "rm-storage" }
-credentials = { path = "crates/credentials", package = "rm-credentials" }
-platform = { path = "crates/platform", package = "rm-platform" }
-application = { path = "crates/application", package = "rm-application", default-features = false }
-ui = { path = "crates/ui", package = "rm-ui" }
+domain = { path = "crates/domain", package = "pearl-domain" }
+protocol-api = { path = "crates/protocol-api", package = "pearl-protocol-api" }
+session-manager = { path = "crates/session-manager", package = "pearl-session-manager" }
+terminal-engine = { path = "crates/terminal-engine", package = "pearl-terminal-engine" }
+ssh-engine = { path = "crates/ssh-engine", package = "pearl-ssh-engine" }
+sftp-engine = { path = "crates/sftp-engine", package = "pearl-sftp-engine" }
+rdp-ffi = { path = "crates/rdp-ffi", package = "pearl-rdp-ffi" }
+rdp-engine = { path = "crates/rdp-engine", package = "pearl-rdp-engine", default-features = false }
+storage = { path = "crates/storage", package = "pearl-storage" }
+credentials = { path = "crates/credentials", package = "pearl-credentials" }
+platform = { path = "crates/platform", package = "pearl-platform" }
+application = { path = "crates/application", package = "pearl-application", default-features = false }
+ui = { path = "crates/ui", package = "pearl-ui" }
 
 anyhow = "1.0"
 thiserror = "2.0"

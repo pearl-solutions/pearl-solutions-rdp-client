@@ -12,7 +12,7 @@
 use gpui::{App, KeyBinding, actions};
 
 actions!(
-    remote_manager,
+    remote_client,
     [
         /// Activates the next tab of the window.
         NextTab,
@@ -28,7 +28,7 @@ actions!(
 );
 
 /// Key context of the root view of a window.
-pub(crate) const ROOT_CONTEXT: &str = "RemoteManager";
+pub(crate) const ROOT_CONTEXT: &str = "RemoteClient";
 /// Key context around the content of a session (terminal or remote
 /// desktop), which captures the keyboard when focused.
 pub(crate) const SESSION_CONTEXT: &str = "RemoteSession";
@@ -36,7 +36,7 @@ pub(crate) const SESSION_CONTEXT: &str = "RemoteSession";
 pub(crate) const SEARCH_CONTEXT: &str = "ConnectionSearch";
 
 /// Context predicate of shortcuts that must not be taken from a session.
-const OUTSIDE_SESSIONS: &str = "RemoteManager && !RemoteSession";
+const OUTSIDE_SESSIONS: &str = "RemoteClient && !RemoteSession";
 
 /// Registers the window shortcuts.
 pub fn bind_keys(cx: &mut App) {

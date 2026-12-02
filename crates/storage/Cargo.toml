@@ -1,5 +1,5 @@
 [package]
-name = "rm-storage"
+name = "pearl-storage"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

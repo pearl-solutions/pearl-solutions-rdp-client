@@ -190,7 +190,7 @@ pub fn open_window(state: Entity<AppState>, cx: &mut App) -> Option<WindowId> {
                     ..Default::default()
                 }),
                 window_min_size: Some(MIN_WINDOW_SIZE),
-                app_id: Some("remote-manager".into()),
+                app_id: Some(brand::APP_ID.into()),
                 ..Default::default()
             },
             |window, cx| {
@@ -547,7 +547,7 @@ impl RootView {
             .read(cx)
             .services
             .downloads_dir()
-            .join("remote-manager-profiles.json")
+            .join(format!("{}-profiles.json", brand::APP_ID))
             .display()
             .to_string();
         let path = cx.new(|cx| TextInput::new(cx, "File path").with_text(default));
@@ -1164,7 +1164,7 @@ impl RootView {
                                     .text_xl()
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(theme::text())
-                                    .child(brand::PRODUCT),
+                                    .child(brand::PRODUCT_SHORT),
                             )
                             .child(
                                 div()
@@ -1423,7 +1423,7 @@ impl RootView {
                 } else {
                     (
                         "Import profiles",
-                        "Only Remote Manager JSON exports are accepted. Invalid entries are skipped; existing profiles are never overwritten.",
+                        "Only Pearl Solutions Remote Client JSON exports (including those of its former name, Remote Manager) are accepted. Invalid entries are skipped; existing profiles are never overwritten.",
                         "Import",
                     )
                 };
@@ -1769,7 +1769,11 @@ impl RootView {
                                 },
                             ))),
                     );
-                modal("Quit Remote Manager", body.into_any_element(), theme::warning())
+                modal(
+                    "Quit Pearl Solutions Remote Client",
+                    body.into_any_element(),
+                    theme::warning(),
+                )
             }
         }
     }

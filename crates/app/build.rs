@@ -1,5 +1,5 @@
 //! Windows only: embeds the application icon and the version information
-//! (Explorer "Details" tab) into `remote-manager.exe`.
+//! (Explorer "Details" tab) into `pearl-solutions-remote-client.exe`.
 //!
 //! GPUI loads the window and taskbar icon from resource ID 1 of the
 //! executable, so the icon must use that ID. GPUI's own resource file only
@@ -10,7 +10,7 @@ use std::fmt::Write as _;
 use std::path::PathBuf;
 
 const COMPANY: &str = "Pearl Solutions";
-const PRODUCT: &str = "Remote Manager";
+const PRODUCT: &str = "Pearl Solutions Remote Client";
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
@@ -51,8 +51,8 @@ BEGIN
       VALUE "CompanyName", "{COMPANY}"
       VALUE "FileDescription", "{PRODUCT}"
       VALUE "FileVersion", "{version}"
-      VALUE "InternalName", "remote-manager"
-      VALUE "OriginalFilename", "remote-manager.exe"
+      VALUE "InternalName", "pearl-solutions-remote-client"
+      VALUE "OriginalFilename", "pearl-solutions-remote-client.exe"
       VALUE "ProductName", "{PRODUCT}"
       VALUE "ProductVersion", "{version}"
       VALUE "LegalCopyright", "MIT License"
@@ -66,7 +66,8 @@ END
 "#
     );
 
-    let out = PathBuf::from(env::var("OUT_DIR").expect("set by cargo")).join("remote-manager.rc");
+    let out =
+        PathBuf::from(env::var("OUT_DIR").expect("set by cargo")).join("pearl-solutions-remote-client.rc");
     std::fs::write(&out, rc).unwrap_or_else(|err| panic!("cannot write {}: {err}", out.display()));
     if let Err(err) = embed_resource::compile(&out, embed_resource::NONE).manifest_required() {
         panic!("cannot embed the Windows resources (icon, version): {err}");

@@ -353,7 +353,7 @@ impl RootView {
                                     .text_sm()
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(theme::text())
-                                    .child(brand::PRODUCT),
+                                    .child(brand::PRODUCT_SHORT),
                             )
                             .child(div().text_xs().text_color(theme::muted()).child(brand::COMPANY)),
                     ),

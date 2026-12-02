@@ -22,9 +22,9 @@ licence list (`deny.toml`) and the RustSec advisories in CI.
 | uuid / time | 1.x / 0.3 | MIT OR Apache-2.0 | Identifiers, timestamps |
 | directories | 6 | MIT OR Apache-2.0 | Platform directories |
 | bindgen / pkg-config (build) | 0.72 / 0.3 | BSD-3-Clause / MIT OR Apache-2.0 | FreeRDP bindings |
-| embed-resource (build, `remote-manager`) | 3 | MIT | Windows icon and version resources; already in the graph through GPUI (its manifest) |
-| windows-sys (Windows, `rm-platform`) | 0.61 | MIT OR Apache-2.0 | File lists on the clipboard (`CF_HDROP`); already in the graph through GPUI |
-| objc2 / objc2-foundation / objc2-app-kit (macOS, `rm-platform`) | 0.6 / 0.3 / 0.3 | MIT / MIT / Zlib OR Apache-2.0 OR MIT | File URLs on the pasteboard; already in the graph through GPUI |
+| embed-resource (build, `pearl-solutions-remote-client`) | 3 | MIT | Windows icon and version resources; already in the graph through GPUI (its manifest) |
+| windows-sys (Windows, `pearl-platform`) | 0.61 | MIT OR Apache-2.0 | File lists on the clipboard (`CF_HDROP`); already in the graph through GPUI |
+| objc2 / objc2-foundation / objc2-app-kit (macOS, `pearl-platform`) | 0.6 / 0.3 / 0.3 | MIT / MIT / Zlib OR Apache-2.0 OR MIT | File URLs on the pasteboard; already in the graph through GPUI |
 
 `Cargo.lock` is committed and pins every transitive version.
 

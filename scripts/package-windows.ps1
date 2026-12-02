@@ -1,13 +1,13 @@
 <#
 .SYNOPSIS
     Builds the portable Windows version: a folder and a zip with
-    remote-manager.exe, the FreeRDP, WinPR and OpenSSL DLLs from vcpkg, and
+    pearl-solutions-remote-client.exe, the FreeRDP, WinPR and OpenSSL DLLs from vcpkg, and
     their licence notices.
 
 .DESCRIPTION
     Not an installer: no signing, no MSI, no Start menu entry (see PLAN.md
     section 12). Requires the toolchain described in docs/BUILDING.md.
-    Output: <OutDir>\remote-manager-<version>-windows-<arch>\ and the same
+    Output: <OutDir>\pearl-solutions-remote-client-<version>-windows-<arch>\ and the same
     name with .zip.
 
 .PARAMETER VcpkgInstalled
@@ -51,7 +51,7 @@ if (-not $match.Success) {
 }
 $version = $match.Groups[1].Value
 $arch = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'aarch64' } else { 'x86_64' }
-$name = "remote-manager-$version-windows-$arch"
+$name = "pearl-solutions-remote-client-$version-windows-$arch"
 $stage = Join-Path $OutDir $name
 $zip = "$stage.zip"
 
@@ -60,7 +60,7 @@ Push-Location $repo
 # into errors under 'Stop'; the exit code decides instead.
 $ErrorActionPreference = 'Continue'
 try {
-    cargo build --release -p remote-manager
+    cargo build --release -p pearl-solutions-remote-client
     if ($LASTEXITCODE -ne 0) { throw "cargo build failed ($LASTEXITCODE)." }
 } finally {
     Pop-Location
@@ -68,16 +68,16 @@ try {
 }
 
 # A running copy locks its exe and DLLs: refuse before deleting anything.
-$running = Get-Process remote-manager -ErrorAction SilentlyContinue |
+$running = Get-Process pearl-solutions-remote-client -ErrorAction SilentlyContinue |
     Where-Object { $_.Path -and $_.Path.StartsWith($stage, [StringComparison]::OrdinalIgnoreCase) }
 if ($running) {
-    throw "Remote Manager is running from $stage; close it and run the script again."
+    throw "Pearl Solutions Remote Client is running from $stage; close it and run the script again."
 }
 foreach ($old in @($stage, $zip)) {
     if (Test-Path $old) { Remove-Item -Recurse -Force $old }
 }
 New-Item -ItemType Directory -Force $stage | Out-Null
-Copy-Item (Join-Path $repo 'target\release\remote-manager.exe') $stage
+Copy-Item (Join-Path $repo 'target\release\pearl-solutions-remote-client.exe') $stage
 # Runtime DLLs of FreeRDP and its dependencies. pkgconf is a build tool that
 # may share the vcpkg triplet; it is not needed at run time.
 Get-ChildItem (Join-Path $bin '*.dll') |
@@ -95,7 +95,7 @@ Get-ChildItem (Join-Path $VcpkgInstalled 'share') -Directory |
             Copy-Item $notice (Join-Path $licences "$($_.Name).txt")
         }
     }
-Copy-Item (Join-Path $repo 'LICENSE') (Join-Path $licences 'remote-manager.txt')
+Copy-Item (Join-Path $repo 'LICENSE') (Join-Path $licences 'pearl-solutions-remote-client.txt')
 
 Compress-Archive -Path $stage -DestinationPath $zip -CompressionLevel Optimal -ErrorAction Stop
 

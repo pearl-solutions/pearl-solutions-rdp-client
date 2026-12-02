@@ -29,8 +29,8 @@ sudo apt-get install -y pkg-config clang libclang-dev cmake freerdp3-dev libdbus
 #### Portable folder
 
 `scripts/package-linux.sh` builds the release binary and writes
-`dist/remote-manager-<version>-linux-<arch>/` and a `.tar.gz` of it: the
-binary, `remote-manager.desktop`, the Pearl icons (hicolor sizes 32 to 512),
+`dist/pearl-solutions-remote-client-<version>-linux-<arch>/` and a `.tar.gz` of it: the
+binary, `pearl-solutions-remote-client.desktop`, the Pearl icons (hicolor sizes 32 to 512),
 the licence and a README with the per-user install commands. Shared
 libraries (FreeRDP 3, Vulkan, fontconfig, xkbcommon, X11/Wayland) are not
 bundled: the target system must provide them, so a build made on Ubuntu
@@ -40,10 +40,10 @@ script has not been run yet (written on Windows).
 ### Building without FreeRDP
 
 ```bash
-cargo build -p rm-application --no-default-features
+cargo build -p pearl-application --no-default-features
 ```
 
-The `rdp` feature of `remote-manager` and `rm-application` (enabled by default)
+The `rdp` feature of `pearl-solutions-remote-client` and `pearl-application` (enabled by default)
 links FreeRDP. Without it, RDP profiles can be edited but connecting reports
 "not supported".
 
@@ -73,20 +73,20 @@ rustup default stable
   `runtime_shaders` feature, which compiles the shaders when the app starts:
 
   ```bash
-  cargo build -p rm-ui -p remote-manager --release --features gpui/runtime_shaders
+  cargo build -p pearl-ui -p pearl-solutions-remote-client --release --features gpui/runtime_shaders
   cargo clippy --workspace --all-targets --features gpui/runtime_shaders -- -D warnings
   cargo test --workspace --features gpui/runtime_shaders
   ```
 
-  Then start `target/release/remote-manager`. `gpui` is not a direct
-  dependency of `remote-manager`, so `rm-ui` must be selected too for the
+  Then start `target/release/pearl-solutions-remote-client`. `gpui` is not a direct
+  dependency of `pearl-solutions-remote-client`, so `pearl-ui` must be selected too for the
   feature flag to apply. Only the `runtime_shaders` path
   was verified; the Xcode path was not.
 
 #### App bundle
 
-`scripts/package-macos.sh` builds `Remote Manager.app` and a zip of it in
-`dist/` (`remote-manager-<version>-macos-<arch>`), with the Pearl icon
+`scripts/package-macos.sh` builds `Pearl Solutions Remote Client.app` and a zip of it in
+`dist/` (`pearl-solutions-remote-client-<version>-macos-<arch>`), with the Pearl icon
 (`assets/brand/icon.icns`) and `assets/macos/Info.plist`.
 
 - `--runtime-shaders` builds with `gpui/runtime_shaders`. This is selected
@@ -100,7 +100,7 @@ rustup default stable
 - The bundle is ad-hoc signed and not notarized, so Gatekeeper warns on
   other Macs. This script has not been run on a Mac yet.
 
-Data directory: `~/Library/Application Support/com.PearlSolutions.RemoteManager/`
+Data directory: `~/Library/Application Support/com.PearlSolutions.RemoteClient/`
 (database, `logs/`, private FreeRDP directory).
 
 Not verified on macOS: real SSH/RDP connections, Keychain storage in a desktop
@@ -132,7 +132,7 @@ $env:PKG_CONFIG = "$v\tools\pkgconf\pkgconf.exe"
 $env:PKG_CONFIG_PATH = "$v\lib\pkgconfig"
 $env:LIBCLANG_PATH = "C:\Program Files\LLVM\bin"
 $env:Path = "$env:LOCALAPPDATA\bin\NASM;$v\bin;$env:Path"
-cargo run -p remote-manager
+cargo run -p pearl-solutions-remote-client
 ```
 
 - `$v\bin` must be on `PATH` at run time: it holds the FreeRDP, WinPR and
@@ -150,8 +150,8 @@ cargo run -p remote-manager
 ```
 
 The script builds the release binary and writes
-`dist\remote-manager-<version>-windows-x86_64\` and a zip of it:
-`remote-manager.exe` (Pearl icon and version information embedded by
+`dist\pearl-solutions-remote-client-<version>-windows-x86_64\` and a zip of it:
+`pearl-solutions-remote-client.exe` (Pearl icon and version information embedded by
 `crates/app/build.rs`), the vcpkg DLLs (FreeRDP, WinPR, OpenSSL, zlib,
 cJSON) and their licence notices in `licenses\`. Release builds open no
 console window; diagnostics go to the log files. Pass `-VcpkgInstalled` when
@@ -233,12 +233,12 @@ Linux folder. The colours of the interface are in `crates/ui/src/theme.rs`.
 ## Build and run
 
 ```bash
-cargo run -p remote-manager --release
+cargo run -p pearl-solutions-remote-client --release
 ```
 
-Data directory (Linux): `~/.local/share/remotemanager/` (database, logs,
-private FreeRDP directory). Configuration: `~/.config/remotemanager/config.toml`.
-Log filter override: `REMOTE_MANAGER_LOG=debug`.
+Data directory (Linux): `~/.local/share/remoteclient/` (database, logs,
+private FreeRDP directory). Configuration: `~/.config/remoteclient/config.toml`.
+Log filter override: `PEARL_REMOTE_CLIENT_LOG=debug`.
 
 ## Checks
 

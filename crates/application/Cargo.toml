@@ -1,5 +1,5 @@
 [package]
-name = "rm-application"
+name = "pearl-application"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

@@ -1,9 +1,11 @@
-//! Remote Manager entry point: paths, logging, storage, credential store,
-//! Tokio runtime and GPUI application.
+//! Pearl Solutions Remote Client entry point: paths, logging, storage,
+//! credential store, Tokio runtime and GPUI application.
 
 // Release builds on Windows are GUI applications: no console window opens
 // next to the main window. Diagnostics go to the log files.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
+mod legacy;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -11,7 +13,7 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result};
 use application::{AppConfig, AppPaths, Services, UiPrefs};
-use credentials::{CredentialStore, KeyringStore};
+use credentials::{CredentialStore, KeyringStore, MigratingStore};
 use storage::Store;
 use tracing_subscriber::EnvFilter;
 use tracing_subscriber::fmt::writer::MakeWriterExt;
@@ -19,7 +21,11 @@ use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 
 /// Environment variable overriding the log filter (e.g. `debug`).
-const LOG_ENV: &str = "REMOTE_MANAGER_LOG";
+const LOG_ENV: &str = "PEARL_REMOTE_CLIENT_LOG";
+/// Former name of [`LOG_ENV`] (Remote Manager), still honoured.
+const LEGACY_LOG_ENV: &str = "REMOTE_MANAGER_LOG";
+/// Prefix of the daily log files.
+const LOG_PREFIX: &str = "pearl-solutions-remote-client";
 
 struct Dirs {
     config: PathBuf,
@@ -27,21 +33,57 @@ struct Dirs {
     logs: PathBuf,
     freerdp: PathBuf,
     downloads: PathBuf,
+    /// Moves of former directories, logged once logging works.
+    adoptions: Vec<(&'static str, legacy::Adoption)>,
 }
 
 fn dirs() -> Result<Dirs> {
-    let project = directories::ProjectDirs::from("com", "PearlSolutions", "RemoteManager")
+    let project = directories::ProjectDirs::from("com", "PearlSolutions", "RemoteClient")
         .context("cannot determine the user directories (no home directory?)")?;
-    let data = project.data_local_dir().to_path_buf();
+    // Directories of the former product name (Remote Manager), adopted when
+    // the new ones do not exist yet (ADR 0016).
+    let former = directories::ProjectDirs::from("com", "PearlSolutions", "RemoteManager");
+    let mut adoptions = Vec::new();
+    let mut adopt = |what: &'static str, current: &Path, legacy: Option<&Path>| -> PathBuf {
+        let Some(legacy) = legacy else {
+            return current.to_path_buf();
+        };
+        let (dir, outcome) = legacy::adopt_legacy_dir(legacy, current);
+        if outcome != legacy::Adoption::Current {
+            adoptions.push((what, outcome));
+        }
+        dir
+    };
+    let data = adopt(
+        "data",
+        project.data_local_dir(),
+        former.as_ref().map(|f| f.data_local_dir()),
+    );
+    // On macOS the configuration and data directories are the same: it was
+    // adopted (or kept) once above, so follow that outcome.
+    let shared = former
+        .as_ref()
+        .is_some_and(|f| f.config_dir() == f.data_local_dir())
+        && project.config_dir() == project.data_local_dir();
+    let config = if shared {
+        data.clone()
+    } else {
+        adopt(
+            "configuration",
+            project.config_dir(),
+            former.as_ref().map(|f| f.config_dir()),
+        )
+    };
     let downloads = directories::UserDirs::new()
         .and_then(|u| u.download_dir().map(Path::to_path_buf))
         .unwrap_or_else(|| data.join("downloads"));
     Ok(Dirs {
-        config: project.config_dir().to_path_buf(),
+        config,
         logs: data.join("logs"),
         freerdp: data.join("freerdp"),
         data,
         downloads,
+        adoptions,
     })
 }
 
@@ -60,13 +102,14 @@ fn private_dir(path: &Path) -> Result<()> {
 fn init_logging(dirs: &Dirs, config: &AppConfig) -> Result<tracing_appender::non_blocking::WorkerGuard> {
     let appender = tracing_appender::rolling::Builder::new()
         .rotation(tracing_appender::rolling::Rotation::DAILY)
-        .filename_prefix("remote-manager")
+        .filename_prefix(LOG_PREFIX)
         .filename_suffix("log")
         .max_log_files(config.logging.max_files)
         .build(&dirs.logs)
         .context("cannot open the log directory")?;
     let (writer, guard) = tracing_appender::non_blocking(appender);
     let filter = std::env::var(LOG_ENV)
+        .or_else(|_| std::env::var(LEGACY_LOG_ENV))
         .ok()
         .and_then(|v| EnvFilter::try_new(v).ok())
         .or_else(|| EnvFilter::try_new(&config.logging.level).ok())
@@ -98,23 +141,43 @@ fn main() -> Result<()> {
     if let Some(err) = config_error {
         tracing::warn!(%err, "invalid configuration file; using defaults");
     }
+    for (what, outcome) in &dirs.adoptions {
+        match outcome {
+            legacy::Adoption::Moved => {
+                tracing::info!(
+                    directory = what,
+                    "moved the Remote Manager directory to its new name"
+                );
+            }
+            legacy::Adoption::KeptLegacy(kind) => tracing::warn!(
+                directory = what,
+                error = ?kind,
+                "could not rename the Remote Manager directory; using it in place"
+            ),
+            legacy::Adoption::Current => {}
+        }
+    }
     tracing::info!(
         version = env!("CARGO_PKG_VERSION"),
         rdp = rdp_engine::is_supported(),
         freerdp = ?rdp_engine::backend_version(),
-        "starting Remote Manager"
+        "starting Pearl Solutions Remote Client"
     );
 
     let store =
         Store::open(&dirs.data.join("profiles.sqlite3")).context("cannot open the profile database")?;
-    let credentials: Arc<dyn CredentialStore> = Arc::new(KeyringStore);
+    // Secrets saved under the former service name move on first use.
+    let credentials: Arc<dyn CredentialStore> = Arc::new(MigratingStore::new(
+        KeyringStore::new(credentials::SERVICE),
+        KeyringStore::new(credentials::LEGACY_SERVICE),
+    ));
 
     let worker_threads = std::thread::available_parallelism()
         .map(|n| n.get().clamp(2, 4))
         .unwrap_or(2);
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(worker_threads)
-        .thread_name("rm-worker")
+        .thread_name("pearl-worker")
         .enable_all()
         .build()
         .context("cannot start the async runtime")?;
@@ -146,6 +209,6 @@ fn main() -> Result<()> {
     // `shutdown_timeout` also lets a pending layout write finish.
     runtime.block_on(services.shutdown(Duration::from_secs(5)));
     runtime.shutdown_timeout(Duration::from_secs(2));
-    tracing::info!("Remote Manager stopped");
+    tracing::info!("Pearl Solutions Remote Client stopped");
     Ok(())
 }

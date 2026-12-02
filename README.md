@@ -1,4 +1,4 @@
-# Remote Manager
+# Pearl Solutions Remote Client
 
 Native desktop client for **RDP** and **SSH** sessions, written in Rust with
 [GPUI](https://www.gpui.rs/) for the interface, [russh](https://crates.io/crates/russh)
@@ -7,6 +7,10 @@ for SSH/SFTP and [FreeRDP 3](https://www.freerdp.com/) for RDP.
 Sessions are owned by a session manager, not by tabs: switching tabs, sending
 a session to the background, moving it to another window or closing a window
 never disconnects it. Closing a session is always an explicit action.
+
+> Formerly **Remote Manager**. Updating from it keeps profiles, trusted
+> hosts, workspaces, settings and saved passwords: they are moved to the new
+> names automatically on first start (ADR 0016).
 
 > Status: first implementation of the V1 scope described in [`PLAN.md`](PLAN.md).
 > Verified on Linux x86_64 only (see [Verification status](#verification-status)).
@@ -36,7 +40,7 @@ tunnels, jump hosts, automatic reconnection.
 sudo apt-get install -y pkg-config clang libclang-dev cmake freerdp3-dev libdbus-1-dev \
   libssl-dev libzstd-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
   libx11-xcb-dev libxcb1-dev libfontconfig-dev libvulkan-dev libasound2-dev
-cargo run -p remote-manager --release
+cargo run -p pearl-solutions-remote-client --release
 ```
 
 See [`docs/BUILDING.md`](docs/BUILDING.md) for details, other platforms and the
@@ -97,7 +101,7 @@ test procedure.
 
   `Ctrl+Tab`, `Ctrl+Shift+Tab` and `F11` are left to the focused terminal or
   remote desktop (remote applications use them); the `Ctrl+Alt` shortcuts are
-  handled by Remote Manager and are not sent to the remote side.
+  handled by Pearl Solutions Remote Client and are not sent to the remote side.
 - The layout is remembered across restarts: connections list shown or hidden,
   collapsed groups, and the main window size, position and maximized / full
   screen state (`ui-prefs.json` in the application data directory; it holds no
@@ -111,7 +115,7 @@ test procedure.
 - **Trusted hosts** lists and forgets trusted SSH keys and RDP certificates.
 
 Configuration (optional): `config.toml` in the platform configuration directory
-(`~/.config/remotemanager/` on Linux):
+(`~/.config/remoteclient/` on Linux):
 
 ```toml
 [limits]
@@ -120,7 +124,7 @@ prompt_timeout_secs = 300
 stop_timeout_secs = 5
 
 [logging]
-level = "info"   # or set REMOTE_MANAGER_LOG
+level = "info"   # or set PEARL_REMOTE_CLIENT_LOG
 max_files = 7
 ```
 
@@ -141,7 +145,7 @@ max_files = 7
 | `crates/platform` | Platform services GPUI lacks (file lists on the system clipboard, Windows/macOS) |
 | `crates/application` | Use cases, trust service, import/export, window/tab model |
 | `crates/ui` | GPUI presentation |
-| `crates/app` | `remote-manager` binary |
+| `crates/app` | `pearl-solutions-remote-client` binary |
 
 Documentation: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md),
 [`docs/SECURITY.md`](docs/SECURITY.md), [`docs/BUILDING.md`](docs/BUILDING.md),
