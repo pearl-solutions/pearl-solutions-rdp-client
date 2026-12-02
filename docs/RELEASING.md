@@ -39,6 +39,34 @@ Use [semantic versioning](https://semver.org/):
 The tag is always `v` followed by exactly that version: `v0.3.0`,
 `v0.3.0-rc.1`. The workflow refuses any other tag before building.
 
+## Quick way: the release script
+
+From an up-to-date `main` with a clean working tree:
+
+```powershell
+.\scripts\release.ps1 0.3.0          # Windows
+```
+
+```bash
+bash scripts/release.sh 0.3.0        # Linux, macOS
+```
+
+The script checks the version (semantic, not lower than the current one)
+and that the tag does not exist yet, shows what it will do and asks for
+confirmation. Then it sets the version in `Cargo.toml` and `Cargo.lock`,
+commits `chore: release 0.3.0` on `main`, tags `v0.3.0` and pushes `main`
+and the tag in one atomic push. The tag starts the `Package` workflow
+(step 4 below); the script prints the link to the runs.
+
+| Option (`.ps1` / `.sh`) | Effect |
+|---|---|
+| `-DryRun` / `--dry-run` | Checks and shows the plan; changes nothing |
+| `-Yes` / `--yes` | No confirmation question |
+| `-Retag` / `--retag` | The tag exists but its run failed: deletes it (locally and on GitHub) and tags the current `main` again. Same version only; never for a published release |
+
+The script commits directly on `main`. To go through a pull request
+instead, follow steps 2 and 3 by hand.
+
 ## Step by step
 
 ### 1. Merge the work into `main`
@@ -151,7 +179,7 @@ releases.
 | Symptom | Cause and fix |
 |---|---|
 | "Release version" fails: `tag "vX" does not match the Cargo.toml version` | The tag points to a commit whose `Cargo.toml` has another version. Delete the tag (`git push --delete origin vX && git tag -d vX`), fix the version on `main`, tag again. |
-| One platform job fails | No release is created. Fix the cause, then use **Re-run failed jobs** on the same run, or delete and push the tag again once the fix is merged. |
+| One platform job fails | No release is created. Fix the cause, then use **Re-run failed jobs** on the same run, or once the fix is merged, tag the new `main` again: `.\scripts\release.ps1 X.Y.Z -Retag` (or `bash scripts/release.sh X.Y.Z --retag`). |
 | A job is cancelled after a second with `The configuration '…' is not supported` | GitHub retired that runner image (this happened to `macos-14`). Change its `runs-on` in `.github/workflows/package.yml` to a label listed at https://github.com/actions/runner-images, merge, then delete and push the tag again. **Re-run** is not enough: it uses the workflow of the tagged commit, still with the old label. |
 | Re-run fails with `Release vX is already published` | Intended: published files are never changed. Release a new version. |
 | The release job fails with a gh error other than "release not found" | A GitHub API problem; nothing was created. Re-run the failed job. If it fails the same way on the first release of a tag, the gh CLI may have changed its "release not found" message: update the match in `.github/workflows/package.yml`. |
@@ -159,6 +187,11 @@ releases.
 | Notes are empty or incomplete | Notes list merged pull requests only; edit them by hand before publishing. |
 
 ## Building a version locally
+
+For a local build to start directly rather than an archive,
+`.\scripts\build-windows.ps1` (Windows) or `bash scripts/build.sh` (Linux,
+macOS) writes the application into `build/` (ignored by git); see
+`BUILDING.md`.
 
 To build an archive on your own machine instead of on GitHub (same scripts
 as the workflow):

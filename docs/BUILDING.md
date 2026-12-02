@@ -26,6 +26,14 @@ sudo apt-get install -y pkg-config clang libclang-dev cmake freerdp3-dev libdbus
   through D-Bus. Without it, saving a secret fails with an explicit error and
   passwords are asked at each connection.
 
+#### Local build folder
+
+`bash scripts/build.sh` builds the release binary into `build/` at the root
+of the repository (with the `.desktop` file, icons and licence) to start
+`build/pearl-solutions-remote-client` directly. The folder is updated in
+place and ignored by git: the script adds `/build` to `.gitignore` if the
+entry is missing. The same script builds the macOS bundle on a Mac.
+
 #### Portable folder
 
 `scripts/package-linux.sh` builds the release binary and writes
@@ -82,6 +90,13 @@ rustup default stable
   dependency of `pearl-solutions-remote-client`, so `pearl-ui` must be selected too for the
   feature flag to apply. Only the `runtime_shaders` path
   was verified; the Xcode path was not.
+
+#### Local build folder
+
+`bash scripts/build.sh` builds `build/Pearl Solutions Remote Client.app`
+(ad-hoc signed, FreeRDP from Homebrew) at the root of the repository, to
+start with `open`. Like on Linux, the folder is updated in place and listed
+in `.gitignore`; `--runtime-shaders` works as for `package-macos.sh`.
 
 #### App bundle
 
@@ -199,7 +214,9 @@ archives.
 
 The full guide, from merged pull requests to the downloadable release
 (versioning, troubleshooting, what users download), is
-[`RELEASING.md`](RELEASING.md). In short:
+[`RELEASING.md`](RELEASING.md). `scripts/release.ps1 X.Y.Z` (Windows) or
+`bash scripts/release.sh X.Y.Z` (Linux, macOS) does steps 2 and 3 from an
+up-to-date `main`. In short:
 
 1. Merge the changes into `main` through pull requests (CI green).
 2. Set the new version in `[workspace.package]` of `Cargo.toml` (for
