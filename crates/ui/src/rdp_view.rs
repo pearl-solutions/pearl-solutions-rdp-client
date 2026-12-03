@@ -44,8 +44,8 @@ use domain::SessionId;
 use gpui::{
     AnyElement, App, Bounds, ClipboardItem, Context, Corners, ExternalPaths, FocusHandle, Focusable,
     KeyDownEvent, KeyUpEvent, Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, Pixels, RenderImage, ScrollDelta, ScrollWheelEvent, SharedString, Window, canvas, div,
-    fill, point, prelude::*, px, size,
+    MouseUpEvent, Pixels, RenderImage, ScrollDelta, ScrollWheelEvent, SharedString, Subscription, Window,
+    WindowId, canvas, div, fill, point, prelude::*, px, size,
 };
 use platform::clipboard_files;
 use protocol_api::{
@@ -186,9 +186,13 @@ pub struct RdpView {
     frame_size: (u32, u32),
     target: Rc<Cell<Option<Bounds<Pixels>>>>,
     requested_size: Rc<Cell<Option<DisplaySize>>>,
+    /// Modifier keys held on the server, as last sent.
     modifiers: Modifiers,
     scancode_keys: HashSet<String>,
     was_focused: bool,
+    /// Window whose activation and focus changes are observed.
+    watched_window: Option<WindowId>,
+    window_subscriptions: Vec<Subscription>,
     /// Focused in the active window at the previous render.
     was_active: bool,
     /// Connection number that last shared its clipboard with this view.
@@ -261,6 +265,8 @@ impl RdpView {
             modifiers: Modifiers::default(),
             scancode_keys: HashSet::new(),
             was_focused: false,
+            watched_window: None,
+            window_subscriptions: Vec::new(),
             was_active: false,
             sharing_connection: None,
             local_check_pending: false,
@@ -549,6 +555,50 @@ impl RdpView {
         self.send(RdpInput::ReleaseAll);
     }
 
+    /// Modifier keys held on the server, as last sent.
+    #[cfg(test)]
+    pub(crate) fn held_modifiers(&self) -> Modifiers {
+        self.modifiers
+    }
+
+    /// Releases the keys held on the server when the window is deactivated
+    /// while the view has focus, or when the view loses focus: the key-up
+    /// of a key held at that moment (Alt+Tab, Ctrl+Tab...) goes to another
+    /// window or view, and the server would keep the key pressed (Alt+click
+    /// in a remote browser then downloads the link).
+    fn watch_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let id = window.window_handle().window_id();
+        if self.watched_window == Some(id) {
+            return;
+        }
+        self.watched_window = Some(id);
+        self.window_subscriptions = vec![
+            cx.observe_window_activation(window, |this, window, _| {
+                if !window.is_window_active() && this.focus_handle.is_focused(window) {
+                    this.release_all();
+                }
+            }),
+            cx.on_blur(&self.focus_handle, window, |this, _, _| this.release_all()),
+        ];
+    }
+
+    /// Presses or releases modifier keys on the server so that they match
+    /// `local`, the modifiers held on this machine. Called with the
+    /// modifiers of every key, button and wheel event as well, which
+    /// corrects a modifier change the view did not receive.
+    fn sync_modifiers(&mut self, local: Modifiers) {
+        for (name, down) in modifier_transitions(self.modifiers, local) {
+            if let Some(code) = scancode_for_key(name) {
+                self.send(RdpInput::Key {
+                    scancode: code.code,
+                    extended: code.extended,
+                    down,
+                });
+            }
+        }
+        self.modifiers = local;
+    }
+
     fn update_image(&mut self, window: &mut Window) {
         self.signal.clear();
         let frame = self.frame.lock().unwrap_or_else(PoisonError::into_inner);
@@ -594,6 +644,7 @@ impl RdpView {
 
     fn on_mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, _: &mut Context<Self>) {
         window.focus(&self.focus_handle);
+        self.sync_modifiers(event.modifiers);
         if let (Some(button), Some((x, y))) = (Self::button(event.button), self.remote_point(event.position))
         {
             self.send(RdpInput::MouseButton {
@@ -606,6 +657,7 @@ impl RdpView {
     }
 
     fn on_mouse_up(&mut self, event: &MouseUpEvent, _: &mut Window, _: &mut Context<Self>) {
+        self.sync_modifiers(event.modifiers);
         if let (Some(button), Some((x, y))) = (Self::button(event.button), self.remote_point(event.position))
         {
             self.send(RdpInput::MouseButton {
@@ -627,6 +679,7 @@ impl RdpView {
         let Some((x, y)) = self.remote_point(event.position) else {
             return;
         };
+        self.sync_modifiers(event.modifiers);
         let (dx, dy) = match event.delta {
             ScrollDelta::Lines(d) => (d.x * 120.0, d.y * 120.0),
             ScrollDelta::Pixels(d) => (f32::from(d.x) * 4.0, f32::from(d.y) * 4.0),
@@ -645,29 +698,12 @@ impl RdpView {
     }
 
     fn on_modifiers_changed(&mut self, event: &ModifiersChangedEvent, _: &mut Window, _: &mut Context<Self>) {
-        let new = event.modifiers;
-        let old = self.modifiers;
-        for (was, is, name) in [
-            (old.shift, new.shift, "shift"),
-            (old.control, new.control, "control"),
-            (old.alt, new.alt, "alt"),
-            (old.platform, new.platform, "platform"),
-        ] {
-            if was != is
-                && let Some(code) = scancode_for_key(name)
-            {
-                self.send(RdpInput::Key {
-                    scancode: code.code,
-                    extended: code.extended,
-                    down: is,
-                });
-            }
-        }
-        self.modifiers = new;
+        self.sync_modifiers(event.modifiers);
     }
 
     fn on_key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let keystroke = &event.keystroke;
+        self.sync_modifiers(keystroke.modifiers);
         let m = &keystroke.modifiers;
         let named = keystroke.key.chars().count() > 1;
         let use_scancode = named || m.control || m.alt || m.platform || keystroke.key_char.is_none();
@@ -697,6 +733,7 @@ impl RdpView {
     }
 
     fn on_key_up(&mut self, event: &KeyUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.sync_modifiers(event.keystroke.modifiers);
         if self.scancode_keys.remove(&event.keystroke.key)
             && let Some(code) = scancode_for_key(&event.keystroke.key)
         {
@@ -714,6 +751,22 @@ impl Focusable for RdpView {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus_handle.clone()
     }
+}
+
+/// Modifier keys to press (`true`) or release (`false`) on the server to go
+/// from `held` (held on the server) to `local` (held on this machine), as
+/// key names for [`scancode_for_key`].
+fn modifier_transitions(held: Modifiers, local: Modifiers) -> Vec<(&'static str, bool)> {
+    [
+        (held.shift, local.shift, "shift"),
+        (held.control, local.control, "control"),
+        (held.alt, local.alt, "alt"),
+        (held.platform, local.platform, "platform"),
+    ]
+    .into_iter()
+    .filter(|(was, is, _)| was != is)
+    .map(|(_, is, name)| (name, is))
+    .collect()
 }
 
 /// Remote desktop size matching a view of `bounds` on a display with the
@@ -760,6 +813,7 @@ fn fit(bounds: Bounds<Pixels>, (fw, fh): (u32, u32)) -> Bounds<Pixels> {
 impl Render for RdpView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.update_image(window);
+        self.watch_window(window, cx);
         let focused = self.focus_handle.is_focused(window);
         if self.was_focused && !focused {
             // Avoid stuck keys on the server when focus leaves the view.
@@ -967,5 +1021,37 @@ mod tests {
         assert_eq!(clipboard_offer(Some(String::new()), None), None);
         let huge = "x".repeat(protocol_api::MAX_CLIPBOARD_TEXT_BYTES + 1);
         assert_eq!(clipboard_offer(Some(huge), None), None);
+    }
+
+    #[test]
+    fn modifiers_are_synced_to_the_local_state() {
+        let none = Modifiers::default();
+        let alt = Modifiers {
+            alt: true,
+            ..Modifiers::default()
+        };
+        let ctrl_shift = Modifiers {
+            control: true,
+            shift: true,
+            ..Modifiers::default()
+        };
+        assert!(modifier_transitions(none, none).is_empty());
+        assert!(modifier_transitions(alt, alt).is_empty());
+        // A missed Alt release (Alt+Tab) is corrected by the next event.
+        assert_eq!(modifier_transitions(alt, none), vec![("alt", false)]);
+        assert_eq!(
+            modifier_transitions(alt, ctrl_shift),
+            vec![("shift", true), ("control", true), ("alt", false)]
+        );
+        // Every transition maps to a scancode.
+        for (name, _) in modifier_transitions(
+            none,
+            Modifiers {
+                platform: true,
+                ..ctrl_shift
+            },
+        ) {
+            assert!(scancode_for_key(name).is_some(), "{name}");
+        }
     }
 }

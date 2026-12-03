@@ -1294,7 +1294,9 @@ impl RootView {
                     )),
                 );
         }
-        modal(
+        // Red strip only for a changed key (possible interception); a
+        // first-seen key gets a plain dialog.
+        modal_frame(
             title,
             div()
                 .flex()
@@ -1303,11 +1305,7 @@ impl RootView {
                 .child(body)
                 .child(actions)
                 .into_any_element(),
-            if changed {
-                theme::danger()
-            } else {
-                theme::warning()
-            },
+            changed.then(theme::danger),
         )
     }
 
@@ -1607,7 +1605,7 @@ impl RootView {
                                 )),
                             ),
                     );
-                modal("Delete group", body.into_any_element(), theme::warning())
+                plain_modal("Delete group", body.into_any_element())
             }
             Dialog::WorkspaceName {
                 workspace,
@@ -1699,7 +1697,7 @@ impl RootView {
                                     }),
                                 )),
                         );
-                modal("Delete workspace", body.into_any_element(), theme::warning())
+                plain_modal("Delete workspace", body.into_any_element())
             }
             Dialog::DeleteProfile { id, name, sessions } => {
                 let id = *id;
@@ -1745,7 +1743,7 @@ impl RootView {
                                     }),
                                 )),
                         );
-                modal("Delete connection", body.into_any_element(), theme::warning())
+                plain_modal("Delete connection", body.into_any_element())
             }
             Dialog::Quit => {
                 let count = self.state.read(cx).open_session_count();
@@ -1769,11 +1767,7 @@ impl RootView {
                                 },
                             ))),
                     );
-                modal(
-                    "Quit Pearl Solutions Remote Client",
-                    body.into_any_element(),
-                    theme::warning(),
-                )
+                plain_modal("Quit Pearl Solutions Remote Client", body.into_any_element())
             }
         }
     }
@@ -1858,8 +1852,8 @@ impl RootView {
     }
 }
 
-/// A dialog with a thin coloured strip at the top (accent, warning or
-/// danger colour).
+/// A dialog with a thin coloured strip at the top (accent colour, or
+/// danger for a changed SSH host key).
 fn modal(title: &str, body: AnyElement, accent: gpui::Rgba) -> AnyElement {
     modal_frame(title, body, Some(accent))
 }
@@ -1893,8 +1887,8 @@ fn modal_frame(title: &str, body: AnyElement, accent: Option<gpui::Rgba>) -> Any
                 .border_color(theme::border())
                 .shadow_lg()
                 .text_color(theme::text())
-                // Thin accent strip: blue for regular dialogs, amber or
-                // red for warnings and security decisions.
+                // Thin strip: accent for regular dialogs, red for a changed
+                // SSH host key; confirmations have none.
                 .when_some(accent, |frame, accent| {
                     frame.child(div().h(px(3.0)).w_full().bg(accent))
                 })

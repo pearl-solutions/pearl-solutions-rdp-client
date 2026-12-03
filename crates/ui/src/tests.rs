@@ -1221,6 +1221,59 @@ fn rdp_view_offers_dropped_files_and_saves_remote_ones(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
+fn rdp_keys_are_released_when_the_window_or_the_view_loses_focus(cx: &mut TestAppContext) {
+    let (h, cx) = Harness::new(cx, "rdp-release-keys");
+    let frame = Arc::new(std::sync::Mutex::new(protocol_api::FrameBuffer::default()));
+    let signal = Arc::new(protocol_api::RenderSignal::default());
+    let services = h.services.clone();
+    // No session behind the view: inputs are dropped, only the state the
+    // view keeps of the server's keys is checked.
+    let (view, vcx) = cx.add_window_view(|_, cx| {
+        crate::rdp_view::RdpView::new(SessionId::new(), frame, signal, services, cx)
+    });
+    let alt = gpui::Modifiers {
+        alt: true,
+        ..gpui::Modifiers::default()
+    };
+    let activate = |vcx: &mut VisualTestContext| {
+        vcx.update(|window, _| window.activate_window());
+        vcx.run_until_parked();
+    };
+    let focus = |vcx: &mut VisualTestContext| {
+        let handle = view.read_with(vcx, |v, cx| v.focus_handle(cx));
+        vcx.update(|window, _| window.focus(&handle));
+        vcx.run_until_parked();
+    };
+
+    // Alt+Tab: Alt reaches the view, then the window is deactivated and the
+    // Alt release goes to another application.
+    activate(vcx);
+    focus(vcx);
+    vcx.simulate_modifiers_change(alt);
+    assert!(view.read_with(vcx, |v, _| v.held_modifiers().alt));
+    vcx.deactivate_window();
+    vcx.run_until_parked();
+    assert_eq!(
+        view.read_with(vcx, |v, _| v.held_modifiers()),
+        gpui::Modifiers::default()
+    );
+
+    // Focus moving to another view (another tab) releases them as well.
+    activate(vcx);
+    focus(vcx);
+    vcx.simulate_modifiers_change(alt);
+    assert!(view.read_with(vcx, |v, _| v.held_modifiers().alt));
+    let other = vcx.update(|_, cx| cx.focus_handle());
+    vcx.update(|window, _| window.focus(&other));
+    vcx.run_until_parked();
+    assert_eq!(
+        view.read_with(vcx, |v, _| v.held_modifiers()),
+        gpui::Modifiers::default()
+    );
+    h.shutdown();
+}
+
+#[gpui::test]
 fn dropping_files_on_a_session_without_file_copy_explains_why(cx: &mut TestAppContext) {
     let (h, cx) = Harness::new(cx, "rdp-files-off");
     let (state, root) = (h.state.clone(), h.root.clone());
