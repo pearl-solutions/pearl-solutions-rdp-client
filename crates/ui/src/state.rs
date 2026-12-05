@@ -54,6 +54,39 @@ pub enum NoticeLevel {
     Error,
 }
 
+/// Where an offered update stands (ADR 0018).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UpdatePhase {
+    /// Offered; nothing downloaded.
+    Offered,
+    /// Downloading and installing.
+    Installing {
+        /// Bytes received.
+        done: u64,
+        /// Archive size when known.
+        total: Option<u64>,
+    },
+    /// Installed; runs after a restart.
+    Installed,
+}
+
+/// A newer version offered to the user.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UpdateOffer {
+    /// Version.
+    pub version: String,
+    /// Release page (notes).
+    pub page_url: String,
+    /// This copy can install it itself.
+    pub installable: bool,
+    /// Progress.
+    pub phase: UpdatePhase,
+    /// Why the last install failed.
+    pub error: Option<String>,
+    /// Window to restart from once installed ("Install and restart").
+    pub restart_window: Option<WindowId>,
+}
+
 /// A message shown at the bottom of the window.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Notice {
@@ -125,6 +158,11 @@ pub struct AppState {
     pub transfers: HashMap<TransferId, TransferInfo>,
     /// Set when the last window asks to close while sessions are open.
     pub pending_quit_request: Option<WindowId>,
+    /// Newer version offered, if any.
+    pub update: Option<UpdateOffer>,
+    /// Set when an update is installed and the window should restart the
+    /// application (after confirmation if sessions are open).
+    pub pending_restart_request: Option<WindowId>,
     /// Collapsed sidebar groups (`None` = the "Ungrouped" section). Shared
     /// by every window and remembered across restarts; change it through
     /// [`AppState::toggle_group`] / [`AppState::expand_group`].
@@ -147,6 +185,8 @@ impl AppState {
             notices: Vec::new(),
             transfers: HashMap::new(),
             pending_quit_request: None,
+            update: None,
+            pending_restart_request: None,
             collapsed_groups: HashSet::new(),
             prefs: PrefsStore {
                 current: UiPrefs::default(),
@@ -465,8 +505,86 @@ impl AppState {
             AppEvent::TransferEnded(id) => {
                 self.transfers.remove(&id);
             }
+            AppEvent::UpdateAvailable {
+                version,
+                page_url,
+                installable,
+            } => {
+                self.update = Some(UpdateOffer {
+                    version,
+                    page_url,
+                    installable,
+                    phase: UpdatePhase::Offered,
+                    error: None,
+                    restart_window: None,
+                });
+            }
+            AppEvent::UpdateProgress { done, total } => {
+                if let Some(offer) = &mut self.update
+                    && matches!(offer.phase, UpdatePhase::Installing { .. })
+                {
+                    offer.phase = UpdatePhase::Installing { done, total };
+                }
+            }
+            AppEvent::UpdateInstalled { version } => {
+                let offer = self.update.get_or_insert_with(|| UpdateOffer {
+                    version: version.clone(),
+                    page_url: String::new(),
+                    installable: true,
+                    phase: UpdatePhase::Installed,
+                    error: None,
+                    restart_window: None,
+                });
+                offer.phase = UpdatePhase::Installed;
+                // "Install and restart": restart from the window that asked,
+                // or any window if it was closed meanwhile.
+                if let Some(window) = offer.restart_window.take() {
+                    let window = if self.windows.contains_key(&window) {
+                        Some(window)
+                    } else {
+                        self.windows.keys().next().copied()
+                    };
+                    self.pending_restart_request = window;
+                }
+            }
+            AppEvent::UpdateFailed { message } => {
+                if let Some(offer) = &mut self.update {
+                    offer.phase = UpdatePhase::Offered;
+                    offer.error = Some(message);
+                    offer.restart_window = None;
+                }
+            }
         }
         cx.notify();
+    }
+
+    /// Installs the offered update in the background; `window` restarts
+    /// the application once it is installed.
+    pub fn install_update(&mut self, window: WindowId, cx: &mut Context<Self>) {
+        let Some(offer) = &mut self.update else {
+            return;
+        };
+        if !offer.installable || offer.phase != UpdatePhase::Offered {
+            return;
+        }
+        offer.phase = UpdatePhase::Installing { done: 0, total: None };
+        offer.error = None;
+        offer.restart_window = Some(window);
+        self.services.install_update();
+        cx.notify();
+    }
+
+    /// Hides the update card ("Later"). An installed update still runs at
+    /// the next start; an install in progress keeps its card.
+    pub fn dismiss_update(&mut self, cx: &mut Context<Self>) {
+        if self
+            .update
+            .as_ref()
+            .is_some_and(|offer| !matches!(offer.phase, UpdatePhase::Installing { .. }))
+        {
+            self.update = None;
+            cx.notify();
+        }
     }
 
     /// Answers the current trust prompt.

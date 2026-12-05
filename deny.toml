@@ -35,6 +35,13 @@ allow = [
     "NCSA",
 ]
 
+# Mozilla's root certificate list as data. Pulled by
+# rustls-platform-verifier (through reqwest, the updater) only on wasm32 and
+# Android, never built for the shipped platforms; the licence is permissive.
+[[licenses.exceptions]]
+crate = "webpki-root-certs"
+allow = ["CDLA-Permissive-2.0"]
+
 [licenses.private]
 ignore = true
 

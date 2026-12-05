@@ -36,6 +36,7 @@ use crate::events::{APP_EVENT_CAPACITY, AppEvent, TransferId};
 use crate::factories::{RdpFactory, SshFactory, TypedSecrets};
 use crate::import_export::{self, ImportError};
 use crate::trust::{PromptId, TrustDecision, TrustHandle, TrustService};
+use crate::updates::UpdateService;
 
 /// Default terminal size before the view reports its real size.
 const INITIAL_COLS: u16 = 80;
@@ -169,6 +170,7 @@ struct Inner {
     sftp: tokio::sync::Mutex<HashMap<SessionId, Arc<SftpClient>>>,
     next_transfer: AtomicU64,
     shutdown: CancellationToken,
+    updates: UpdateService,
 }
 
 /// Application services. Cheap to clone.
@@ -238,6 +240,7 @@ impl Services {
                 sftp: tokio::sync::Mutex::new(HashMap::new()),
                 next_transfer: AtomicU64::new(1),
                 shutdown: CancellationToken::new(),
+                updates: UpdateService::new(config.updates.check_at_startup),
             }),
         };
 
@@ -269,6 +272,46 @@ impl Services {
     /// The Tokio runtime running the services.
     pub fn runtime(&self) -> &Handle {
         &self.inner.runtime
+    }
+
+    /// Removes what a previous update left and, unless turned off in the
+    /// configuration, checks GitHub for a newer release a few seconds
+    /// later ([`AppEvent::UpdateAvailable`], ADR 0018). Call once at start.
+    pub fn start_update_check(&self) {
+        let this = self.clone();
+        self.inner.runtime.spawn(async move {
+            let inner = &this.inner;
+            inner
+                .updates
+                .start(inner.app_events.clone(), inner.shutdown.clone())
+                .await;
+        });
+    }
+
+    /// Downloads, verifies and installs the available update in the
+    /// background ([`AppEvent::UpdateProgress`], then
+    /// [`AppEvent::UpdateInstalled`] or [`AppEvent::UpdateFailed`]).
+    pub fn install_update(&self) {
+        let this = self.clone();
+        self.inner.runtime.spawn(async move {
+            let inner = &this.inner;
+            inner
+                .updates
+                .install(inner.app_events.clone(), inner.shutdown.clone())
+                .await;
+        });
+    }
+
+    /// Asks for the installed update to be started after the application
+    /// shuts down. Returns `false` when no update is installed.
+    pub fn request_update_restart(&self) -> bool {
+        self.inner.updates.request_restart()
+    }
+
+    /// Starts the updated application if a restart was requested. Call
+    /// after [`Services::shutdown`].
+    pub fn restart_if_requested(&self) {
+        self.inner.updates.restart_if_requested();
     }
 
     async fn on_session_event(&self, event: &SessionEvent) {

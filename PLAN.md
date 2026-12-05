@@ -42,8 +42,9 @@ in `docs/decisions/` (ADR 0001–0014). Summary:
 - **Not done / not verified:** systematic tests on real Windows servers (the
   owner reports RDP connection and text clipboard working), Windows packaging
   (debug build verified, see `README.md`), installers and signing (§12), RDP
-  device redirections (audio playback, GFX and file copy-paste are opt-in
-  since ADR 0012/0013, not yet verified on a real server), RD Gateway, SSH agent
+  device redirections (audio playback, GFX and file copy-paste exist since
+  ADR 0012/0013, on for new profiles since ADR 0017, not yet verified on a
+  real server), RD Gateway, SSH agent
   and tunnels (phase 6), RDP process isolation (ADR 0003), performance
   benchmarks on reference machines (§7.3), on-screen rendering on a physical
   Linux display.
@@ -628,7 +629,7 @@ Ne pas prétendre protéger contre un poste déjà compromis ou un administrateu
 - Validation des certificats ; aucun mode « accepter tous les certificats » par défaut.
 - Afficher clairement les erreurs de certificat et les exceptions explicitement autorisées.
 - Pas de stockage d'identifiants RDP hors coffre-fort système.
-- Redirections de périphériques, lecteurs, presse-papiers et audio désactivées par défaut ou activées de manière explicite et visible.
+- Redirections de périphériques et lecteurs désactivées ; presse-papiers et audio visibles et désactivables par profil, activés pour les nouveaux profils (ADR 0017).
 - Vérifier les options de sécurité et les comportements par version de FreeRDP.
 
 ### 8.5 FFI et isolation

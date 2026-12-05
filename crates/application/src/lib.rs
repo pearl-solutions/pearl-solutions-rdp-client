@@ -13,6 +13,7 @@ pub mod import_export;
 pub mod services;
 pub mod trust;
 pub mod ui_prefs;
+mod updates;
 pub mod workspace;
 
 pub use config::AppConfig;

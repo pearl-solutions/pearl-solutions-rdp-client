@@ -25,6 +25,7 @@ sftp-engine.workspace = true
 rdp-engine = { workspace = true, default-features = false }
 storage.workspace = true
 credentials.workspace = true
+updater.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
 tracing.workspace = true

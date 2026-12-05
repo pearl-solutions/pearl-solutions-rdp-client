@@ -51,7 +51,7 @@ Instructions for AI coding agents and contributors working on this repository.
 - SSH host keys must be verified. A first-seen key requires explicit user confirmation; a changed known key must not be silently accepted.
 - Do not silently downgrade SSH algorithms or authentication security.
 - RDP certificate validation must be enabled. Never accept all certificates by default.
-- Keep RDP device, drive, audio, and clipboard redirection disabled unless the user explicitly enables the relevant capability.
+- Keep RDP device, drive, printer, smart-card, port, and microphone redirection disabled. Audio playback, the clipboard (text and files), and the graphics pipeline are per-profile options, on for new profiles by owner decision (ADR 0017); never enable them for imported profiles or behind the user's back.
 - Do not add insecure TLS settings, permissive host-key callbacks, hard-coded credentials, or security bypasses to make tests pass.
 - Validate imported profiles and all data received from remote systems. Apply size limits and reject malformed input safely.
 - Do not expose a local listening service or network endpoint unless it is required, documented, and explicitly enabled.

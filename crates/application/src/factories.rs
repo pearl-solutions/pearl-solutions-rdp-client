@@ -182,8 +182,8 @@ impl EngineFactory for RdpFactory {
                 security: options.security,
                 connect_timeout: Duration::from_secs(u64::from(options.connect_timeout_secs)),
                 config_dir,
-                // Opt-in channels exactly as stored in the profile (all off
-                // unless the user enabled them, ADR 0012).
+                // Optional channels exactly as stored in the profile
+                // (ADR 0012, defaults of new profiles in ADR 0017).
                 channels: RdpChannelOptions::from(&options),
             };
             let engine = RdpEngine::new(request, frame, signal, verifier, runtime);

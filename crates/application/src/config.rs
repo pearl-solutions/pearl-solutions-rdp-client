@@ -48,6 +48,22 @@ impl Default for Logging {
     }
 }
 
+/// Update options (ADR 0018).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Updates {
+    /// Ask GitHub for a newer release once per start.
+    pub check_at_startup: bool,
+}
+
+impl Default for Updates {
+    fn default() -> Self {
+        Self {
+            check_at_startup: true,
+        }
+    }
+}
+
 /// Application configuration.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -56,6 +72,8 @@ pub struct AppConfig {
     pub limits: Limits,
     /// Logging.
     pub logging: Logging,
+    /// Updates.
+    pub updates: Updates,
 }
 
 /// Configuration errors.
@@ -127,6 +145,26 @@ mod tests {
     #[test]
     fn empty_document_gives_defaults() {
         assert_eq!(AppConfig::parse("").expect("parse"), AppConfig::default());
+    }
+
+    #[test]
+    fn update_check_can_be_turned_off() {
+        assert!(AppConfig::default().updates.check_at_startup);
+        let config = AppConfig::parse(
+            "[updates]
+check_at_startup = false
+",
+        )
+        .expect("parse");
+        assert!(!config.updates.check_at_startup);
+        assert!(
+            AppConfig::parse(
+                "[updates]
+unknown = 1
+"
+            )
+            .is_err()
+        );
     }
 
     #[test]

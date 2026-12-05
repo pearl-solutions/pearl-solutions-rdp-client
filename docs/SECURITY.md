@@ -63,12 +63,13 @@ machine or a malicious local administrator.
   microphone redirection and the gateway are always disabled, whatever the
   profile says. Display Control (dynamic resolution, ADR 0011) is always
   enabled; it sends the requested desktop size and nothing else.
-- Opt-in per profile, all off by default and on only after the user ticks
-  them in the profile editor (ADR 0012, ADR 0013): the graphics pipeline,
-  playback of remote audio, a text clipboard in both directions, and file
-  copy-paste through the clipboard (requires the text clipboard). Imported
-  profiles never enable audio, clipboard or files; the user must enable them
-  again.
+- Per profile, ticked by default for new profiles (ADR 0012, ADR 0013,
+  ADR 0017): the graphics pipeline, playback of remote audio, a text
+  clipboard in both directions, and file copy-paste through the clipboard
+  (requires the text clipboard). Untick them in the profile editor for
+  servers that should not see the local clipboard. Profiles stored before
+  these options existed keep them off. Imported profiles never enable
+  audio, clipboard or files; the user must enable them again.
 - Audio playback makes FreeRDP load the device redirection channel (`rdpdr`;
   it is also loaded for the heartbeat/auto-detect PDUs even without audio).
   No device is ever announced: after FreeRDP loaded its channels the client
@@ -125,6 +126,26 @@ machine or a malicious local administrator.
 - Structured `tracing` logs in the data directory (daily rotation, bounded
   number of files). Logs carry session identifiers, protocol and failure
   categories, never host names, user names, secrets or terminal content.
+
+### Updates (ADR 0018)
+
+- At startup the application asks the GitHub API for the latest release of
+  its own repository, once. The request carries only the User-Agent
+  `pearl-solutions-remote-client/<version>`; no profile, host or user data
+  is sent. Turn it off with `[updates] check_at_startup = false`.
+- Only HTTPS, with system certificate verification, to `github.com`,
+  `api.github.com` and `*.githubusercontent.com` (also for redirects).
+  Answers are size-limited (API 1 MiB, checksums 64 KiB, archive 512 MiB);
+  drafts, pre-releases and non-semver tags are ignored.
+- Nothing is downloaded or installed without a click. The archive is checked
+  against the release's `SHA256SUMS.txt` before it is unpacked; entries
+  that escape the folder, links and special files are refused, and the
+  extracted size and entry count are capped.
+- Limit: the checksum file comes from the same release, so it detects
+  corruption, not a compromised GitHub account or release. Signed releases
+  (minisign) are the planned next step.
+- Development builds (run from `target/`) and unknown layouts never replace
+  themselves; they only link to the release page.
 
 ### Local files
 

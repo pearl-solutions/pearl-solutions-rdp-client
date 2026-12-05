@@ -25,6 +25,10 @@ licence list (`deny.toml`) and the RustSec advisories in CI.
 | embed-resource (build, `pearl-solutions-remote-client`) | 3 | MIT | Windows icon and version resources; already in the graph through GPUI (its manifest) |
 | windows-sys (Windows, `pearl-platform`) | 0.61 | MIT OR Apache-2.0 | File lists on the clipboard (`CF_HDROP`); already in the graph through GPUI |
 | objc2 / objc2-foundation / objc2-app-kit (macOS, `pearl-platform`) | 0.6 / 0.3 / 0.3 | MIT / MIT / Zlib OR Apache-2.0 OR MIT | File URLs on the pasteboard; already in the graph through GPUI |
+| reqwest (`pearl-updater`) | 0.13 | MIT OR Apache-2.0 | HTTPS requests to GitHub Releases (ADR 0018); rustls with aws-lc-rs and `rustls-platform-verifier` (system certificate store). hyper, rustls and aws-lc were already in the graph. Its Android/wasm32-only dependencies (`jni`, `webpki-root-certs`, CDLA-Permissive-2.0, exception in `deny.toml`) are never built for the shipped platforms |
+| zip (`pearl-updater`) | 9 | MIT | Windows and macOS release archives; deflate only (`flate2` with zlib-rs, already in the graph) |
+| tar / flate2 (`pearl-updater`) | 0.4 / 1 | MIT OR Apache-2.0 | Linux release archives; `tar` without its `xattr` feature |
+| semver / sha2 (`pearl-updater`) | 1 / 0.10 | MIT OR Apache-2.0 | Release versions; archive checksums (both already in the graph) |
 
 `Cargo.lock` is committed and pins every transitive version.
 

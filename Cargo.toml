@@ -14,6 +14,7 @@ members = [
     "crates/platform",
     "crates/application",
     "crates/ui",
+    "crates/updater",
     "crates/app",
 ]
 default-members = [
@@ -28,6 +29,7 @@ default-members = [
     "crates/credentials",
     "crates/platform",
     "crates/application",
+    "crates/updater",
 ]
 
 [workspace.package]
@@ -51,6 +53,7 @@ credentials = { path = "crates/credentials", package = "pearl-credentials" }
 platform = { path = "crates/platform", package = "pearl-platform" }
 application = { path = "crates/application", package = "pearl-application", default-features = false }
 ui = { path = "crates/ui", package = "pearl-ui" }
+updater = { path = "crates/updater", package = "pearl-updater" }
 
 anyhow = "1.0"
 thiserror = "2.0"

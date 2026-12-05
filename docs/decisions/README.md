@@ -20,3 +20,5 @@ Each record states context, options, decision, consequences, risks and date.
 | [0014](0014-saved-workspaces.md) | Saved workspaces (schema v2) opened explicitly, connections started one after the other; tab reordering by drag and drop |
 | [0015](0015-release-publication.md) | Tagged builds create a draft GitHub release with the three portable archives and SHA-256 sums; publication stays manual |
 | [0016](0016-product-rename.md) | Product renamed Pearl Solutions Remote Client; data directories, saved passwords and exports migrated automatically |
+| [0017](0017-rdp-sharing-on-by-default.md) | New RDP profiles have the graphics pipeline, audio, text clipboard and file copy-paste on; existing and imported profiles unchanged |
+| [0018](0018-auto-update.md) | Update check against GitHub Releases at startup (can be turned off); one-click install of the release archive after its SHA-256 check, then restart |

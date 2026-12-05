@@ -29,4 +29,30 @@ pub enum AppEvent {
     /// A file transfer ended (completed, failed or cancelled); its progress
     /// is no longer shown.
     TransferEnded(TransferId),
+    /// A newer release is published (ADR 0018).
+    UpdateAvailable {
+        /// Its version.
+        version: String,
+        /// Its page on GitHub (release notes).
+        page_url: String,
+        /// This copy can install it itself.
+        installable: bool,
+    },
+    /// Download progress of the update (throttled).
+    UpdateProgress {
+        /// Bytes received.
+        done: u64,
+        /// Archive size when known.
+        total: Option<u64>,
+    },
+    /// The update is installed; it runs after a restart.
+    UpdateInstalled {
+        /// Installed version.
+        version: String,
+    },
+    /// The update could not be installed; the running copy is unchanged.
+    UpdateFailed {
+        /// Reason, for the user.
+        message: String,
+    },
 }

@@ -15,6 +15,7 @@ crates/ssh-engine, sftp-engine, rdp-engine (+ rdp-ffi)   protocol engines
 crates/terminal-engine   VT state (alacritty_terminal)
 crates/storage, credentials   SQLite and OS credential store
 crates/platform       platform services GPUI lacks (file lists on the system clipboard)
+crates/updater        GitHub release check, download, checksum, extraction, self-install (ADR 0018)
 crates/domain         types and rules, no I/O
 ```
 

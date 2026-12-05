@@ -1221,6 +1221,86 @@ fn rdp_view_offers_dropped_files_and_saves_remote_ones(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
+fn update_card_follows_the_install_and_asks_before_closing_sessions(cx: &mut TestAppContext) {
+    use crate::state::UpdatePhase;
+    use application::AppEvent;
+
+    let (h, cx) = Harness::new(cx, "update-card");
+    let (state, root, window_id) = (h.state.clone(), h.root.clone(), h.window_id);
+    let event = |cx: &mut VisualTestContext, event: AppEvent| {
+        state.update(cx, |s, cx| s.on_app_event(event, cx));
+        cx.run_until_parked();
+    };
+    let phase = |cx: &mut VisualTestContext| state.read_with(cx, |s, _| s.update.clone().map(|u| u.phase));
+
+    event(
+        cx,
+        AppEvent::UpdateAvailable {
+            version: "9.0.0".into(),
+            page_url: "https://github.com/pearl-solutions/pearl-solutions-rdp-client/releases/tag/v9.0.0"
+                .into(),
+            installable: true,
+        },
+    );
+    assert_eq!(phase(cx), Some(UpdatePhase::Offered));
+
+    // "Install and restart": progress, then a failure keeps the offer with
+    // the reason, and "Later" is refused while installing.
+    state.update(cx, |s, cx| s.install_update(window_id, cx));
+    event(
+        cx,
+        AppEvent::UpdateProgress {
+            done: 512,
+            total: Some(1024),
+        },
+    );
+    assert_eq!(
+        phase(cx),
+        Some(UpdatePhase::Installing {
+            done: 512,
+            total: Some(1024)
+        })
+    );
+    state.update(cx, |s, cx| s.dismiss_update(cx));
+    assert!(phase(cx).is_some());
+    event(
+        cx,
+        AppEvent::UpdateFailed {
+            message: "the downloaded archive does not match its SHA-256 checksum".into(),
+        },
+    );
+    let offer = state.read_with(cx, |s, _| s.update.clone()).expect("offer kept");
+    assert_eq!(offer.phase, UpdatePhase::Offered);
+    assert!(offer.error.is_some_and(|e| e.contains("SHA-256")));
+
+    // With a session open, the installed update asks before restarting
+    // (restarting closes sessions); nothing quits on its own.
+    let profile = h.create_ssh_profile(cx, "saved-test-secret");
+    root.update(cx, |r, cx| r.connect(profile, cx));
+    let _session = h.wait_refused_session(cx);
+    state.update(cx, |s, cx| s.install_update(window_id, cx));
+    event(
+        cx,
+        AppEvent::UpdateInstalled {
+            version: "9.0.0".into(),
+        },
+    );
+    assert_eq!(phase(cx), Some(UpdatePhase::Installed));
+    assert!(root.read_with(cx, |r, _| matches!(r.dialog, Some(Dialog::RestartForUpdate))));
+    assert_eq!(state.read_with(cx, |s, _| s.sessions.len()), 1);
+
+    // "Later" closes the dialog and the card; the session stays.
+    root.update(cx, |r, cx| {
+        r.dialog = None;
+        cx.notify();
+    });
+    state.update(cx, |s, cx| s.dismiss_update(cx));
+    assert_eq!(phase(cx), None);
+    assert_eq!(state.read_with(cx, |s, _| s.sessions.len()), 1);
+    h.shutdown();
+}
+
+#[gpui::test]
 fn rdp_keys_are_released_when_the_window_or_the_view_loses_focus(cx: &mut TestAppContext) {
     let (h, cx) = Harness::new(cx, "rdp-release-keys");
     let frame = Arc::new(std::sync::Mutex::new(protocol_api::FrameBuffer::default()));

@@ -30,7 +30,7 @@ use storage::KnownHost;
 
 use crate::brand;
 use crate::profile_editor::{EditorEvent, ProfileEditor};
-use crate::state::{AppState, NoticeLevel, SessionView};
+use crate::state::{AppState, NoticeLevel, SessionView, UpdatePhase};
 use crate::text_input::{Submitted, TextInput};
 use crate::theme;
 use crate::widgets::{button, checkbox, danger_button, small_button, tooltip};
@@ -52,6 +52,8 @@ pub(crate) enum Dialog {
     },
     KnownHosts(Option<Vec<KnownHost>>),
     Quit,
+    /// Restart to finish an update while sessions are open.
+    RestartForUpdate,
     /// Creates (`group: None`) or renames a group.
     GroupName {
         group: Option<GroupId>,
@@ -342,6 +344,10 @@ impl RootView {
             if state.read(cx).pending_quit_request == Some(this.window_id) {
                 state.update(cx, |s, _| s.pending_quit_request = None);
                 this.dialog = Some(Dialog::Quit);
+            }
+            if state.read(cx).pending_restart_request == Some(this.window_id) {
+                state.update(cx, |s, _| s.pending_restart_request = None);
+                this.restart_for_update(cx);
             }
             cx.notify();
         });
@@ -658,6 +664,26 @@ impl RootView {
                 },
             );
         });
+    }
+
+    /// Restarts on the installed update: at once without open sessions,
+    /// otherwise after confirmation (it closes them).
+    pub(crate) fn restart_for_update(&mut self, cx: &mut Context<Self>) {
+        if self.state.read(cx).open_session_count() > 0 {
+            self.dialog = Some(Dialog::RestartForUpdate);
+            cx.notify();
+        } else {
+            self.restart_now(cx);
+        }
+    }
+
+    fn restart_now(&mut self, cx: &mut Context<Self>) {
+        self.dialog = None;
+        if self.state.read(cx).services.request_update_restart() {
+            self.quit_all(cx);
+        } else {
+            cx.notify();
+        }
     }
 
     pub(crate) fn quit_all(&mut self, cx: &mut Context<Self>) {
@@ -1769,6 +1795,30 @@ impl RootView {
                     );
                 plain_modal("Quit Pearl Solutions Remote Client", body.into_any_element())
             }
+            Dialog::RestartForUpdate => {
+                let count = self.state.read(cx).open_session_count();
+                let body = div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(div().text_sm().text_center().child(format!(
+                        "{count} session(s) are open. Restarting to finish the update closes all of them."
+                    )))
+                    .child(
+                        actions_row()
+                            .child(
+                                danger_button("restart-confirm", "Close all sessions and restart")
+                                    .on_click(cx.listener(|this, _, _, cx| this.restart_now(cx))),
+                            )
+                            .child(button("restart-later", "Later", false).on_click(cx.listener(
+                                |this, _, _, cx| {
+                                    this.dialog = None;
+                                    cx.notify();
+                                },
+                            ))),
+                    );
+                plain_modal("Restart to update", body.into_any_element())
+            }
         }
     }
 
@@ -1776,7 +1826,8 @@ impl RootView {
         let state = self.state.read(cx);
         let transfers: Vec<_> = state.transfers.values().cloned().collect();
         let notices = state.notices.clone();
-        if transfers.is_empty() && notices.is_empty() {
+        let update = self.render_update(cx);
+        if transfers.is_empty() && notices.is_empty() && update.is_none() {
             return None;
         }
         let mut column = div()
@@ -1786,7 +1837,8 @@ impl RootView {
             .w(px(380.0))
             .flex()
             .flex_col()
-            .gap_1();
+            .gap_1()
+            .children(update);
         for transfer in transfers {
             column = column.child(
                 div()
@@ -1849,6 +1901,98 @@ impl RootView {
             );
         }
         Some(column.into_any_element())
+    }
+}
+
+impl RootView {
+    /// Card offering a newer version (ADR 0018).
+    fn render_update(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let offer = self.state.read(cx).update.clone()?;
+        let (title, detail) = match offer.phase {
+            UpdatePhase::Offered => (
+                format!("Version {} is available.", offer.version),
+                offer.error.clone(),
+            ),
+            UpdatePhase::Installing { done, total } => (
+                format!("Downloading version {}…", offer.version),
+                Some(match total {
+                    Some(total) if total > 0 => format!("{}%", done.saturating_mul(100) / total),
+                    _ => format!("{} MiB", done / (1024 * 1024)),
+                }),
+            ),
+            UpdatePhase::Installed => (
+                format!("Version {} is installed.", offer.version),
+                Some("Restart to use it.".to_owned()),
+            ),
+        };
+        let mut actions = div().flex().flex_row().flex_wrap().justify_center().gap_2();
+        match offer.phase {
+            UpdatePhase::Offered => {
+                if offer.installable {
+                    let window = self.window_id;
+                    let label = if offer.error.is_some() {
+                        "Retry"
+                    } else {
+                        "Install and restart"
+                    };
+                    actions = actions.child(button("update-install", label, true).on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            this.state.update(cx, |s, cx| s.install_update(window, cx));
+                        },
+                    )));
+                }
+            }
+            UpdatePhase::Installing { .. } => {}
+            UpdatePhase::Installed => {
+                actions = actions.child(
+                    button("update-restart", "Restart now", true)
+                        .on_click(cx.listener(|this, _, _, cx| this.restart_for_update(cx))),
+                );
+            }
+        }
+        if !offer.page_url.is_empty() {
+            let url = offer.page_url.clone();
+            actions = actions.child(
+                button("update-notes", "Release notes", false).on_click(move |_, _, cx| cx.open_url(&url)),
+            );
+        }
+        if !matches!(offer.phase, UpdatePhase::Installing { .. }) {
+            actions = actions.child(button("update-later", "Later", false).on_click(cx.listener(
+                |this, _, _, cx| {
+                    this.state.update(cx, |s, cx| s.dismiss_update(cx));
+                },
+            )));
+        }
+        let failed = offer.error.is_some() && offer.phase == UpdatePhase::Offered;
+        Some(
+            div()
+                .id("update-card")
+                .flex()
+                .flex_col()
+                .gap_2()
+                .p_3()
+                .rounded_md()
+                .bg(theme::surface())
+                .border_1()
+                .border_color(if failed { theme::danger() } else { theme::border() })
+                .text_sm()
+                .text_color(theme::text())
+                .child(
+                    div()
+                        .text_center()
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .child(title),
+                )
+                .children(detail.map(|detail| {
+                    div()
+                        .text_xs()
+                        .text_center()
+                        .text_color(if failed { theme::danger() } else { theme::muted() })
+                        .child(detail)
+                }))
+                .child(actions)
+                .into_any_element(),
+        )
     }
 }
 

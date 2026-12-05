@@ -613,7 +613,7 @@ impl Render for ProfileEditor {
                         )
                         .child(field("Connect timeout (s)", self.timeout.clone()));
                 form = form
-                    .child(section("Optional features (off unless ticked)"))
+                    .child(section("Optional features"))
                     .child(option_row(
                         checkbox("rdp-gfx", RDP_GRAPHICS_LABEL, self.rdp_channels.graphics_pipeline)
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -760,9 +760,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn channel_choice_round_trips_and_defaults_off() {
+    fn channel_choice_round_trips_and_new_profiles_tick_everything() {
         let defaults = RdpChannelChoice::from_options(&RdpOptions::default());
-        assert_eq!(defaults, RdpChannelChoice::default());
+        assert_eq!(
+            defaults,
+            RdpChannelChoice {
+                graphics_pipeline: true,
+                audio: true,
+                clipboard: true,
+                clipboard_files: true,
+            }
+        );
         let choice = RdpChannelChoice {
             graphics_pipeline: true,
             audio: false,

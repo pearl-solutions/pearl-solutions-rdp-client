@@ -149,10 +149,10 @@ pub enum RdpSecurityMode {
 
 /// RDP-specific options.
 ///
-/// Every optional channel is off by default and must be enabled explicitly
-/// per profile (ADR 0012). Drive, printer, smart-card, serial and parallel
-/// port redirection are not implemented and are always disabled by the
-/// engine. The opt-in fields use `#[serde(default)]` so that options stored
+/// The optional channels are set per profile (ADR 0012); new profiles have
+/// them on (ADR 0017). Drive, printer, smart-card, serial and parallel port
+/// redirection are not implemented and are always disabled by the engine.
+/// The optional fields use `#[serde(default)]` so that options stored
 /// before they existed still load (as "off").
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -182,6 +182,11 @@ pub struct RdpOptions {
     pub clipboard_files: bool,
 }
 
+/// Options of a new RDP profile. The graphics pipeline, audio playback and
+/// the clipboard (text and files) are on (owner decision, ADR 0017); the
+/// user can turn each off per profile. Options missing from a stored
+/// profile (written before they existed) still load as off, so existing
+/// profiles keep their behaviour.
 impl Default for RdpOptions {
     fn default() -> Self {
         Self {
@@ -190,10 +195,10 @@ impl Default for RdpOptions {
             domain: None,
             security: RdpSecurityMode::Negotiate,
             connect_timeout_secs: 30,
-            graphics_pipeline: false,
-            audio: false,
-            clipboard: false,
-            clipboard_files: false,
+            graphics_pipeline: true,
+            audio: true,
+            clipboard: true,
+            clipboard_files: true,
         }
     }
 }
@@ -788,6 +793,7 @@ mod tests {
         let ConnectionOptions::Rdp(rdp) = &mut draft.options else {
             panic!("rdp options expected");
         };
+        rdp.clipboard = false;
         rdp.clipboard_files = true;
         assert_eq!(draft.validate(), Err(ValidationError::FilesWithoutClipboard));
         if let ConnectionOptions::Rdp(rdp) = &mut draft.options {
@@ -815,9 +821,13 @@ mod tests {
     }
 
     #[test]
-    fn rdp_opt_in_options_are_off_by_default() {
+    fn new_rdp_profiles_share_clipboard_audio_and_graphics() {
         let rdp = RdpOptions::default();
-        assert!(!rdp.graphics_pipeline && !rdp.audio && !rdp.clipboard && !rdp.clipboard_files);
+        assert!(rdp.graphics_pipeline && rdp.audio && rdp.clipboard && rdp.clipboard_files);
+        let ConnectionOptions::Rdp(rdp) = ProfileDraft::new(Protocol::Rdp).options else {
+            panic!("rdp options expected");
+        };
+        assert!(rdp.graphics_pipeline && rdp.audio && rdp.clipboard && rdp.clipboard_files);
     }
 
     #[test]

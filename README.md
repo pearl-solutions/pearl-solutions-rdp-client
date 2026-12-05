@@ -1,5 +1,7 @@
 # Pearl Solutions Remote Client
 
+![Pearl Solutions Remote Client: the connection list on the left and the welcome screen](docs/images/main-window.png)
+
 Native desktop client for **RDP** and **SSH** sessions, written in Rust with
 [GPUI](https://www.gpui.rs/) for the interface, [russh](https://crates.io/crates/russh)
 for SSH/SFTP and [FreeRDP 3](https://www.freerdp.com/) for RDP.
@@ -25,10 +27,11 @@ never disconnects it. Closing a session is always an explicit action.
 | Terminal | `alacritty_terminal` VT engine: UTF-8, 16/256/true colour, wide characters, bounded scrollback, selection/copy, bracketed paste, OSC 52 disabled |
 | SFTP | Browse, download (never overwrites, `.part` + rename), upload (never overwrites, also by drag and drop from the file explorer), create folder, rename, delete files and empty folders, hostile remote names filtered |
 | RDP | FreeRDP 3 on a dedicated thread per session, NLA/TLS (legacy RDP security disabled), certificate verification with explicit trust decisions, frame rendering, keyboard (scancodes + Unicode), mouse and wheel, server-side desktop resize, dynamic resolution following the window size (Display Control channel; servers without it keep the profile size, scaled to fit) |
-| RDP opt-in (per profile, off by default) | Graphics pipeline (RDP 8 GFX, software codecs, no H.264), playback of remote audio, text clipboard in both directions (1 MiB limit), file copy-paste through the clipboard in both directions (ADR 0013). Drives, printers, smart cards, ports and microphone are never redirected. Graphics, audio and files not yet verified against a real Windows server |
+| RDP options (per profile, on for new profiles, ADR 0017) | Graphics pipeline (RDP 8 GFX, software codecs, no H.264), playback of remote audio, text clipboard in both directions (1 MiB limit), file copy-paste through the clipboard in both directions (ADR 0013). Drives, printers, smart cards, ports and microphone are never redirected. Graphics, audio and files not yet verified against a real Windows server |
 | Sessions | Explicit connect / disconnect / reconnect / close, typed failures, bounded queues, background sessions, multiple windows, tabs reordered by drag and drop |
 | Workspaces | Save the tabs of a window under a name; open a workspace to show its open sessions and connect the others in order, one credential prompt at a time (ADR 0014) |
 | Import/export | Versioned JSON, strict validation, size limits, no secrets |
+| Updates | Checks GitHub Releases at startup (can be turned off); one click downloads the new version, verifies its SHA-256, installs it and restarts (ADR 0018). Install verified on Windows only |
 
 Not implemented in V1 (by design, see `PLAN.md`): RDP drive/printer/smart-card/port
 and microphone redirection, clipboard images, RD Gateway, SSH agent,
@@ -126,6 +129,9 @@ stop_timeout_secs = 5
 [logging]
 level = "info"   # or set PEARL_REMOTE_CLIENT_LOG
 max_files = 7
+
+[updates]
+check_at_startup = true   # false: never contact GitHub
 ```
 
 ## Repository layout
@@ -143,7 +149,8 @@ max_files = 7
 | `crates/storage` | SQLite storage and migrations |
 | `crates/credentials` | OS credential store |
 | `crates/platform` | Platform services GPUI lacks (file lists on the system clipboard, Windows/macOS) |
-| `crates/application` | Use cases, trust service, import/export, window/tab model |
+| `crates/application` | Use cases, trust service, import/export, window/tab model, update service |
+| `crates/updater` | Release check, download and checksum, archive extraction, self-install (ADR 0018) |
 | `crates/ui` | GPUI presentation |
 | `crates/app` | `pearl-solutions-remote-client` binary |
 

@@ -196,6 +196,9 @@ fn main() -> Result<()> {
         )
     };
 
+    // Leftovers of a previous update, then the update check (ADR 0018).
+    services.start_update_check();
+
     // Remembered window layout; a missing or invalid file gives defaults.
     let ui_prefs_path = UiPrefs::path_in(&dirs.data);
     let layout = ui::LayoutPrefs {
@@ -210,5 +213,7 @@ fn main() -> Result<()> {
     runtime.block_on(services.shutdown(Duration::from_secs(5)));
     runtime.shutdown_timeout(Duration::from_secs(2));
     tracing::info!("Pearl Solutions Remote Client stopped");
+    // "Restart now" after an update: start the new version last.
+    services.restart_if_requested();
     Ok(())
 }

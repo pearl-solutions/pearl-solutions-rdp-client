@@ -208,9 +208,25 @@ mod tests {
 
     #[test]
     fn channel_options_follow_the_profile() {
+        // New profiles open every optional channel; the engine's own
+        // default opens none.
         assert_eq!(
             RdpChannelOptions::from(&domain::RdpOptions::default()),
-            RdpChannelOptions::default()
+            RdpChannelOptions {
+                graphics_pipeline: true,
+                audio: true,
+                clipboard: true,
+                clipboard_files: true,
+            }
+        );
+        assert_eq!(
+            RdpChannelOptions::default(),
+            RdpChannelOptions {
+                graphics_pipeline: false,
+                audio: false,
+                clipboard: false,
+                clipboard_files: false,
+            }
         );
         let options = domain::RdpOptions {
             graphics_pipeline: true,
@@ -230,6 +246,7 @@ mod tests {
         );
         // Files never travel without the clipboard.
         let files_only = domain::RdpOptions {
+            clipboard: false,
             clipboard_files: true,
             ..domain::RdpOptions::default()
         };
