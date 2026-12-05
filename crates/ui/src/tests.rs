@@ -1372,3 +1372,28 @@ fn dropping_files_on_a_session_without_file_copy_explains_why(cx: &mut TestAppCo
     assert!(state.read_with(cx, |s, _| s.sessions.len()) == 1);
     h.shutdown();
 }
+
+#[gpui::test]
+fn connection_form_keeps_its_buttons_inside_in_a_short_window(cx: &mut TestAppContext) {
+    let (h, cx) = Harness::new(cx, "form-height");
+    h.root
+        .update(cx, |root, cx| root.new_profile(Protocol::Rdp, None, cx));
+    // The RDP form is taller than these windows and its option notes wrap:
+    // the form must hold all its content (it scrolls) instead of letting
+    // the buttons spill over its border, whatever the window width.
+    for window in [size(px(1000.0), px(600.0)), size(px(1800.0), px(700.0))] {
+        cx.simulate_resize(window);
+        cx.run_until_parked();
+        let form = cx.debug_bounds("profile-editor-form").expect("form drawn");
+        let actions = cx.debug_bounds("profile-editor-actions").expect("buttons drawn");
+        assert!(
+            form.size.height > window.height,
+            "the form keeps its full height: {form:?}"
+        );
+        assert!(
+            actions.bottom() <= form.bottom(),
+            "{window:?}: buttons {actions:?} outside the form {form:?}"
+        );
+    }
+    h.shutdown();
+}

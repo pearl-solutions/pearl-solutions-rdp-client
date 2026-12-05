@@ -447,11 +447,16 @@ impl Render for ProfileEditor {
         };
 
         let mut form = div()
+            .debug_selector(|| "profile-editor-form".into())
             .flex()
             .flex_col()
             .gap_3()
-            .w_full()
-            .max_w(px(640.0))
+            // A fixed width (the window is at least 720 px wide): with
+            // `w_full().max_w(..)` GPUI measures wrapped text at the full
+            // window width, so the form came out shorter than its content
+            // and the buttons spilled over its border.
+            .w(px(640.0))
+            .max_w_full()
             .p_6()
             .rounded_lg()
             .bg(theme::panel())
@@ -699,6 +704,7 @@ impl Render for ProfileEditor {
         }
 
         let mut actions = row()
+            .debug_selector(|| "profile-editor-actions".into())
             .items_center()
             .justify_center()
             .flex_wrap()
