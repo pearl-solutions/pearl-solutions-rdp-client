@@ -1,10 +1,72 @@
+<p align="center">
+  <a href="https://github.com/pearl-solutions/pearl-solutions-rdp-client/releases/latest"><img src="docs/images/banner.png" width="830" alt="Pearl Solutions Remote Client: all your servers in one window, with a saved workspace of SSH sessions open"></a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/pearl-solutions/pearl-solutions-rdp-client/releases/latest"><strong>Download</strong></a> &middot;
+  <a href="#install"><strong>Install</strong></a> &middot;
+  <a href="#usage"><strong>Usage</strong></a> &middot;
+  <a href="docs/SECURITY.md"><strong>Security</strong></a> &middot;
+  <a href="docs/BUILDING.md"><strong>Build it yourself</strong></a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/pearl-solutions/pearl-solutions-rdp-client/releases/latest"><img src="https://img.shields.io/github/v/release/pearl-solutions/pearl-solutions-rdp-client?color=a8ece1&label=release" alt="Latest release"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-a8ece1" alt="MIT licence"></a>
+  <img src="https://img.shields.io/badge/platforms-Windows%20%C2%B7%20macOS%20%C2%B7%20Linux-a8ece1" alt="Windows, macOS and Linux">
+</p>
+
+<br/>
+
 # Pearl Solutions Remote Client
 
-![Pearl Solutions Remote Client: the connection list on the left and the welcome screen](docs/images/main-window.png)
+**Your Windows machines and your Linux servers, side by side in tabs.** Open a
+whole set of connections in one click, and close a window without losing what
+runs in it.
 
-Native desktop client for **RDP** and **SSH** sessions, written in Rust with
-[GPUI](https://www.gpui.rs/) for the interface, [russh](https://crates.io/crates/russh)
-for SSH/SFTP and [FreeRDP 3](https://www.freerdp.com/) for RDP.
+<table>
+  <tr>
+    <td align="center" valign="top" width="33%"><h3>🖥️ Windows desktops</h3>RDP that follows the size of your window, with sound and a shared clipboard.</td>
+    <td align="center" valign="top" width="33%"><h3>⌨️ SSH terminals</h3>True colours, scrollback and encrypted keys, next to your remote desktops.</td>
+    <td align="center" valign="top" width="33%"><h3>📁 Files both ways</h3>Drop files on a session to send them. SFTP panel for SSH, clipboard for RDP.</td>
+  </tr>
+  <tr>
+    <td align="center" valign="top"><h3>🗂️ Workspaces</h3>Save the tabs you open every morning and bring them all back with one click.</td>
+    <td align="center" valign="top"><h3>🔁 Sessions that stay</h3>Switch tabs, hide a session or close its window: it stays connected.</td>
+    <td align="center" valign="top"><h3>🎛️ Keys that get through</h3>Send Ctrl+Alt+Del, the Windows key or Alt+Tab to the remote computer.</td>
+  </tr>
+  <tr>
+    <td align="center" valign="top"><h3>🔐 Passwords kept safe</h3>Stored in your system keychain only, never in a file, an export or a log.</td>
+    <td align="center" valign="top"><h3>🛡️ No silent trust</h3>Unknown servers need your approval, and a changed SSH key is blocked.</td>
+    <td align="center" valign="top"><h3>⬆️ One-click updates</h3>New versions are checked against their SHA-256 before they are installed.</td>
+  </tr>
+</table>
+
+## Install
+
+Download the file for your system from the [latest release](https://github.com/pearl-solutions/pearl-solutions-rdp-client/releases/latest).
+
+| System | File | First launch |
+|---|---|---|
+| **Windows** 10/11 x64 | `…-windows-x86_64.zip` | Unzip and run `pearl-solutions-remote-client.exe`. FreeRDP is included. |
+| **macOS** Apple Silicon | `…-macos-arm64.zip` | `brew install freerdp`, unzip, move the app to Applications, then right-click → **Open**. |
+| **Linux** x86_64 | `…-linux-x86_64.tar.gz` | Ubuntu 24.04 or newer, with `sudo apt install libfreerdp3-3 libfreerdp-client3-3 libwinpr3-3`. |
+
+> The builds are not code-signed yet: Windows SmartScreen warns the first time
+> (**More info** → **Run anyway**). Check the file against `SHA256SUMS.txt` if
+> you want to be sure.
+
+Then press **+ New connection**, choose SSH or RDP, and connect:
+
+<p align="center">
+  <img src="docs/images/new-connection.png" width="720" alt="The New connection form, with the RDP options">
+</p>
+
+## How it is built
+
+Written in Rust with [GPUI](https://www.gpui.rs/) for the interface,
+[russh](https://crates.io/crates/russh) for SSH/SFTP and
+[FreeRDP 3](https://www.freerdp.com/) for RDP.
 
 Sessions are owned by a session manager, not by tabs: switching tabs, sending
 a session to the background, moving it to another window or closing a window
@@ -15,9 +77,9 @@ never disconnects it. Closing a session is always an explicit action.
 > names automatically on first start (ADR 0016).
 
 > Status: first implementation of the V1 scope described in [`PLAN.md`](PLAN.md).
-> Verified on Linux x86_64 only (see [Verification status](#verification-status)).
+> What was tested on each platform: [Verification status](#verification-status).
 
-## Features
+## Features in detail
 
 | Area | Implemented |
 |---|---|
@@ -26,7 +88,7 @@ never disconnects it. Closing a session is always an explicit action.
 | SSH | Password and private-key authentication, encrypted keys (passphrase), strict host-key verification (unknown → explicit decision, changed → blocked unless explicitly replaced), keepalive, timeouts, PTY resize |
 | Terminal | `alacritty_terminal` VT engine: UTF-8, 16/256/true colour, wide characters, bounded scrollback, selection/copy, bracketed paste, OSC 52 disabled |
 | SFTP | Browse, download (never overwrites, `.part` + rename), upload (never overwrites, also by drag and drop from the file explorer), create folder, rename, delete files and empty folders, hostile remote names filtered |
-| RDP | FreeRDP 3 on a dedicated thread per session, NLA/TLS (legacy RDP security disabled), certificate verification with explicit trust decisions, frame rendering, keyboard (scancodes + Unicode), mouse and wheel, server-side desktop resize, dynamic resolution following the window size (Display Control channel; servers without it keep the profile size, scaled to fit) |
+| RDP | FreeRDP 3 on a dedicated thread per session, NLA/TLS (legacy RDP security disabled), certificate verification with explicit trust decisions, frame rendering, keyboard (scancodes + Unicode), mouse and wheel, the remote computer's own mouse cursor (native on Windows, painted on Linux, not on macOS yet, ADR 0019), server-side desktop resize, dynamic resolution following the window size (Display Control channel; servers without it keep the profile size, scaled to fit) |
 | RDP options (per profile, on for new profiles, ADR 0017) | Graphics pipeline (RDP 8 GFX, software codecs, no H.264), playback of remote audio, text clipboard in both directions (1 MiB limit), file copy-paste through the clipboard in both directions (ADR 0013). Drives, printers, smart cards, ports and microphone are never redirected. Graphics, audio and files not yet verified against a real Windows server |
 | Sessions | Explicit connect / disconnect / reconnect / close, typed failures, bounded queues, background sessions, multiple windows, tabs reordered by drag and drop |
 | Workspaces | Save the tabs of a window under a name; open a workspace to show its open sessions and connect the others in order, one credential prompt at a time (ADR 0014) |
@@ -37,7 +99,7 @@ Not implemented in V1 (by design, see `PLAN.md`): RDP drive/printer/smart-card/p
 and microphone redirection, clipboard images, RD Gateway, SSH agent,
 tunnels, jump hosts, automatic reconnection.
 
-## Quick start (Linux)
+## Build from source (Linux)
 
 ```bash
 sudo apt-get install -y pkg-config clang libclang-dev cmake freerdp3-dev libdbus-1-dev \
@@ -62,6 +124,12 @@ test procedure.
   **×** or `Esc` in the field clears the search.
 - **Connect** opens a session in a tab. Unknown host keys and untrusted
   certificates require an explicit decision.
+- When the server refuses the user name or password (or the passphrase of a
+  key is wrong), they are asked again for the same session. The question
+  opens by itself when the session is in front; otherwise its banner offers
+  **Enter password…**. Nothing is sent again until you confirm. With
+  **Save the password in the system keychain** ticked, the new password
+  replaces the saved one once the server accepts it.
 - Right click on a connection opens its menu: **Connect** (or **Open
   session**), **Session actions…** when a session is open, **Edit**,
   **Duplicate**, **Move to group**, **Delete…**. A duplicate keeps the
@@ -74,6 +142,11 @@ test procedure.
   the new size.
 - **Tabs** can be dragged to another place in the tab bar; sessions keep
   running.
+- **Keys ▾** (right end of the tab bar, for a connected remote desktop)
+  sends the combinations that your own computer keeps for itself:
+  Ctrl+Alt+Del, Ctrl+Shift+Esc, the Windows key, Win+R, Win+E, Alt+Tab,
+  Alt+F4 and Print Screen. They act on the remote computer only. The same
+  entries are in the session menu (**⋯**), under **Send keys**.
 - **Workspaces** (top of the connections list): **+ Save tabs** saves the
   connections open as tabs in this window, in tab order. **Open** (or a
   click on the workspace) shows the sessions already open and connects the
@@ -116,6 +189,10 @@ test procedure.
   never overwritten). **New folder** creates a folder; **…** on an entry
   offers **Rename** and **Delete** (with confirmation; only empty folders).
 - **Trusted hosts** lists and forgets trusted SSH keys and RDP certificates.
+- The version is shown at the top of the connections list. **About** next to
+  it gives the details of the build: commit, build date, platform, FreeRDP
+  and Rust versions, and the location of the running executable. **Copy
+  details** copies them for a bug report, without the location.
 
 Configuration (optional): `config.toml` in the platform configuration directory
 (`~/.config/remoteclient/` on Linux):
@@ -183,7 +260,8 @@ start-up and on-screen rendering of the main window and profile form; build
 notes in [`docs/BUILDING.md`](docs/BUILDING.md#windows).
 
 Not verified: connections to real Windows servers for dynamic resolution,
-the graphics pipeline, audio and file copy-paste (the RDP connection and
+the graphics pipeline, audio, file copy-paste, the remote mouse cursor, the
+**Keys** menu and a refused RDP password (the RDP connection and
 text clipboard were reported working by the project owner), the Windows and
 macOS clipboard file-list code (type-checked with `cargo clippy --target`
 only), Intel
