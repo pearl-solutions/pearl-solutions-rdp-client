@@ -3,8 +3,9 @@
 //!
 //! Secrets typed by the user for a session (not saved in the keychain) are
 //! kept in memory, zeroized on drop, for the lifetime of the session so an
-//! explicit reconnect does not ask again. Saved secrets are read from the
-//! credential store each time an engine is created.
+//! explicit reconnect does not ask again. `Services::reconnect_with`
+//! replaces them when the server refused them. Saved secrets are read from
+//! the credential store each time an engine is created; typed ones win.
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -45,7 +46,7 @@ pub(crate) struct SshFactory {
     pub username: String,
     pub options: SshOptions,
     pub use_saved_secret: bool,
-    pub typed: Mutex<TypedSecrets>,
+    pub typed: Arc<Mutex<TypedSecrets>>,
     pub credentials: Arc<dyn CredentialStore>,
     pub terminal: SharedTerminal,
     pub signal: Arc<RenderSignal>,
@@ -124,7 +125,7 @@ pub(crate) struct RdpFactory {
     pub username: String,
     pub options: RdpOptions,
     pub use_saved_secret: bool,
-    pub typed: Mutex<TypedSecrets>,
+    pub typed: Arc<Mutex<TypedSecrets>>,
     pub credentials: Arc<dyn CredentialStore>,
     pub frame: SharedFrame,
     pub signal: Arc<RenderSignal>,

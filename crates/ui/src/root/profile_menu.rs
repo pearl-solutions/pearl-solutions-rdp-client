@@ -34,6 +34,7 @@ impl RootView {
         cx: &mut Context<Self>,
     ) {
         self.session_menu = None;
+        self.keys_menu = None;
         self.profile_menu = Some(ProfileMenu {
             profile,
             position,

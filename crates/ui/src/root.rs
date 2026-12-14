@@ -6,7 +6,10 @@
 //! actions are in a menu opened from the tab ("⋯" or right click). A
 //! connection of the sidebar has its own menu (right click).
 
+mod about;
+mod credentials;
 mod profile_menu;
+mod send_keys;
 mod shortcuts;
 mod sidebar;
 mod workspaces;
@@ -18,8 +21,8 @@ use application::{
 use std::collections::VecDeque;
 
 use domain::{
-    ConnectionProfile, GroupId, ProfileId, Protocol, SavedWorkspace, SavedWorkspaceId, SecretString,
-    SessionId, SessionStatus,
+    ConnectionProfile, GroupId, ProfileId, Protocol, SavedWorkspace, SavedWorkspaceId, SessionId,
+    SessionStatus,
 };
 use gpui::{
     AnyElement, App, AppContext, Bounds, Context, Entity, FocusHandle, Focusable, FontWeight, MouseButton,
@@ -28,12 +31,14 @@ use gpui::{
 };
 use storage::KnownHost;
 
+pub use about::BuildInfo;
+
 use crate::brand;
 use crate::profile_editor::{EditorEvent, ProfileEditor};
-use crate::state::{AppState, NoticeLevel, SessionView, UpdatePhase};
+use crate::state::{AppState, NoticeLevel, ReconnectAction, SessionView, UpdatePhase};
 use crate::text_input::{Submitted, TextInput};
 use crate::theme;
-use crate::widgets::{button, checkbox, danger_button, small_button, tooltip};
+use crate::widgets::{button, danger_button, small_button, tooltip};
 
 pub(crate) enum Dialog {
     Credentials {
@@ -42,7 +47,9 @@ pub(crate) enum Dialog {
         username: Entity<TextInput>,
         secret: Entity<TextInput>,
         remember: bool,
-        _submit: Subscription,
+        /// Set when the credentials of a failed session are asked again.
+        retry: Option<RetryPrompt>,
+        _submit: Vec<Subscription>,
     },
     CloseSession(SessionId),
     Transfer {
@@ -51,6 +58,11 @@ pub(crate) enum Dialog {
         _submit: Subscription,
     },
     KnownHosts(Option<Vec<KnownHost>>),
+    /// Version and build details.
+    About {
+        /// The details were copied (shown on the button).
+        copied: bool,
+    },
     Quit,
     /// Restart to finish an update while sessions are open.
     RestartForUpdate,
@@ -92,6 +104,8 @@ pub(crate) enum Dialog {
 pub(crate) struct SessionMenu {
     pub(crate) session: SessionId,
     position: Point<Pixels>,
+    /// The "Send keys" list is expanded.
+    pub(crate) show_keys: bool,
 }
 
 /// Actions menu of a connection profile, opened at `position`.
@@ -144,6 +158,7 @@ const MAX_WINDOW_EXTENT: f32 = 16_384.0;
 /// grabbed and moved.
 const MIN_VISIBLE_PART: Size<Pixels> = size(px(120.0), px(60.0));
 
+pub(crate) use credentials::RetryPrompt;
 pub use shortcuts::bind_keys;
 pub(crate) use shortcuts::{NextTab, PreviousTab, ToggleFullScreen, ToggleSidebar};
 
@@ -155,6 +170,9 @@ pub struct RootView {
     pub(crate) dialog: Option<Dialog>,
     pub(crate) session_menu: Option<SessionMenu>,
     pub(crate) profile_menu: Option<ProfileMenu>,
+    /// Session whose "Send keys" menu is open (always the active tab, see
+    /// `send_keys`).
+    pub(crate) keys_menu: Option<SessionId>,
     /// The connections sidebar is shown (per window). Hiding it gives the
     /// whole window to the session; the tabs stay at the top.
     pub(crate) sidebar_open: bool,
@@ -162,11 +180,15 @@ pub struct RootView {
     pub(crate) search: Entity<TextInput>,
     focus_handle: FocusHandle,
     focus_active: bool,
+    /// Give the focus to the secret field of the credentials dialog.
+    focus_credentials: bool,
+    /// The credentials dialog opened by itself, not on a click.
+    credentials_unasked: bool,
     /// Connections waiting to be started, one after the other (opening a
     /// saved workspace).
     pub(crate) connect_queue: VecDeque<ConnectionProfile>,
     /// A queued connection is being started.
-    queue_busy: bool,
+    pub(crate) queue_busy: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -244,6 +266,7 @@ fn start_connect(
             match result {
                 Ok(session) => {
                     state.workspace.open_tab(window_id, session);
+                    state.recheck_credentials(session, cx);
                     let _ = root.update(cx, |root, cx| {
                         root.editor = None;
                         root.focus_active = true;
@@ -349,6 +372,7 @@ impl RootView {
                 state.update(cx, |s, _| s.pending_restart_request = None);
                 this.restart_for_update(cx);
             }
+            this.follow_credentials(cx);
             cx.notify();
         });
         let search = cx.new(|cx| TextInput::new(cx, "Search connections"));
@@ -361,10 +385,13 @@ impl RootView {
             dialog: None,
             session_menu: None,
             profile_menu: None,
+            keys_menu: None,
             sidebar_open,
             search,
             focus_handle: cx.focus_handle(),
             focus_active: false,
+            focus_credentials: false,
+            credentials_unasked: false,
             connect_queue: VecDeque::new(),
             queue_busy: false,
             _subscriptions: vec![observe, observe_search],
@@ -440,52 +467,6 @@ impl RootView {
         });
     }
 
-    fn ask_credentials(&mut self, profile: ConnectionProfile, need: CredentialNeed, cx: &mut Context<Self>) {
-        let username = cx.new(|cx| TextInput::new(cx, "User name").with_text(profile.username.clone()));
-        let placeholder = if need == CredentialNeed::KeyPassphrase {
-            "Key passphrase"
-        } else {
-            "Password"
-        };
-        let secret = cx.new(|cx| TextInput::new(cx, placeholder).masked());
-        let submit = cx.subscribe(&secret, |this: &mut Self, _, _: &Submitted, cx| {
-            this.submit_credentials(cx)
-        });
-        self.dialog = Some(Dialog::Credentials {
-            profile: Box::new(profile),
-            need,
-            username,
-            secret,
-            remember: false,
-            _submit: submit,
-        });
-        cx.notify();
-    }
-
-    pub(crate) fn submit_credentials(&mut self, cx: &mut Context<Self>) {
-        let Some(Dialog::Credentials {
-            profile,
-            need,
-            username,
-            secret,
-            remember,
-            ..
-        }) = self.dialog.take()
-        else {
-            return;
-        };
-        let typed_secret = secret.read(cx).text().to_owned();
-        secret.update(cx, |input, cx| input.clear(cx));
-        let user = username.read(cx).text().trim().to_owned();
-        let credentials = ConnectCredentials {
-            username: (need == CredentialNeed::UsernameAndPassword).then_some(user),
-            secret: (!typed_secret.is_empty()).then(|| SecretString::new(typed_secret)),
-            remember,
-        };
-        self.do_connect(*profile, credentials, cx);
-        cx.notify();
-    }
-
     fn do_connect(
         &mut self,
         profile: ConnectionProfile,
@@ -516,14 +497,6 @@ impl RootView {
 
     fn disconnect_session(&mut self, id: SessionId, cx: &mut Context<Self>) {
         let result = self.state.read(cx).services.sessions().disconnect(id);
-        if let Err(err) = result {
-            self.state
-                .update(cx, |s, cx| s.notify_user(NoticeLevel::Error, err.to_string(), cx));
-        }
-    }
-
-    fn reconnect_session(&mut self, id: SessionId, cx: &mut Context<Self>) {
-        let result = self.state.read(cx).services.sessions().reconnect(id);
         if let Err(err) = result {
             self.state
                 .update(cx, |s, cx| s.notify_user(NoticeLevel::Error, err.to_string(), cx));
@@ -903,6 +876,7 @@ impl RootView {
             .border_color(theme::border())
             .child(toggle)
             .child(bar)
+            .children(self.render_keys_button(cx))
             .into_any_element()
     }
 
@@ -942,6 +916,10 @@ impl RootView {
             SessionStatus::Disconnected => ("Disconnected.".to_owned(), false),
             _ => return None,
         };
+        let reconnect = state.reconnect_action(id).map(|action| match action {
+            ReconnectAction::Reconnect => "Reconnect",
+            ReconnectAction::AskCredentials(retry) => credentials::ask_label(retry.need),
+        });
         Some(
             div()
                 .flex()
@@ -962,13 +940,13 @@ impl RootView {
                 .text_sm()
                 .text_color(theme::text())
                 .child(div().min_w(px(0.0)).text_center().child(text))
-                .when(status.can_reconnect(), |row| {
+                .when_some(reconnect, |row, label| {
                     row.child(
-                        small_button("banner-reconnect", "Reconnect").on_click(cx.listener(
-                            move |this, _, _, cx| {
+                        small_button("banner-reconnect", label)
+                            .debug_selector(|| "banner-reconnect".into())
+                            .on_click(cx.listener(move |this, _, _, cx| {
                                 this.reconnect_session(id, cx);
-                            },
-                        )),
+                            })),
                     )
                 })
                 .child(
@@ -997,6 +975,7 @@ impl RootView {
 
         let mut items = div()
             .id("session-menu")
+            .debug_selector(|| "session-menu".into())
             .occlude()
             .flex()
             .flex_col()
@@ -1054,7 +1033,7 @@ impl RootView {
                 )),
             );
         }
-        if status.can_reconnect() {
+        if state.reconnect_action(id).is_some() {
             items = items.child(
                 menu_item("menu-reconnect", "Reconnect", false).on_click(cx.listener(
                     move |this, _, _, cx| {
@@ -1101,6 +1080,9 @@ impl RootView {
                     },
                 )));
             }
+        }
+        if self.keys_target(cx) == Some(id) {
+            items = self.render_session_keys(items, id, menu.show_keys, cx);
         }
         let full_screen_label = if window.is_fullscreen() {
             "Exit full screen"
@@ -1337,61 +1319,7 @@ impl RootView {
 
     fn render_dialog(&self, dialog: &Dialog, cx: &mut Context<Self>) -> AnyElement {
         match dialog {
-            Dialog::Credentials {
-                profile,
-                need,
-                username,
-                secret,
-                remember,
-                ..
-            } => {
-                let mut body = div().flex().flex_col().gap_2().child(
-                    div()
-                        .text_sm()
-                        .text_center()
-                        .text_color(theme::muted())
-                        .child(format!("{} ({})", profile.name, profile.host)),
-                );
-                if *need == CredentialNeed::UsernameAndPassword {
-                    body = body.child(username.clone());
-                }
-                let remember_label = if *need == CredentialNeed::KeyPassphrase {
-                    "Save the passphrase in the system keychain"
-                } else {
-                    "Save the password in the system keychain"
-                };
-                body = body
-                    .child(secret.clone())
-                    .child(
-                        checkbox("remember", remember_label, *remember).on_click(cx.listener(
-                            |this, _, _, cx| {
-                                if let Some(Dialog::Credentials { remember, .. }) = &mut this.dialog {
-                                    *remember = !*remember;
-                                }
-                                cx.notify();
-                            },
-                        )),
-                    )
-                    .child(
-                        actions_row()
-                            .child(button("cred-connect", "Connect", true).on_click(cx.listener(
-                                |this, _, _, cx| {
-                                    this.submit_credentials(cx);
-                                },
-                            )))
-                            .child(button("cred-cancel", "Cancel", false).on_click(cx.listener(
-                                |this, _, _, cx| {
-                                    if let Some(Dialog::Credentials { secret, .. }) = this.dialog.take() {
-                                        secret.update(cx, |input, cx| input.clear(cx));
-                                        // The next queued connection, if any.
-                                        this.connect_step_done(cx);
-                                    }
-                                    cx.notify();
-                                },
-                            ))),
-                    );
-                modal("Credentials", body.into_any_element(), theme::accent())
-            }
+            Dialog::Credentials { .. } => self.render_credentials(dialog, cx),
             Dialog::CloseSession(id) => {
                 let id = *id;
                 let label = self
@@ -1479,6 +1407,7 @@ impl RootView {
                     );
                 modal(title, body.into_any_element(), theme::accent())
             }
+            Dialog::About { copied } => self.render_about(*copied, cx),
             Dialog::KnownHosts(hosts) => {
                 let mut body = div()
                     .id("known-hosts")
@@ -1865,6 +1794,9 @@ impl RootView {
             column = column.child(
                 div()
                     .id(SharedString::from(format!("notice-{id}")))
+                    // The remote desktop below neither gets the clicks nor
+                    // shows its cursor.
+                    .occlude()
                     .flex()
                     .flex_row()
                     .items_center()
@@ -1967,6 +1899,7 @@ impl RootView {
         Some(
             div()
                 .id("update-card")
+                .occlude()
                 .flex()
                 .flex_col()
                 .gap_2()
@@ -2013,6 +1946,8 @@ fn modal_frame(title: &str, body: AnyElement, accent: Option<gpui::Rgba>) -> Any
         .top_0()
         .left_0()
         .size_full()
+        // Nothing behind a dialog reacts to the mouse.
+        .occlude()
         .flex()
         .items_center()
         .justify_center()
@@ -2189,6 +2124,8 @@ impl Render for RootView {
         let active_view =
             active.and_then(|id| self.state.update(cx, |s, cx| s.view(id, cx)).map(|v| (id, v)));
 
+        self.close_stale_keys_menu(cx);
+
         // Update the window title.
         let title = match &active {
             Some(id) => self
@@ -2245,6 +2182,21 @@ impl Render for RootView {
         };
 
         let prompt = self.state.read(cx).prompts.front().cloned();
+        if let Some(Dialog::Credentials { secret, .. }) = &self.dialog {
+            let secret = secret.focus_handle(cx);
+            if prompt.is_some() {
+                // The prompt covers the dialog, whose field loses the focus.
+                self.focus_credentials = true;
+            } else if std::mem::take(&mut self.focus_credentials) {
+                // Opened by itself while the user types in the search field:
+                // that text must not end up in a password.
+                let typing = std::mem::take(&mut self.credentials_unasked)
+                    && self.search.focus_handle(cx).is_focused(window);
+                if !typing {
+                    window.focus(&secret);
+                }
+            }
+        }
         let overlay: Option<AnyElement> = match (&prompt, &self.dialog) {
             (Some(prompt), _) => Some(self.render_prompt(prompt, cx)),
             (None, Some(dialog)) => Some(self.render_dialog(dialog, cx)),
@@ -2283,6 +2235,9 @@ impl Render for RootView {
                     .flex()
                     .flex_col()
                     .flex_1()
+                    // Many tabs scroll instead of widening the content
+                    // past the window.
+                    .min_w(px(0.0))
                     .h_full()
                     .child(self.render_tabs(window, cx))
                     .child(div().flex_1().overflow_hidden().child(content)),

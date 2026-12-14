@@ -203,6 +203,7 @@ impl RootView {
     pub(super) fn render_sidebar(&self, cx: &mut Context<Self>) -> AnyElement {
         let query = self.search_query(cx);
         let state = self.state.read(cx);
+        let version = state.build.version;
         let has_profiles = !state.catalog.profiles.is_empty();
         let (sections, has_groups) = sidebar_sections(&state.catalog, query.as_deref());
         let no_match = query.is_some() && sections.is_empty();
@@ -337,8 +338,8 @@ impl RootView {
                     .flex()
                     .flex_row()
                     .items_center()
-                    .justify_center()
                     .gap_2()
+                    .px_3()
                     .h(px(52.0))
                     .flex_none()
                     .border_b_1()
@@ -348,6 +349,8 @@ impl RootView {
                         div()
                             .flex()
                             .flex_col()
+                            .flex_1()
+                            .min_w(px(0.0))
                             .child(
                                 div()
                                     .text_sm()
@@ -355,7 +358,18 @@ impl RootView {
                                     .text_color(theme::text())
                                     .child(brand::PRODUCT_SHORT),
                             )
-                            .child(div().text_xs().text_color(theme::muted()).child(brand::COMPANY)),
+                            .child(div().text_xs().text_color(theme::muted()).truncate().child(
+                                if version.is_empty() {
+                                    brand::COMPANY.to_owned()
+                                } else {
+                                    format!("{} · {version}", brand::COMPANY)
+                                },
+                            )),
+                    )
+                    .child(
+                        small_button("about", "About")
+                            .debug_selector(|| "about-button".into())
+                            .on_click(cx.listener(|this, _, _, cx| this.open_about(cx))),
                     ),
             )
             .child(
@@ -844,8 +858,12 @@ impl RootView {
         cx: &mut Context<Self>,
     ) {
         self.profile_menu = None;
-        self.profile_menu = None;
-        self.session_menu = Some(SessionMenu { session, position });
+        self.keys_menu = None;
+        self.session_menu = Some(SessionMenu {
+            session,
+            position,
+            show_keys: false,
+        });
         cx.notify();
     }
 }

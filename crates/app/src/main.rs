@@ -126,6 +126,22 @@ fn init_logging(dirs: &Dirs, config: &AppConfig) -> Result<tracing_appender::non
     Ok(guard)
 }
 
+/// The running build; the `PEARL_BUILD_*` values come from `build.rs`.
+fn build_info() -> ui::BuildInfo {
+    ui::BuildInfo {
+        version: env!("CARGO_PKG_VERSION"),
+        commit: env!("PEARL_BUILD_COMMIT"),
+        commit_date: env!("PEARL_BUILD_COMMIT_DATE"),
+        modified: env!("PEARL_BUILD_MODIFIED") == "true",
+        built_at: env!("PEARL_BUILD_TIME"),
+        profile: env!("PEARL_BUILD_PROFILE"),
+        target: env!("PEARL_BUILD_TARGET"),
+        rustc: env!("PEARL_BUILD_RUSTC"),
+        freerdp: rdp_engine::backend_version(),
+        executable: std::env::current_exe().ok(),
+    }
+}
+
 fn main() -> Result<()> {
     let dirs = dirs()?;
     for dir in [&dirs.config, &dirs.data, &dirs.logs, &dirs.freerdp] {
@@ -157,10 +173,13 @@ fn main() -> Result<()> {
             legacy::Adoption::Current => {}
         }
     }
+    let build = build_info();
     tracing::info!(
-        version = env!("CARGO_PKG_VERSION"),
+        version = build.version,
+        commit = build.commit,
+        modified = build.modified,
         rdp = rdp_engine::is_supported(),
-        freerdp = ?rdp_engine::backend_version(),
+        freerdp = ?build.freerdp,
         "starting Pearl Solutions Remote Client"
     );
 
@@ -206,7 +225,7 @@ fn main() -> Result<()> {
         path: Some(ui_prefs_path),
     };
 
-    ui::run(services.clone(), streams, layout);
+    ui::run(services.clone(), streams, layout, build);
 
     // The UI already closed sessions on quit; make sure nothing is left.
     // `shutdown_timeout` also lets a pending layout write finish.

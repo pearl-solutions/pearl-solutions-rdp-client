@@ -32,3 +32,5 @@ time.workspace = true
 gpui = { workspace = true, features = ["test-support"] }
 credentials.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread"] }
+russh.workspace = true
+rand = { version = "0.10", features = ["thread_rng"] }

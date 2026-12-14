@@ -44,6 +44,7 @@ pub fn scancode_for_key(name: &str) -> Option<Scancode> {
         "capslock" => sc(0x3A),
         "numlock" => sc(0x45),
         "scrolllock" => sc(0x46),
+        "printscreen" | "print" => ext(0x37),
         "platform" | "super" | "win" | "lwin" | "cmd" => ext(0x5B),
         "rwin" => ext(0x5C),
         "menu" | "contextmenu" => ext(0x5D),
@@ -136,6 +137,13 @@ mod tests {
         }
         assert_eq!(scancode_for_key("enter"), sc(0x1C));
         assert_eq!(scancode_for_key("f12"), sc(0x58));
+    }
+
+    #[test]
+    fn print_screen_is_not_the_keypad_multiply_key() {
+        // Both share 0x37; only the extended flag tells them apart.
+        assert_eq!(scancode_for_key("printscreen"), ext(0x37));
+        assert_eq!(scancode_for_key("print"), ext(0x37));
     }
 
     #[test]

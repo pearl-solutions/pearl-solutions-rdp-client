@@ -11,5 +11,9 @@
 //!
 //! Every function must be called on the UI thread, which owns the system
 //! clipboard in this application. Paths are never logged.
+//!
+//! [`window_cursor`] shows custom cursor images over a part of a window
+//! (ADR 0019). Supported on Windows only; elsewhere the caller draws them.
 
 pub mod clipboard_files;
+pub mod window_cursor;

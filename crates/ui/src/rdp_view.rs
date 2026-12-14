@@ -9,6 +9,14 @@
 //! rendered; the previous texture is released explicitly so the GPU atlas
 //! does not grow.
 //!
+//! The mouse cursor over the remote image is the one the server chose (ADR
+//! 0019). On Windows it is a native cursor, shown by `platform`'s
+//! [`WindowCursor`] without any redraw. On Linux the local cursor is hidden
+//! over the image and the remote one is painted at the pointer, which needs
+//! a redraw for each mouse move (only while such a cursor is shown). On macOS
+//! the local arrow stays: GPUI cannot keep it hidden there. Nothing changes
+//! outside the image or under anything drawn above it.
+//!
 //! Clipboard sharing (opt-in per profile, ADR 0012) runs on the UI thread,
 //! which owns the system clipboard:
 //! * remote → local: text copied on the server is written to the local
@@ -42,15 +50,17 @@ use std::time::Duration;
 use application::Services;
 use domain::SessionId;
 use gpui::{
-    AnyElement, App, Bounds, ClipboardItem, Context, Corners, ExternalPaths, FocusHandle, Focusable,
-    KeyDownEvent, KeyUpEvent, Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, Pixels, RenderImage, ScrollDelta, ScrollWheelEvent, SharedString, Subscription, Window,
-    WindowId, canvas, div, fill, point, prelude::*, px, size,
+    AnyElement, App, Bounds, ClipboardItem, ContentMask, Context, Corners, CursorStyle, DispatchPhase,
+    ExternalPaths, FocusHandle, Focusable, Hitbox, HitboxBehavior, KeyDownEvent, KeyUpEvent, Modifiers,
+    ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent, Pixels,
+    RenderImage, ScrollDelta, ScrollWheelEvent, SharedString, Subscription, WeakEntity, Window, WindowId,
+    canvas, div, fill, point, prelude::*, px, size,
 };
 use platform::clipboard_files;
+use platform::window_cursor::{CursorShape, DeviceRect, NativeCursor, WindowCursor};
 use protocol_api::{
-    ClipboardText, DisplaySize, EngineCommand, FileNotice, FileProgress, MouseButton as RdpButton, RdpInput,
-    RemoteFilesSummary, RenderSignal, SharedFrame,
+    ClipboardText, CursorImage, DisplaySize, EngineCommand, FileNotice, FileProgress,
+    MouseButton as RdpButton, RdpInput, RemoteCursor, RemoteFilesSummary, RenderSignal, SharedFrame,
 };
 use rdp_engine::keymap::scancode_for_key;
 
@@ -185,10 +195,23 @@ pub struct RdpView {
     image_generation: u64,
     frame_size: (u32, u32),
     target: Rc<Cell<Option<Bounds<Pixels>>>>,
+    /// View size last sent to the engine of the current connection.
     requested_size: Rc<Cell<Option<DisplaySize>>>,
+    /// Number of the connection last seen on the shared frame.
+    connection: u64,
+    /// Remote cursor last applied.
+    cursor: RemoteCursor,
+    /// Where the remote cursor is shown, set up with the first one.
+    cursor_output: Option<CursorOutput>,
+    /// Image of the remote cursor when it is painted.
+    cursor_image: Option<Arc<RenderImage>>,
+    /// False once the pointer left the window (painted cursor only).
+    pointer_inside: Rc<Cell<bool>>,
     /// Modifier keys held on the server, as last sent.
     modifiers: Modifiers,
     scancode_keys: HashSet<String>,
+    /// Mouse buttons held on the server.
+    pressed_buttons: Vec<RdpButton>,
     was_focused: bool,
     /// Window whose activation and focus changes are observed.
     watched_window: Option<WindowId>,
@@ -213,6 +236,166 @@ pub struct RdpView {
     /// Message about files shown over the desktop.
     pub(crate) file_banner: Option<FileBanner>,
     banner_generation: u64,
+}
+
+/// How the remote cursor is shown in the window that displays the view.
+struct CursorOutput {
+    window: WindowId,
+    /// Native cursor. `None`: not supported here, the cursor is painted.
+    native: Option<Rc<WindowCursor>>,
+}
+
+/// Attaches a native cursor to the window, where supported.
+fn attach_native_cursor(window: &Window) -> Option<Rc<WindowCursor>> {
+    // GPUI's test windows have no platform handle (asking for it panics).
+    if cfg!(test) {
+        return None;
+    }
+    WindowCursor::attach(window).map(Rc::new)
+}
+
+/// Shape of a native cursor. An image the system refuses is shown as the
+/// normal arrow.
+fn native_shape(cursor: &RemoteCursor) -> CursorShape {
+    match cursor {
+        RemoteCursor::Default => CursorShape::Default,
+        RemoteCursor::Hidden => CursorShape::Hidden,
+        RemoteCursor::Image(image) => {
+            NativeCursor::from_bgra(image.width(), image.height(), image.hotspot(), image.pixels())
+                .map_or(CursorShape::Default, |native| CursorShape::Image(Rc::new(native)))
+        }
+    }
+}
+
+/// Texture of a painted cursor (GPUI uses straight-alpha BGRA).
+fn painted_image(cursor: &RemoteCursor) -> Option<Arc<RenderImage>> {
+    let RemoteCursor::Image(image) = cursor else {
+        return None;
+    };
+    let buffer = image::RgbaImage::from_raw(image.width(), image.height(), image.pixels().to_vec())?;
+    Some(Arc::new(RenderImage::new(vec![image::Frame::new(buffer)])))
+}
+
+/// Where to paint a cursor whose hotspot is at `pointer`, scaled like the
+/// remote image shown in `target`.
+fn painted_cursor_bounds(
+    pointer: gpui::Point<Pixels>,
+    image: &CursorImage,
+    target: Bounds<Pixels>,
+    (frame_width, _): (u32, u32),
+) -> Bounds<Pixels> {
+    // `fit` keeps the proportions: one scale for both directions.
+    let scale = target.size.width / px(frame_width.max(1) as f32);
+    let scaled = |pixels: u32| px(pixels as f32 * scale);
+    let (x, y) = image.hotspot();
+    Bounds::new(
+        point(pointer.x - scaled(x), pointer.y - scaled(y)),
+        size(scaled(image.width()), scaled(image.height())),
+    )
+}
+
+/// `bounds` in device pixels, as the window system counts them.
+fn device_rect(bounds: Bounds<Pixels>, scale_factor: f32) -> DeviceRect {
+    let device = |value: Pixels| (f32::from(value) * scale_factor).round() as i32;
+    DeviceRect {
+        left: device(bounds.left()),
+        top: device(bounds.top()),
+        right: device(bounds.right()),
+        bottom: device(bounds.bottom()),
+    }
+}
+
+/// Whether the pointer is over the remote image and shows its cursor: not
+/// while something is drawn above, nor during a local drag and drop.
+fn shows_remote_cursor(hitbox: &Hitbox, window: &Window, cx: &App) -> bool {
+    hitbox.is_hovered(window) && !cx.has_active_drag()
+}
+
+/// Remote cursor as needed to draw one frame of the view.
+enum CursorFrame {
+    /// The normal arrow.
+    Local,
+    Native(Rc<WindowCursor>),
+    Painted {
+        image: Option<(Arc<CursorImage>, Arc<RenderImage>)>,
+        pointer_inside: Rc<Cell<bool>>,
+        view: WeakEntity<RdpView>,
+    },
+}
+
+impl CursorFrame {
+    /// Shows the cursor over the remote image drawn in `target`, inside the
+    /// view's `bounds`. Called in the paint phase, after the image.
+    fn paint(
+        self,
+        bounds: Bounds<Pixels>,
+        target: Bounds<Pixels>,
+        frame_size: (u32, u32),
+        hitbox: Hitbox,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        match self {
+            CursorFrame::Local => {}
+            CursorFrame::Native(native) => {
+                // The listener owns the area: when the next frame does not
+                // draw this view (other tab, session closed), GPUI drops
+                // the listener and the area disappears with it.
+                let area = native.cover(
+                    device_rect(target, window.scale_factor()),
+                    shows_remote_cursor(&hitbox, window, cx),
+                );
+                window.on_mouse_event(move |_: &MouseMoveEvent, phase, window, cx| {
+                    if phase == DispatchPhase::Capture {
+                        area.set_active(shows_remote_cursor(&hitbox, window, cx));
+                    }
+                });
+            }
+            CursorFrame::Painted {
+                image,
+                pointer_inside,
+                view,
+            } => {
+                window.set_cursor_style(CursorStyle::None, &hitbox);
+                let Some((cursor, image)) = image else {
+                    return;
+                };
+                let shown = pointer_inside.get()
+                    && window.is_window_hovered()
+                    && shows_remote_cursor(&hitbox, window, cx);
+                if shown {
+                    let at = painted_cursor_bounds(window.mouse_position(), &cursor, target, frame_size);
+                    window.with_content_mask(Some(ContentMask { bounds }), |window| {
+                        let _ = window.paint_image(at, Corners::default(), image, 0, false);
+                    });
+                }
+                // Follow the pointer, and erase the cursor when it leaves.
+                let redraw = {
+                    let view = view.clone();
+                    move |cx: &mut App| {
+                        let _ = view.update(cx, |_, cx| cx.notify());
+                    }
+                };
+                window.on_mouse_event({
+                    let (pointer_inside, redraw) = (Rc::clone(&pointer_inside), redraw.clone());
+                    move |_: &MouseMoveEvent, phase, window, cx| {
+                        if phase == DispatchPhase::Capture {
+                            pointer_inside.set(true);
+                            if shown || shows_remote_cursor(&hitbox, window, cx) {
+                                redraw(cx);
+                            }
+                        }
+                    }
+                });
+                window.on_mouse_event(move |_: &MouseExitEvent, phase, _, cx| {
+                    if phase == DispatchPhase::Capture {
+                        pointer_inside.set(false);
+                        redraw(cx);
+                    }
+                });
+            }
+        }
+    }
 }
 
 /// Remote clipboard text in the local platform's convention: Windows keeps
@@ -262,8 +445,14 @@ impl RdpView {
             frame_size: (0, 0),
             target: Rc::new(Cell::new(None)),
             requested_size: Rc::new(Cell::new(None)),
+            connection: 0,
+            cursor: RemoteCursor::Default,
+            cursor_output: None,
+            cursor_image: None,
+            pointer_inside: Rc::new(Cell::new(true)),
             modifiers: Modifiers::default(),
             scancode_keys: HashSet::new(),
+            pressed_buttons: Vec::new(),
             was_focused: false,
             watched_window: None,
             window_subscriptions: Vec::new(),
@@ -620,6 +809,75 @@ impl RdpView {
         }
     }
 
+    /// Applies what the engine published besides the image: the cursor, and
+    /// a new connection (the previous engine took the view size with it, so
+    /// it must be sent again). Called after `update_image`, which clears the
+    /// signal first.
+    fn sync_frame_state(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (connection, cursor) = {
+            let frame = self.frame.lock().unwrap_or_else(PoisonError::into_inner);
+            (frame.connection(), frame.cursor().clone())
+        };
+        if self.connection != connection {
+            self.connection = connection;
+            self.requested_size.set(None);
+        }
+
+        let id = window.window_handle().window_id();
+        let mut changed = self.cursor != cursor;
+        self.cursor = cursor;
+        // The tab moved to another window: leave the previous one.
+        if self.cursor_output.as_ref().is_some_and(|o| o.window != id) {
+            self.cursor_output = None;
+            changed = true;
+        }
+        if self.cursor_output.is_none() && self.cursor != RemoteCursor::Default {
+            self.cursor_output = Some(CursorOutput {
+                window: id,
+                native: attach_native_cursor(window),
+            });
+            changed = true;
+        }
+        if !changed {
+            return;
+        }
+        let native = self.cursor_output.as_ref().and_then(|o| o.native.as_ref());
+        let image = match native {
+            Some(native) => {
+                native.set_shape(native_shape(&self.cursor));
+                None
+            }
+            None => painted_image(&self.cursor),
+        };
+        if let Some(old) = std::mem::replace(&mut self.cursor_image, image) {
+            cx.drop_image(old, Some(window));
+        }
+    }
+
+    fn cursor_frame(&self, cx: &mut Context<Self>) -> CursorFrame {
+        if let Some(native) = self.cursor_output.as_ref().and_then(|o| o.native.as_ref()) {
+            return CursorFrame::Native(Rc::clone(native));
+        }
+        if cfg!(target_os = "macos") {
+            // `CursorStyle::None` only hides the arrow until the mouse moves
+            // there: both cursors would be visible.
+            return CursorFrame::Local;
+        }
+        let image = match &self.cursor {
+            RemoteCursor::Default => return CursorFrame::Local,
+            RemoteCursor::Hidden => None,
+            RemoteCursor::Image(image) => self
+                .cursor_image
+                .clone()
+                .map(|painted| (Arc::clone(image), painted)),
+        };
+        CursorFrame::Painted {
+            image,
+            pointer_inside: Rc::clone(&self.pointer_inside),
+            view: cx.weak_entity(),
+        }
+    }
+
     fn remote_point(&self, position: gpui::Point<Pixels>) -> Option<(u16, u16)> {
         let target = self.target.get()?;
         let (fw, fh) = self.frame_size;
@@ -647,6 +905,9 @@ impl RdpView {
         self.sync_modifiers(event.modifiers);
         if let (Some(button), Some((x, y))) = (Self::button(event.button), self.remote_point(event.position))
         {
+            if !self.pressed_buttons.contains(&button) {
+                self.pressed_buttons.push(button);
+            }
             self.send(RdpInput::MouseButton {
                 button,
                 down: true,
@@ -660,12 +921,22 @@ impl RdpView {
         self.sync_modifiers(event.modifiers);
         if let (Some(button), Some((x, y))) = (Self::button(event.button), self.remote_point(event.position))
         {
+            self.pressed_buttons.retain(|b| *b != button);
             self.send(RdpInput::MouseButton {
                 button,
                 down: false,
                 x,
                 y,
             });
+        }
+    }
+
+    /// A button pressed on the remote desktop is released there even when
+    /// the pointer is now over something else (notice, dialog, sidebar) or
+    /// outside the window: the drag would go on without any button held.
+    fn on_mouse_up_out(&mut self, event: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if Self::button(event.button).is_some_and(|b| self.pressed_buttons.contains(&b)) {
+            self.on_mouse_up(event, window, cx);
         }
     }
 
@@ -813,6 +1084,7 @@ fn fit(bounds: Bounds<Pixels>, (fw, fh): (u32, u32)) -> Bounds<Pixels> {
 impl Render for RdpView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.update_image(window);
+        self.sync_frame_state(window, cx);
         self.watch_window(window, cx);
         let focused = self.focus_handle.is_focused(window);
         if self.was_focused && !focused {
@@ -830,6 +1102,7 @@ impl Render for RdpView {
         let requested_size = Rc::clone(&self.requested_size);
         let services = self.services.clone();
         let session = self.session;
+        let cursor = self.cursor_frame(cx);
         let area = canvas(
             move |bounds, window, _| {
                 // Report size changes only; the engine debounces them. A
@@ -845,13 +1118,14 @@ impl Render for RdpView {
                 }
                 let rect = fit(bounds, frame_size);
                 target.set(Some(rect));
-                rect
+                (rect, window.insert_hitbox(rect, HitboxBehavior::Normal))
             },
-            move |bounds, rect, window, _| {
+            move |bounds, (rect, hitbox), window, cx| {
                 window.paint_quad(fill(bounds, gpui::black()));
                 if let Some(image) = image {
                     let _ = window.paint_image(rect, Corners::default(), image, 0, false);
                 }
+                cursor.paint(bounds, rect, frame_size, hitbox, window, cx);
             },
         )
         .size_full();
@@ -876,6 +1150,9 @@ impl Render for RdpView {
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up(MouseButton::Right, cx.listener(Self::on_mouse_up))
             .on_mouse_up(MouseButton::Middle, cx.listener(Self::on_mouse_up))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up_out))
+            .on_mouse_up_out(MouseButton::Right, cx.listener(Self::on_mouse_up_out))
+            .on_mouse_up_out(MouseButton::Middle, cx.listener(Self::on_mouse_up_out))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .on_scroll_wheel(cx.listener(Self::on_scroll))
             .child(area)
@@ -889,6 +1166,169 @@ mod tests {
 
     fn bounds(width: f32, height: f32) -> Bounds<Pixels> {
         Bounds::new(point(px(10.0), px(20.0)), size(px(width), px(height)))
+    }
+
+    fn cursor_image(width: u32, height: u32, hotspot: (u32, u32)) -> Arc<CursorImage> {
+        let pixels = vec![200; width as usize * height as usize * 4];
+        Arc::new(CursorImage::new(width, height, hotspot, pixels).expect("valid"))
+    }
+
+    #[test]
+    fn painted_cursors_follow_the_scale_of_the_image() {
+        let image = cursor_image(32, 16, (8, 4));
+        let target = bounds(800.0, 600.0);
+        let at = |frame| painted_cursor_bounds(point(px(100.0), px(50.0)), &image, target, frame);
+        assert_eq!(
+            at((800, 600)),
+            Bounds::new(point(px(92.0), px(46.0)), size(px(32.0), px(16.0)))
+        );
+        // The desktop is shown at half its size.
+        assert_eq!(
+            at((1600, 1200)),
+            Bounds::new(point(px(96.0), px(48.0)), size(px(16.0), px(8.0)))
+        );
+    }
+
+    #[test]
+    fn the_cursor_area_is_in_device_pixels() {
+        let rect = device_rect(bounds(100.0, 50.0), 1.5);
+        assert_eq!((rect.left, rect.top, rect.right, rect.bottom), (15, 30, 165, 105));
+    }
+
+    /// A view over a mock session, alone in a test window.
+    fn mock_session_view(
+        cx: &mut gpui::TestAppContext,
+    ) -> (
+        tokio::runtime::Runtime,
+        Services,
+        SessionId,
+        SharedFrame,
+        gpui::Entity<RdpView>,
+        &mut gpui::VisualTestContext,
+    ) {
+        use session_manager::testing::{MockBehavior, MockFactory};
+
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .expect("runtime");
+        let dir = std::env::temp_dir().join("pearl-rdp-view-tests");
+        let (frame, signal) = (SharedFrame::default(), Arc::new(RenderSignal::default()));
+        let guard = runtime.enter();
+        let (services, streams) = Services::new(
+            &application::AppConfig::default(),
+            storage::Store::open_in_memory().expect("store"),
+            Arc::new(credentials::MemoryStore::default()),
+            application::AppPaths {
+                freerdp_dir: dir.join("freerdp"),
+                downloads_dir: dir.join("downloads"),
+            },
+            runtime.handle().clone(),
+        );
+        // Nothing reads the events; the session manager must not wait.
+        runtime.spawn(async move {
+            let mut streams = streams;
+            while streams.sessions.recv().await.is_some() {}
+        });
+        let session = services
+            .sessions()
+            .open(session_manager::OpenSession {
+                profile_id: domain::ProfileId::new(),
+                title: "desktop".into(),
+                protocol: domain::Protocol::Rdp,
+                surface: protocol_api::SessionSurface::Frame {
+                    frame: Arc::clone(&frame),
+                    signal: Arc::clone(&signal),
+                },
+                factory: MockFactory::new(MockBehavior::Echo),
+            })
+            .expect("open");
+        drop(guard);
+        let (view, vcx) = cx.add_window_view({
+            let (services, frame) = (services.clone(), Arc::clone(&frame));
+            move |_, cx| RdpView::new(session, frame, signal, services, cx)
+        });
+        (runtime, services, session, frame, view, vcx)
+    }
+
+    /// Redraws the view until `done` (the mock engine runs on real threads).
+    fn redraw_until(
+        view: &gpui::Entity<RdpView>,
+        cx: &mut gpui::VisualTestContext,
+        done: impl Fn(&RdpView) -> bool,
+    ) {
+        for _ in 0..500 {
+            view.update(cx, |_, cx| cx.notify());
+            cx.run_until_parked();
+            if view.read_with(cx, |v, _| done(v)) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("the view did not reach the expected state");
+    }
+
+    #[gpui::test]
+    fn a_new_connection_gets_the_view_size_again(cx: &mut gpui::TestAppContext) {
+        let (_runtime, services, session, frame, view, cx) = mock_session_view(cx);
+        redraw_until(&view, cx, |v| v.requested_size.get().is_some());
+
+        // The connection ends and the user reconnects while the view is
+        // hidden; the engine marks the new connection on the frame.
+        services.sessions().disconnect(session).expect("disconnect");
+        for _ in 0..500 {
+            if services
+                .sessions()
+                .snapshot(session)
+                .is_some_and(|s| !s.status.is_active())
+            {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        frame.lock().expect("lock").begin_connection();
+        view.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        assert_eq!(view.read_with(cx, |v, _| v.requested_size.get()), None);
+
+        services.sessions().reconnect(session).expect("reconnect");
+        redraw_until(&view, cx, |v| v.requested_size.get().is_some());
+        services.sessions().close(session).expect("close");
+    }
+
+    #[gpui::test]
+    fn the_cursor_changes_without_uploading_the_desktop(cx: &mut gpui::TestAppContext) {
+        let (_runtime, services, session, frame, view, cx) = mock_session_view(cx);
+        let image = |v: &RdpView| v.image.as_ref().map(|i| i.id);
+        frame.lock().expect("lock").resize(64, 48).expect("valid");
+        redraw_until(&view, cx, |v| v.image.is_some());
+        let desktop = view.read_with(cx, |v, _| image(v));
+        assert!(view.read_with(cx, |v, _| v.cursor_output.is_none()));
+
+        let cursor = RemoteCursor::Image(cursor_image(8, 8, (1, 1)));
+        frame.lock().expect("lock").set_cursor(cursor.clone());
+        redraw_until(&view, cx, |v| v.cursor == cursor);
+        // Test windows have no native cursor: it is painted.
+        let first = view.read_with(cx, |v, _| v.cursor_image.as_ref().map(|i| i.id));
+        assert!(first.is_some());
+        cx.simulate_mouse_move(point(px(20.0), px(20.0)), None, Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(
+            view.read_with(cx, |v, _| v.cursor_image.as_ref().map(|i| i.id)),
+            first,
+            "the texture is kept while the cursor does not change"
+        );
+
+        frame.lock().expect("lock").set_cursor(RemoteCursor::Hidden);
+        redraw_until(&view, cx, |v| v.cursor == RemoteCursor::Hidden);
+        assert!(view.read_with(cx, |v, _| v.cursor_image.is_none()));
+
+        // A reconnect starts with the arrow.
+        frame.lock().expect("lock").begin_connection();
+        redraw_until(&view, cx, |v| v.cursor == RemoteCursor::Default);
+        assert_eq!(view.read_with(cx, |v, _| image(v)), desktop);
+        services.sessions().close(session).expect("close");
     }
 
     #[test]

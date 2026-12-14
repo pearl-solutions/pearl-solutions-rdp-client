@@ -4,8 +4,14 @@
 //! under the same mutex and copies the pixels it needs into a texture. The
 //! buffer is allocated once per connection (and on desktop resize), never
 //! per frame.
+//!
+//! The buffer also carries the remote mouse cursor (ADR 0019). It has no
+//! effect on the frame generation: a cursor change must not make readers
+//! upload the whole desktop again.
 
 use std::sync::{Arc, Mutex};
+
+use crate::cursor::RemoteCursor;
 
 /// Shared frame buffer handle.
 pub type SharedFrame = Arc<Mutex<FrameBuffer>>;
@@ -24,6 +30,8 @@ pub struct FrameBuffer {
     height: u32,
     data: Vec<u8>,
     generation: u64,
+    cursor: RemoteCursor,
+    connection: u64,
 }
 
 /// Error returned for invalid frame geometry.
@@ -57,6 +65,36 @@ impl FrameBuffer {
     /// Incremented on every change; lets readers skip unchanged frames.
     pub fn generation(&self) -> u64 {
         self.generation
+    }
+
+    /// Cursor to show over the remote desktop.
+    pub fn cursor(&self) -> &RemoteCursor {
+        &self.cursor
+    }
+
+    /// Changes the remote cursor. Returns whether it is different from the
+    /// current one, i.e. whether readers must be notified. The frame
+    /// generation does not change.
+    pub fn set_cursor(&mut self, cursor: RemoteCursor) -> bool {
+        let changed = self.cursor != cursor;
+        if changed {
+            self.cursor = cursor;
+        }
+        changed
+    }
+
+    /// Called by the engine when it starts a connection: a reconnect keeps
+    /// the same buffer, whose cursor belongs to the previous connection.
+    /// The last image is kept.
+    pub fn begin_connection(&mut self) {
+        self.connection = self.connection.wrapping_add(1);
+        self.cursor = RemoteCursor::Default;
+    }
+
+    /// Number of connections started on this buffer. Lets a view detect a
+    /// new connection, even when it was hidden meanwhile.
+    pub fn connection(&self) -> u64 {
+        self.connection
     }
 
     /// Whether the buffer holds an image.
@@ -127,6 +165,7 @@ impl FrameBuffer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cursor::CursorImage;
 
     #[test]
     fn resize_validates_geometry() {
@@ -162,6 +201,39 @@ mod tests {
         let src = vec![0u8; 10];
         assert!(frame.copy_rect(&src, 16, 0, 0, 4, 4).is_err());
         assert!(frame.copy_rect(&src, 2, 0, 0, 1, 1).is_err());
+    }
+
+    #[test]
+    fn cursor_changes_keep_the_generation() {
+        let mut frame = FrameBuffer::default();
+        frame.resize(4, 4).expect("valid");
+        let generation = frame.generation();
+        assert_eq!(*frame.cursor(), RemoteCursor::Default);
+        let image = || {
+            let image = CursorImage::new(2, 1, (0, 0), vec![9; 8]).expect("valid");
+            RemoteCursor::Image(Arc::new(image))
+        };
+        assert!(frame.set_cursor(image()));
+        assert!(!frame.set_cursor(image()), "same image: nothing to notify");
+        assert_eq!(*frame.cursor(), image());
+        assert!(frame.set_cursor(RemoteCursor::Hidden));
+        assert!(!frame.set_cursor(RemoteCursor::Hidden));
+        assert!(frame.set_cursor(RemoteCursor::Default));
+        assert_eq!(frame.generation(), generation);
+    }
+
+    #[test]
+    fn a_new_connection_resets_the_cursor_only() {
+        let mut frame = FrameBuffer::default();
+        frame.resize(4, 4).expect("valid");
+        frame.begin_connection();
+        assert!(frame.set_cursor(RemoteCursor::Hidden));
+        let (generation, connection) = (frame.generation(), frame.connection());
+        frame.begin_connection();
+        assert_eq!(*frame.cursor(), RemoteCursor::Default);
+        assert_ne!(frame.connection(), connection);
+        assert_eq!(frame.generation(), generation, "the last image is kept");
+        assert!(!frame.is_empty());
     }
 
     #[test]

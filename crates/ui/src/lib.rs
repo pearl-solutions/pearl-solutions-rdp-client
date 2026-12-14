@@ -23,6 +23,7 @@ use std::time::Duration;
 use application::{EventStreams, Services};
 use gpui::{AppContext, Application};
 
+pub use crate::root::BuildInfo;
 use crate::state::AppState;
 pub use crate::state::LayoutPrefs;
 
@@ -31,13 +32,16 @@ const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Runs the GPUI application until the last window is closed. Blocks the
 /// calling thread (the UI thread). `layout` is the remembered window layout,
-/// loaded before the UI starts; changes are saved off the UI thread.
-pub fn run(services: Services, streams: EventStreams, layout: LayoutPrefs) {
+/// loaded before the UI starts; changes are saved off the UI thread. `build`
+/// describes the running build ("About" dialog).
+pub fn run(services: Services, streams: EventStreams, layout: LayoutPrefs, build: BuildInfo) {
     Application::new().run(move |cx| {
         text_input::bind_keys(cx);
         root::bind_keys(cx);
         let state = cx.new(|cx| {
-            let mut state = AppState::new(services.clone()).with_layout(layout);
+            let mut state = AppState::new(services.clone())
+                .with_layout(layout)
+                .with_build(build);
             state.reload_catalog(cx);
             state
         });

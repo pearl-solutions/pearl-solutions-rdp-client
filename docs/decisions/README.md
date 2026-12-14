@@ -22,3 +22,4 @@ Each record states context, options, decision, consequences, risks and date.
 | [0016](0016-product-rename.md) | Product renamed Pearl Solutions Remote Client; data directories, saved passwords and exports migrated automatically |
 | [0017](0017-rdp-sharing-on-by-default.md) | New RDP profiles have the graphics pipeline, audio, text clipboard and file copy-paste on; existing and imported profiles unchanged |
 | [0018](0018-auto-update.md) | Update check against GitHub Releases at startup (can be turned off); one-click install of the release archive after its SHA-256 check, then restart |
+| [0019](0019-remote-cursor.md) | Remote mouse cursor over the RDP view: native cursor on Windows (window subclass in `pearl-platform`), painted on Linux, local arrow on macOS |

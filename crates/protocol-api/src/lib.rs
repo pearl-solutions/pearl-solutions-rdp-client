@@ -10,6 +10,7 @@
 //! raise a [`RenderSignal`], which coalesces notifications so that at most
 //! one "output ready" event per session is pending at any time.
 
+pub mod cursor;
 pub mod frame;
 pub mod trust;
 
@@ -25,6 +26,7 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
+pub use cursor::{CursorImage, RemoteCursor};
 pub use frame::{FrameBuffer, SharedFrame};
 pub use trust::{RdpCertificate, SshHostKey, TrustOutcome, TrustVerifier};
 

@@ -5,7 +5,8 @@
 //! an IP address.
 
 use rdp_ffi::{
-    CertificateInfo, ChannelOptions, ClientCallbacks, ClientConfig, FrameUpdate, RdpClient, SecurityMode,
+    CertificateInfo, ChannelOptions, ClientCallbacks, ClientConfig, CursorUpdate, FrameUpdate, RdpClient,
+    SecurityMode,
 };
 
 struct NoopCallbacks;
@@ -16,6 +17,7 @@ impl ClientCallbacks for NoopCallbacks {
     }
     fn on_resize(&mut self, _width: u32, _height: u32) {}
     fn on_frame(&mut self, _update: FrameUpdate<'_>) {}
+    fn on_cursor(&mut self, _cursor: CursorUpdate<'_>) {}
 }
 
 #[test]

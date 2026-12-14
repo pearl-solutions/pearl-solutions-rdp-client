@@ -29,6 +29,15 @@ pub enum AppEvent {
     /// A file transfer ended (completed, failed or cancelled); its progress
     /// is no longer shown.
     TransferEnded(TransferId),
+    /// A secret typed again after a refusal was accepted by the server and
+    /// saved in the OS credential store. For RDP without NLA, "accepted" only
+    /// means "connected": the remote logon screen checks the password later.
+    SecretSaved,
+    /// That secret was accepted by the server but could not be saved.
+    SecretNotSaved {
+        /// Reason, for the user.
+        message: String,
+    },
     /// A newer release is published (ADR 0018).
     UpdateAvailable {
         /// Its version.

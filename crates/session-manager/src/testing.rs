@@ -34,6 +34,9 @@ pub struct MockStats {
     pub created: AtomicUsize,
     /// Engines currently running.
     pub running: AtomicUsize,
+    /// Keyboard and mouse input received, in order (clipboard and file
+    /// commands are answered instead of recorded).
+    pub rdp_inputs: Mutex<Vec<RdpInput>>,
 }
 
 /// Factory producing [`MockEngine`]s.
@@ -206,7 +209,12 @@ impl SessionEngine for MockEngine {
                             };
                             let _ = ctx.events.send(EngineEvent::FileNotice(notice)).await;
                         }
-                        Some(EngineCommand::Rdp(_) | EngineCommand::RdpResize(_)) => {}
+                        Some(EngineCommand::Rdp(input)) => {
+                            if let Ok(mut inputs) = self.stats.rdp_inputs.lock() {
+                                inputs.push(input);
+                            }
+                        }
+                        Some(EngineCommand::RdpResize(_)) => {}
                     }
                 }
             }

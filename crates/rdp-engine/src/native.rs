@@ -8,14 +8,15 @@ use std::time::{Duration, Instant};
 
 use domain::{FailureKind, RdpSecurityMode, SessionFailure, SessionId, SessionStatus};
 use protocol_api::{
-    ClipboardText, DisplaySize, EngineCommand, EngineContext, EngineEvent, FileNotice, FileProgress,
-    MAX_OFFERED_PATHS, MouseButton, RdpCertificate, RdpInput, RemoteFilesSummary, RenderSignal, SharedFrame,
-    TrustOutcome, TrustVerifier,
+    ClipboardText, CursorImage, DisplaySize, EngineCommand, EngineContext, EngineEvent, FileNotice,
+    FileProgress, MAX_OFFERED_PATHS, MouseButton, RdpCertificate, RdpInput, RemoteCursor, RemoteFilesSummary,
+    RenderSignal, SharedFrame, TrustOutcome, TrustVerifier,
 };
 use rdp_ffi::{
     AbortHandle, CertificateInfo, ChannelOptions, ClientCallbacks, ClientConfig, ClipboardOffer,
-    ConnectError, DisplayLayout, DisplayOutcome, DownloadError, DownloadEvent, DownloadProgress, FrameUpdate,
-    LocalFileList, ProcessOutcome, RdpClient, RemoteFileList, SecurityMode, WakeHandle, collect_local_files,
+    ConnectError, CursorUpdate, DisplayLayout, DisplayOutcome, DownloadError, DownloadEvent,
+    DownloadProgress, FrameUpdate, LocalFileList, ProcessOutcome, RdpClient, RemoteFileList, SecurityMode,
+    WakeHandle, collect_local_files,
 };
 use tokio::runtime::Handle;
 use tokio::sync::{mpsc, oneshot};
@@ -56,10 +57,37 @@ struct FilesSlot {
 
 type SharedFilesSlot = Arc<FilesSlot>;
 
+/// Queues an input for the RDP thread. When the queue is full the input is
+/// lost, except `ReleaseAll`: it is remembered in `release_due`, and sent
+/// before any later input, so that no key stays pressed on the server.
+fn queue_input(
+    queue: &std_mpsc::SyncSender<RdpInput>,
+    release_due: &AtomicBool,
+    input: RdpInput,
+) -> Result<(), ()> {
+    if release_due.load(Ordering::SeqCst) {
+        queue.try_send(RdpInput::ReleaseAll).map_err(drop)?;
+        release_due.store(false, Ordering::SeqCst);
+    }
+    let is_release = matches!(input, RdpInput::ReleaseAll);
+    queue.try_send(input).map_err(|_| {
+        if is_release {
+            release_due.store(true, Ordering::SeqCst);
+        }
+    })
+}
+
 /// Minimum interval between two progress events of a file copy.
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(250);
 
 pub(crate) async fn run(engine: RdpEngine, mut ctx: EngineContext) {
+    // Before the first status: the view redrawn for it must already see the
+    // new connection and no cursor of the previous one.
+    engine
+        .frame
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .begin_connection();
     if !ctx.status(SessionStatus::Connecting).await {
         return;
     }
@@ -67,6 +95,7 @@ pub(crate) async fn run(engine: RdpEngine, mut ctx: EngineContext) {
     let cancelled = Arc::new(AtomicBool::new(false));
     let controls = Arc::new(Mutex::new(Controls::default()));
     let (input_tx, input_rx) = std_mpsc::sync_channel::<RdpInput>(INPUT_QUEUE_CAPACITY);
+    let release_due = Arc::new(AtomicBool::new(false));
     let resize_slot = ResizeSlot::default();
     let clipboard_slot = ClipboardSlot::default();
     let files_slot = SharedFilesSlot::default();
@@ -79,6 +108,7 @@ pub(crate) async fn run(engine: RdpEngine, mut ctx: EngineContext) {
         let controls = Arc::clone(&controls);
         let cancel = cancel.clone();
         let session_id = ctx.session_id;
+        let release_due = Arc::clone(&release_due);
         let resize_slot = Arc::clone(&resize_slot);
         let clipboard_slot = Arc::clone(&clipboard_slot);
         let files_slot = Arc::clone(&files_slot);
@@ -87,6 +117,7 @@ pub(crate) async fn run(engine: RdpEngine, mut ctx: EngineContext) {
             .spawn(move || {
                 let channels = ThreadChannels {
                     inputs: input_rx,
+                    release_due,
                     resize: resize_slot,
                     clipboard: clipboard_slot,
                     files: files_slot,
@@ -139,7 +170,7 @@ pub(crate) async fn run(engine: RdpEngine, mut ctx: EngineContext) {
                     }
                 }
                 Some(EngineCommand::Rdp(input)) => {
-                    if input_tx.try_send(input).is_err() {
+                    if queue_input(&input_tx, &release_due, input).is_err() {
                         debug!(session = %ctx.session_id, "rdp input queue full; event dropped");
                     }
                     if let Some(wake) = &controls.lock().unwrap_or_else(PoisonError::into_inner).wake {
@@ -217,6 +248,31 @@ struct Callbacks {
     cancel: CancellationToken,
 }
 
+/// The shared form of a cursor sent by the server. One that does not pass
+/// validation is shown as the default cursor.
+fn remote_cursor(cursor: CursorUpdate<'_>) -> RemoteCursor {
+    match cursor {
+        CursorUpdate::Default => RemoteCursor::Default,
+        CursorUpdate::Hidden => RemoteCursor::Hidden,
+        CursorUpdate::Image(image) => {
+            CursorImage::new(image.width, image.height, image.hotspot, image.bgra.clone())
+                .map_or(RemoteCursor::Default, |image| {
+                    RemoteCursor::Image(Arc::new(image))
+                })
+        }
+    }
+}
+
+/// Forgets the remote cursor when the connection ends. Called before the
+/// final status is sent, so that the view redrawn for it shows the arrow;
+/// there is no notification of its own.
+fn reset_cursor(frame: &SharedFrame) {
+    frame
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .set_cursor(RemoteCursor::Default);
+}
+
 impl Callbacks {
     fn notify(&self) {
         if self.signal.mark() {
@@ -278,6 +334,18 @@ impl ClientCallbacks for Callbacks {
             }
         }
         self.notify();
+    }
+
+    fn on_cursor(&mut self, cursor: CursorUpdate<'_>) {
+        let cursor = remote_cursor(cursor);
+        let changed = self
+            .frame
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .set_cursor(cursor);
+        if changed {
+            self.notify();
+        }
     }
 }
 
@@ -524,6 +592,8 @@ fn send_status(events: &mpsc::Sender<EngineEvent>, status: SessionStatus) {
 /// Receiving ends used by the RDP thread.
 struct ThreadChannels {
     inputs: std_mpsc::Receiver<RdpInput>,
+    /// A `ReleaseAll` did not fit in `inputs` (see [`queue_input`]).
+    release_due: Arc<AtomicBool>,
     resize: ResizeSlot,
     clipboard: ClipboardSlot,
     files: SharedFilesSlot,
@@ -589,6 +659,7 @@ fn thread_main(
         config_dir: &config_dir,
         options: channel_options(&request),
     };
+    let frame = Arc::clone(&engine.frame);
     let callbacks = Callbacks {
         session_id,
         host: request.host.clone(),
@@ -626,6 +697,7 @@ fn thread_main(
         Err(err) => {
             if !cancelled.load(Ordering::SeqCst) {
                 info!(session = %session_id, error = %err.name, "rdp connection failed");
+                reset_cursor(&frame);
                 send_status(&events, SessionStatus::Failed(map_connect_error(&err)));
             }
             drop(controls.lock().map(|mut c| *c = Controls::default()));
@@ -657,6 +729,9 @@ fn thread_main(
         while let Ok(input) = channels.inputs.try_recv() {
             apply_input(&mut client, input, &events);
         }
+        if channels.release_due.swap(false, Ordering::SeqCst) {
+            client.release_all();
+        }
         apply_resize(&mut client, session_id, &channels.resize, &mut debouncer);
         let outcome = client.process(PROCESS_TIMEOUT_MS);
         forward_remote_clipboard(&mut client, session_id, &events);
@@ -666,6 +741,7 @@ fn thread_main(
             ProcessOutcome::Disconnected(reason) => {
                 if !cancelled.load(Ordering::SeqCst) {
                     info!(session = %session_id, reason = ?reason, "rdp session ended by server or network");
+                    reset_cursor(&frame);
                     send_status(&events, SessionStatus::Disconnected);
                 }
                 break;
@@ -674,6 +750,8 @@ fn thread_main(
     }
     // Forbid aborts/wakes, then disconnect and free native resources.
     drop(controls.lock().map(|mut c| *c = Controls::default()));
+    // FreeRDP resets the pointer while disconnecting; nothing to notify then.
+    reset_cursor(&frame);
     drop(client);
     debug!(session = %session_id, "rdp thread finished");
 }
@@ -693,6 +771,37 @@ mod tests {
     }
 
     #[test]
+    fn a_release_is_never_lost_when_the_queue_is_full() {
+        let key = |down| RdpInput::Key {
+            scancode: 0x1d,
+            extended: false,
+            down,
+        };
+        let (tx, rx) = std_mpsc::sync_channel(2);
+        let due = AtomicBool::new(false);
+        assert!(queue_input(&tx, &due, key(true)).is_ok());
+        assert!(queue_input(&tx, &due, key(true)).is_ok());
+        // Other inputs are dropped without a trace.
+        assert!(queue_input(&tx, &due, key(false)).is_err());
+        assert!(!due.load(Ordering::SeqCst));
+        assert!(queue_input(&tx, &due, RdpInput::ReleaseAll).is_err());
+        assert!(due.load(Ordering::SeqCst), "remembered for the RDP thread");
+
+        // Still full: nothing overtakes the release.
+        assert!(queue_input(&tx, &due, key(true)).is_err());
+        assert!(due.load(Ordering::SeqCst));
+
+        // Room again: the release goes first.
+        assert_eq!(rx.try_iter().count(), 2);
+        assert!(queue_input(&tx, &due, key(true)).is_ok());
+        assert!(!due.load(Ordering::SeqCst));
+        assert_eq!(
+            rx.try_iter().collect::<Vec<_>>(),
+            [RdpInput::ReleaseAll, key(true)]
+        );
+    }
+
+    #[test]
     fn channel_policy_violation_is_reported_before_other_causes() {
         let mut violation = err("FREERDP_ERROR_PRE_CONNECT_FAILED");
         violation.channel_policy_violation = true;
@@ -707,6 +816,145 @@ mod tests {
             rdp_ffi::MAX_CLIPBOARD_TEXT_BYTES,
             protocol_api::MAX_CLIPBOARD_TEXT_BYTES
         );
+    }
+
+    #[test]
+    fn cursor_limits_agree_across_layers() {
+        assert_eq!(
+            rdp_ffi::MAX_POINTER_DIMENSION,
+            protocol_api::cursor::MAX_CURSOR_DIMENSION
+        );
+    }
+
+    struct NoTrust;
+
+    impl TrustVerifier for NoTrust {
+        fn verify_ssh_host_key(
+            &self,
+            _: SessionId,
+            _: protocol_api::SshHostKey,
+        ) -> protocol_api::BoxFuture<'static, TrustOutcome> {
+            Box::pin(async { TrustOutcome::Rejected })
+        }
+
+        fn verify_rdp_certificate(
+            &self,
+            _: SessionId,
+            _: RdpCertificate,
+        ) -> protocol_api::BoxFuture<'static, TrustOutcome> {
+            Box::pin(async { TrustOutcome::Rejected })
+        }
+    }
+
+    #[test]
+    fn cursor_changes_are_published_and_notified_once() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("runtime");
+        let frame = SharedFrame::default();
+        let signal = Arc::new(RenderSignal::default());
+        let (events, mut rx) = mpsc::channel(8);
+        let mut callbacks = Callbacks {
+            session_id: SessionId::new(),
+            host: String::new(),
+            port: 0,
+            frame: Arc::clone(&frame),
+            signal: Arc::clone(&signal),
+            events,
+            verifier: Arc::new(NoTrust),
+            runtime: runtime.handle().clone(),
+            cancel: CancellationToken::new(),
+        };
+        callbacks.on_resize(4, 4);
+        assert!(matches!(rx.try_recv(), Ok(EngineEvent::OutputReady)));
+        signal.clear();
+        let generation = frame.lock().expect("lock").generation();
+        let mut image = rdp_ffi::PointerImage {
+            width: 1,
+            height: 1,
+            hotspot: (9, 9),
+            bgra: vec![1, 2, 3, 4],
+        };
+
+        callbacks.on_cursor(CursorUpdate::Image(&image));
+        assert!(matches!(rx.try_recv(), Ok(EngineEvent::OutputReady)));
+        signal.clear();
+        match frame.lock().expect("lock").cursor() {
+            RemoteCursor::Image(image) => {
+                assert_eq!((image.hotspot(), image.pixels()), ((0, 0), &[1, 2, 3, 4][..]));
+            }
+            other => panic!("unexpected cursor {other:?}"),
+        }
+        // Selected again by the server: nothing changes.
+        callbacks.on_cursor(CursorUpdate::Image(&image));
+        assert!(rx.try_recv().is_err());
+
+        callbacks.on_cursor(CursorUpdate::Hidden);
+        assert!(matches!(rx.try_recv(), Ok(EngineEvent::OutputReady)));
+        signal.clear();
+        assert_eq!(*frame.lock().expect("lock").cursor(), RemoteCursor::Hidden);
+
+        // An inconsistent image is shown as the default cursor.
+        image.bgra.pop();
+        callbacks.on_cursor(CursorUpdate::Image(&image));
+        assert!(matches!(rx.try_recv(), Ok(EngineEvent::OutputReady)));
+        assert_eq!(*frame.lock().expect("lock").cursor(), RemoteCursor::Default);
+        assert_eq!(frame.lock().expect("lock").generation(), generation);
+    }
+
+    /// Connects to a port where nothing listens: a (re)connection forgets
+    /// the cursor of the previous one and is visible to the view.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_connection_resets_the_cursor() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        drop(listener);
+        let dir = tempfile::tempdir().expect("tempdir");
+        let frame = SharedFrame::default();
+        frame.lock().expect("lock").set_cursor(RemoteCursor::Hidden);
+        let engine = RdpEngine {
+            request: RdpConnectRequest {
+                host: "127.0.0.1".into(),
+                port,
+                username: "user".into(),
+                password: domain::SecretString::from("pw"),
+                domain: String::new(),
+                width: 800,
+                height: 600,
+                security: RdpSecurityMode::Negotiate,
+                connect_timeout: Duration::from_secs(5),
+                config_dir: dir.path().to_path_buf(),
+                channels: crate::RdpChannelOptions::default(),
+            },
+            frame: Arc::clone(&frame),
+            signal: Arc::new(RenderSignal::default()),
+            verifier: Arc::new(NoTrust),
+            runtime: Handle::current(),
+        };
+        let (events, mut rx) = mpsc::channel(8);
+        let (_commands, commands) = mpsc::channel(8);
+        let engine = tokio::spawn(run(
+            engine,
+            EngineContext {
+                session_id: SessionId::new(),
+                events,
+                commands,
+                cancel: CancellationToken::new(),
+            },
+        ));
+        let first = rx.recv().await.expect("event");
+        assert!(matches!(first, EngineEvent::Status(SessionStatus::Connecting)));
+        {
+            let frame = frame.lock().expect("lock");
+            assert_eq!(*frame.cursor(), RemoteCursor::Default);
+            assert_eq!(frame.connection(), 1);
+        }
+        let last = tokio::time::timeout(Duration::from_secs(30), rx.recv())
+            .await
+            .expect("in time")
+            .expect("event");
+        assert!(matches!(last, EngineEvent::Status(SessionStatus::Failed(_))));
+        engine.await.expect("engine task");
     }
 
     #[test]

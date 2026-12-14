@@ -7,13 +7,14 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use credentials::{CredentialError, CredentialKey, CredentialStore};
 use domain::{
-    ConnectionGroup, ConnectionOptions, ConnectionProfile, GroupId, ProfileDraft, ProfileId, Protocol,
-    SavedWorkspace, SavedWorkspaceId, SecretString, SessionId, SessionStatus, SshAuthMethod, ValidationError,
+    ConnectionGroup, ConnectionOptions, ConnectionProfile, FailureKind, GroupId, ProfileDraft, ProfileId,
+    Protocol, SavedWorkspace, SavedWorkspaceId, SecretString, SessionFailure, SessionId, SessionStatus,
+    SshAuthMethod, ValidationError,
 };
 use protocol_api::{FrameBuffer, RenderSignal, SessionSurface};
 use session_manager::{
@@ -114,6 +115,41 @@ pub struct ConnectCredentials {
     pub remember: bool,
 }
 
+/// What to ask to connect a session again after its credentials were
+/// refused or could not be used (see [`Services::credential_retry`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CredentialRetry {
+    /// The connection as the session uses it (it may have been edited or
+    /// deleted since).
+    pub profile: ConnectionProfile,
+    /// [`CredentialNeed::UsernameAndPassword`] or
+    /// [`CredentialNeed::KeyPassphrase`].
+    pub need: CredentialNeed,
+    /// User name of the failed attempt.
+    pub username: String,
+    /// Why the session failed.
+    pub failure: SessionFailure,
+    /// The saved password could not be read (locked keychain, for example)
+    /// and nothing was refused: an ordinary reconnection reads it again.
+    /// Never for a key: its passphrase may have been read and be wrong.
+    pub can_use_saved: bool,
+}
+
+impl CredentialRetry {
+    /// Whether new credentials may fix a failure of this kind. The final
+    /// answer depends on the session: [`Services::credential_retry`].
+    pub const fn may_fix(kind: FailureKind) -> bool {
+        matches!(kind, FailureKind::Authentication | FailureKind::Credentials)
+    }
+
+    /// Whether the saved password of `current`, the connection as it is now,
+    /// may be used by the session: it was not refused, and the connection
+    /// still has the same server and account.
+    pub fn can_use_saved_of(&self, current: &ConnectionProfile) -> bool {
+        self.can_use_saved && current.has_saved_secret && same_login(current, &self.profile, &self.username)
+    }
+}
+
 /// How to change a profile's saved secret.
 #[derive(Debug, Clone)]
 pub enum SecretUpdate {
@@ -158,6 +194,37 @@ pub struct AppPaths {
     pub downloads_dir: PathBuf,
 }
 
+/// What the services remember about an open session.
+struct SessionRecord {
+    /// The profile when the session was opened.
+    profile: ConnectionProfile,
+    /// Credentials typed for this session, shared with its engine factory.
+    typed: Arc<Mutex<TypedSecrets>>,
+    /// Save the typed secret once the server accepted it.
+    save_when_connected: bool,
+}
+
+impl SessionRecord {
+    /// User name the session connects with.
+    fn username(&self) -> String {
+        self.typed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .username
+            .clone()
+            .unwrap_or_else(|| self.profile.username.clone())
+    }
+}
+
+/// A typed secret that the server accepted and the user wants to save.
+struct AcceptedSecret {
+    /// The profile when the session was opened.
+    profile: ConnectionProfile,
+    /// User name it was accepted for.
+    username: String,
+    secret: SecretString,
+}
+
 struct Inner {
     store: Arc<Mutex<Store>>,
     credentials: Arc<dyn CredentialStore>,
@@ -166,7 +233,7 @@ struct Inner {
     runtime: Handle,
     paths: AppPaths,
     app_events: mpsc::Sender<AppEvent>,
-    session_profiles: Mutex<HashMap<SessionId, ProfileId>>,
+    session_records: Mutex<HashMap<SessionId, SessionRecord>>,
     sftp: tokio::sync::Mutex<HashMap<SessionId, Arc<SftpClient>>>,
     next_transfer: AtomicU64,
     shutdown: CancellationToken,
@@ -236,7 +303,7 @@ impl Services {
                 runtime: runtime.clone(),
                 paths,
                 app_events: app_tx,
-                session_profiles: Mutex::new(HashMap::new()),
+                session_records: Mutex::new(HashMap::new()),
                 sftp: tokio::sync::Mutex::new(HashMap::new()),
                 next_transfer: AtomicU64::new(1),
                 shutdown: CancellationToken::new(),
@@ -320,18 +387,20 @@ impl Services {
                 id,
                 status: SessionStatus::Connected,
             } => {
-                let profile = self
-                    .inner
-                    .session_profiles
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .get(id)
-                    .copied();
-                if let Some(profile) = profile {
-                    let now = OffsetDateTime::now_utc();
-                    let _ = self
-                        .blocking(move |store| store.touch_last_connected(profile, now))
-                        .await;
+                let Some((profile, accepted)) = self.session_accepted(*id) else {
+                    return;
+                };
+                let now = OffsetDateTime::now_utc();
+                let _ = self
+                    .blocking(move |store| store.touch_last_connected(profile, now))
+                    .await;
+                if let Some(accepted) = accepted {
+                    // Apart: a keychain waiting for the user must not hold
+                    // back the events of the sessions.
+                    let this = self.clone();
+                    self.inner
+                        .runtime
+                        .spawn(async move { this.save_accepted_secret(accepted).await });
                 }
             }
             SessionEvent::StatusChanged { id, status } if !status.is_active() => {
@@ -339,14 +408,66 @@ impl Services {
             }
             SessionEvent::Removed { id } => {
                 self.inner.sftp.lock().await.remove(id);
-                self.inner
-                    .session_profiles
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .remove(id);
+                self.session_records().remove(id);
             }
             _ => {}
         }
+    }
+
+    fn session_records(&self) -> MutexGuard<'_, HashMap<SessionId, SessionRecord>> {
+        self.inner
+            .session_records
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Profile of a session that just connected, with the typed secret to
+    /// save, if any (handed over once). RDP without NLA: the remote logon
+    /// screen checks the password later and its answer is not known here.
+    fn session_accepted(&self, id: SessionId) -> Option<(ProfileId, Option<AcceptedSecret>)> {
+        let mut records = self.session_records();
+        let record = records.get_mut(&id)?;
+        let accepted = if std::mem::take(&mut record.save_when_connected) {
+            let username = record.username();
+            let typed = record.typed.lock().unwrap_or_else(PoisonError::into_inner);
+            typed.secret.clone().map(|secret| AcceptedSecret {
+                profile: record.profile.clone(),
+                username,
+                secret,
+            })
+        } else {
+            None
+        };
+        Some((record.profile.id, accepted))
+    }
+
+    /// Saves a secret accepted by the server in the OS credential store and
+    /// reports the outcome.
+    async fn save_accepted_secret(&self, accepted: AcceptedSecret) {
+        let event = match self.store_accepted_secret(accepted).await {
+            Ok(true) => AppEvent::SecretSaved,
+            Ok(false) => AppEvent::SecretNotSaved {
+                message: "the connection was edited, or has another user name".to_owned(),
+            },
+            Err(err) => AppEvent::SecretNotSaved {
+                message: err.to_string(),
+            },
+        };
+        let _ = self.inner.app_events.send(event).await;
+    }
+
+    /// Returns `false`, without saving, when the profile would use the
+    /// secret for another server or account than the one that accepted it.
+    async fn store_accepted_secret(&self, accepted: AcceptedSecret) -> Result<bool, AppError> {
+        let profile = self.profile(accepted.profile.id).await?;
+        let key = secret_key(&profile);
+        if !same_login(&profile, &accepted.profile, &accepted.username) {
+            return Ok(false);
+        }
+        self.credentials(move |c| c.set(key, &accepted.secret)).await?;
+        self.blocking(move |store| store.set_has_saved_secret(profile.id, true))
+            .await?;
+        Ok(true)
     }
 
     async fn blocking<T: Send + 'static>(
@@ -565,10 +686,10 @@ impl Services {
             draft.username.clone_from(username);
             draft.validate()?;
         }
-        let typed = TypedSecrets {
+        let typed = Arc::new(Mutex::new(TypedSecrets {
             username: credentials.username.filter(|u| !u.trim().is_empty()),
             secret: credentials.secret,
-        };
+        }));
         let verifier: Arc<dyn protocol_api::TrustVerifier> =
             Arc::new(TrustHandle(Arc::clone(&self.inner.trust)));
         let signal = Arc::new(RenderSignal::default());
@@ -588,7 +709,7 @@ impl Services {
                         username: profile.username.clone(),
                         options: ssh.clone(),
                         use_saved_secret: profile.has_saved_secret,
-                        typed: Mutex::new(typed),
+                        typed: Arc::clone(&typed),
                         credentials: Arc::clone(&self.inner.credentials),
                         terminal: Arc::clone(&terminal),
                         signal: Arc::clone(&signal),
@@ -618,7 +739,7 @@ impl Services {
                         username: profile.username.clone(),
                         options: rdp.clone(),
                         use_saved_secret: profile.has_saved_secret,
-                        typed: Mutex::new(typed),
+                        typed: Arc::clone(&typed),
                         credentials: Arc::clone(&self.inner.credentials),
                         frame: Arc::clone(&frame),
                         signal: Arc::clone(&signal),
@@ -629,6 +750,8 @@ impl Services {
                     (SessionSurface::Frame { frame, signal }, Arc::new(factory))
                 }
             };
+        // Recorded before the first event of the session is handled.
+        let mut records = self.session_records();
         let session = self.inner.sessions.open(OpenSession {
             profile_id: profile.id,
             title: profile.name.clone(),
@@ -636,12 +759,121 @@ impl Services {
             surface,
             factory,
         })?;
-        self.inner
-            .session_profiles
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(session, profile.id);
+        records.insert(
+            session,
+            SessionRecord {
+                profile,
+                typed,
+                save_when_connected: false,
+            },
+        );
         Ok(session)
+    }
+
+    /// What to ask before connecting `session` again, when it failed and
+    /// new credentials can help; `None` when an ordinary reconnection is
+    /// the right action.
+    ///
+    /// * Password (RDP, SSH): the user name and the password. The server
+    ///   does not tell a wrong password from an unknown user or a locked
+    ///   account.
+    /// * SSH key: the passphrase, only when the key could not be decrypted.
+    ///   A key refused by the server stays refused whatever the passphrase.
+    pub async fn credential_retry(&self, session: SessionId) -> Option<CredentialRetry> {
+        let SessionStatus::Failed(failure) = self.inner.sessions.snapshot(session)?.status else {
+            return None;
+        };
+        if !CredentialRetry::may_fix(failure.kind) {
+            return None;
+        }
+        let (profile, username, can_use_saved) = {
+            let records = self.session_records();
+            let record = records.get(&session)?;
+            let typed = record
+                .typed
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .secret
+                .is_some();
+            let can_use_saved =
+                failure.kind == FailureKind::Credentials && record.profile.has_saved_secret && !typed;
+            (record.profile.clone(), record.username(), can_use_saved)
+        };
+        let key_path = match &profile.options {
+            ConnectionOptions::Ssh(ssh) => match &ssh.auth {
+                SshAuthMethod::PublicKey { key_path } => Some(key_path.clone()),
+                SshAuthMethod::Password => None,
+            },
+            ConnectionOptions::Rdp(_) => None,
+        };
+        let need = match key_path {
+            None => CredentialNeed::UsernameAndPassword,
+            Some(_) if failure.kind == FailureKind::Authentication => return None,
+            Some(path) => {
+                // Also `Credentials`: an unreadable or malformed key file.
+                let encrypted =
+                    tokio::task::spawn_blocking(move || ssh_engine::private_key_needs_passphrase(&path))
+                        .await
+                        .ok()?;
+                if !encrypted.unwrap_or(false) {
+                    return None;
+                }
+                CredentialNeed::KeyPassphrase
+            }
+        };
+        Some(CredentialRetry {
+            profile,
+            need,
+            username,
+            failure,
+            can_use_saved: can_use_saved && need == CredentialNeed::UsernameAndPassword,
+        })
+    }
+
+    /// Reconnects a disconnected or failed session with the credentials the
+    /// user just typed (explicit user action, ADR 0008). They replace those
+    /// typed before and win over a saved secret for the rest of the
+    /// session. With `remember`, the secret is saved in the OS credential
+    /// store once the session is connected ([`AppEvent::SecretSaved`] or
+    /// [`AppEvent::SecretNotSaved`]), never before.
+    ///
+    /// Never blocks. On error nothing is replaced nor saved.
+    pub fn reconnect_with(
+        &self,
+        session: SessionId,
+        credentials: ConnectCredentials,
+    ) -> Result<(), AppError> {
+        let mut records = self.session_records();
+        let record = records.get_mut(&session).ok_or(AppError::NotFound)?;
+        let Some(secret) = credentials.secret.filter(|s| !s.is_empty()) else {
+            // Without a secret, the refused one would be sent again.
+            return Err(AppError::NeedsCredentials(CredentialNeed::Password));
+        };
+        let username = credentials.username.filter(|u| !u.trim().is_empty());
+        if let Some(username) = &username {
+            let mut draft = record.profile.to_draft();
+            draft.username.clone_from(username);
+            draft.validate()?;
+        }
+        {
+            // Held until the reconnection is accepted: the engine factory
+            // cannot read the new credentials otherwise.
+            let mut typed = record.typed.lock().unwrap_or_else(PoisonError::into_inner);
+            let username = username.or_else(|| typed.username.clone());
+            let previous = std::mem::replace(
+                &mut *typed,
+                TypedSecrets {
+                    username,
+                    secret: Some(secret),
+                },
+            );
+            if let Err(err) = self.inner.sessions.reconnect(session) {
+                *typed = previous;
+                return Err(err.into());
+            }
+        }
+        record.save_when_connected = credentials.remember;
+        Ok(())
     }
 
     /// Answers a trust prompt.
@@ -950,6 +1182,22 @@ impl Services {
         self.inner.sftp.lock().await.clear();
         self.inner.sessions.shutdown(timeout).await
     }
+}
+
+/// Whether a secret used by a session opened with `then`, for `username`,
+/// fits the connection as it is `now`: same server, account and key file.
+fn same_login(now: &ConnectionProfile, then: &ConnectionProfile, username: &str) -> bool {
+    let same_account = match (&now.options, &then.options) {
+        // Includes the key file: a passphrase belongs to it.
+        (ConnectionOptions::Ssh(now), ConnectionOptions::Ssh(then)) => now.auth == then.auth,
+        (ConnectionOptions::Rdp(now), ConnectionOptions::Rdp(then)) => now.domain == then.domain,
+        _ => false,
+    };
+    same_account
+        && now.host == then.host
+        && now.port == then.port
+        // Without a user name, the profile asks for it each time.
+        && (now.username.trim().is_empty() || now.username.trim() == username.trim())
 }
 
 fn secret_key(profile: &ConnectionProfile) -> CredentialKey {

@@ -36,3 +36,5 @@ tempfile.workspace = true
 [build-dependencies]
 # Windows icon and version resources (already used by GPUI for its manifest).
 embed-resource = "3"
+# Build date shown in the "About" dialog.
+time.workspace = true

@@ -24,8 +24,23 @@ machine or a malicious local administrator.
 - SQLite only stores a `has_saved_secret` flag. Exports never contain secrets
   and unknown fields (e.g. a smuggled `password`) are rejected on import.
 - `SecretString` zeroizes on drop and never prints its content. Secrets typed
-  for a session without saving are kept in memory for that session only (for
-  explicit reconnects).
+  for a session are kept in memory for that session only (for explicit
+  reconnects); a secret typed again after a refusal replaces the previous
+  one, wins over the saved one, and is saved only once the server accepted
+  it, and only if the connection still has the same server, user name,
+  domain and key file.
+- A session never sends a refused password or passphrase again: reconnecting
+  asks for it first, and nothing is sent until the user submits the dialog
+  (an account can be locked after a few failures, ADR 0008). A refused SSH
+  key offers an ordinary reconnection, since no passphrase can change it.
+  When the saved password could not be read and nothing was sent (locked
+  keychain), an empty field reads the keychain again, unless the server or
+  the account of the connection was edited meanwhile.
+- Limit: for RDP without NLA (security set to TLS, or a server that does not
+  offer NLA), the remote logon screen checks the password after the
+  connection and the application does not see the result. "Accepted" then
+  only means "connected": a wrong password can be saved, and an ordinary
+  reconnection sends it again.
 - Text fields marked as secret are masked and cannot be copied.
 - Errors from the credential store are mapped to categories without their
   source (`keyring::Error::BadEncoding` carries raw bytes).

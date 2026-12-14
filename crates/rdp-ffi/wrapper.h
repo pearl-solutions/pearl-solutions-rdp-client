@@ -2,8 +2,10 @@
 #include <freerdp/freerdp.h>
 #include <freerdp/client.h>
 #include <freerdp/codecs.h>
+#include <freerdp/codec/color.h>
 #include <freerdp/gdi/gdi.h>
 #include <freerdp/gdi/gfx.h>
+#include <freerdp/graphics.h>
 #include <freerdp/input.h>
 #include <freerdp/settings.h>
 #include <freerdp/error.h>

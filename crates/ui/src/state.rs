@@ -10,8 +10,8 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use application::{
-    AppEvent, Catalog, Services, TransferId, TrustDecision, TrustPrompt, UiPrefs, WindowId, WindowPlacement,
-    Workspace,
+    AppEvent, Catalog, CredentialRetry, Services, TransferId, TrustDecision, TrustPrompt, UiPrefs, WindowId,
+    WindowPlacement, Workspace,
 };
 use domain::{GroupId, ProfileId, SessionId, SessionSnapshot, SessionStatus};
 use gpui::{AnyWindowHandle, App, AppContext, Context, Entity};
@@ -19,6 +19,7 @@ use protocol_api::SessionSurface;
 use session_manager::SessionEvent;
 
 use crate::rdp_view::RdpView;
+use crate::root::BuildInfo;
 use crate::terminal_view::TerminalView;
 
 /// Maximum number of notices kept.
@@ -117,6 +118,23 @@ impl SessionInfo {
     }
 }
 
+/// What reconnecting a session requires.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReconnectAction {
+    /// Nothing: reconnect with the same credentials.
+    Reconnect,
+    /// New credentials: the previous ones were refused or unusable.
+    AskCredentials(Box<CredentialRetry>),
+}
+
+/// Whether new credentials can fix a failed session.
+enum CredentialCheck {
+    /// Being checked (number of the check, to ignore outdated answers).
+    Pending(u64),
+    /// The answer.
+    Done(ReconnectAction),
+}
+
 /// The view rendering a session.
 #[derive(Clone)]
 pub enum SessionView {
@@ -141,6 +159,8 @@ pub struct TransferInfo {
 pub struct AppState {
     /// Application services.
     pub services: Services,
+    /// The running build ("About" dialog).
+    pub build: BuildInfo,
     /// Profiles and groups.
     pub catalog: Catalog,
     /// Sessions, in opening order.
@@ -156,6 +176,13 @@ pub struct AppState {
     pub notices: Vec<Notice>,
     /// Transfers in progress.
     pub transfers: HashMap<TransferId, TransferInfo>,
+    /// Checks of the sessions that failed because of their credentials,
+    /// until they reconnect.
+    credential_checks: HashMap<SessionId, CredentialCheck>,
+    next_credential_check: u64,
+    /// Set when a session that needs new credentials fails while it is the
+    /// active tab of the window, which takes it (once per failure).
+    pub pending_credentials: Option<(WindowId, SessionId)>,
     /// Set when the last window asks to close while sessions are open.
     pub pending_quit_request: Option<WindowId>,
     /// Newer version offered, if any.
@@ -176,6 +203,7 @@ impl AppState {
     pub fn new(services: Services) -> Self {
         Self {
             services,
+            build: BuildInfo::default(),
             catalog: Catalog::default(),
             sessions: Vec::new(),
             workspace: Workspace::new(),
@@ -184,6 +212,9 @@ impl AppState {
             prompts: VecDeque::new(),
             notices: Vec::new(),
             transfers: HashMap::new(),
+            credential_checks: HashMap::new(),
+            next_credential_check: 0,
+            pending_credentials: None,
             pending_quit_request: None,
             update: None,
             pending_restart_request: None,
@@ -196,6 +227,12 @@ impl AppState {
             },
             next_notice: 1,
         }
+    }
+
+    /// Sets the description of the running build.
+    pub fn with_build(mut self, build: BuildInfo) -> Self {
+        self.build = build;
+        self
     }
 
     /// Applies the remembered layout loaded at start-up and saves later
@@ -406,6 +443,65 @@ impl AppState {
             .any(|tabs| tabs.active == Some(id))
     }
 
+    /// The session shown by `window`.
+    pub fn active_session(&self, window: WindowId) -> Option<SessionId> {
+        self.workspace.window(window).and_then(|tabs| tabs.active)
+    }
+
+    /// Finds out whether new credentials can fix the failed session `id`.
+    /// If so, the window showing it may ask for them.
+    fn check_credentials(&mut self, id: SessionId, cx: &mut Context<Self>) {
+        let number = self.next_credential_check;
+        self.next_credential_check += 1;
+        self.credential_checks
+            .insert(id, CredentialCheck::Pending(number));
+        let services = self.services.clone();
+        self.run_async(
+            cx,
+            async move { services.credential_retry(id).await },
+            move |state, retry, _| {
+                let Some(check) = state.credential_checks.get_mut(&id) else {
+                    return;
+                };
+                if !matches!(check, CredentialCheck::Pending(n) if *n == number) {
+                    return;
+                }
+                let Some(retry) = retry else {
+                    *check = CredentialCheck::Done(ReconnectAction::Reconnect);
+                    return;
+                };
+                *check = CredentialCheck::Done(ReconnectAction::AskCredentials(Box::new(retry)));
+                if let Some(window) = state.workspace.window_of(id)
+                    && state.active_session(window) == Some(id)
+                {
+                    state.pending_credentials = Some((window, id));
+                }
+            },
+        );
+    }
+
+    /// Checks `id` again if it already failed: call once its tab is open,
+    /// in case it failed before.
+    pub(crate) fn recheck_credentials(&mut self, id: SessionId, cx: &mut Context<Self>) {
+        if self.credential_checks.contains_key(&id) {
+            self.check_credentials(id, cx);
+        }
+    }
+
+    /// What reconnecting session `id` requires; `None` when it cannot be
+    /// reconnected, or for an instant after a failure, until it is known
+    /// (refused credentials must not be sent again).
+    pub fn reconnect_action(&self, id: SessionId) -> Option<ReconnectAction> {
+        if !self.session(id)?.snapshot.status.can_reconnect() {
+            return None;
+        }
+        match self.credential_checks.get(&id) {
+            None => Some(ReconnectAction::Reconnect),
+            Some(CredentialCheck::Pending(_)) => None,
+            Some(CredentialCheck::Done(action)) => Some(action.clone()),
+        }
+    }
+
     /// Handles an event from the session manager.
     pub fn on_session_event(&mut self, event: SessionEvent, cx: &mut Context<Self>) {
         match event {
@@ -423,6 +519,9 @@ impl AppState {
                 if !status.is_active() {
                     self.drop_prompts_of(id);
                 }
+                self.credential_checks.remove(&id);
+                let check_credentials =
+                    matches!(&status, SessionStatus::Failed(f) if CredentialRetry::may_fix(f.kind));
                 if let Some(info) = self.sessions.iter_mut().find(|s| s.snapshot.id == id) {
                     info.snapshot.status = status;
                 }
@@ -430,6 +529,9 @@ impl AppState {
                     && let Some(info) = self.sessions.iter_mut().find(|s| s.snapshot.id == id)
                 {
                     info.snapshot.started_at = snapshot.started_at;
+                }
+                if check_credentials {
+                    self.check_credentials(id, cx);
                 }
                 self.refresh_view(id, cx);
             }
@@ -448,6 +550,7 @@ impl AppState {
             SessionEvent::Bell { .. } => return,
             SessionEvent::Removed { id } => {
                 self.drop_prompts_of(id);
+                self.credential_checks.remove(&id);
                 self.sessions.retain(|s| s.snapshot.id != id);
                 self.views.remove(&id);
                 self.workspace.remove_session(id);
@@ -505,6 +608,12 @@ impl AppState {
             AppEvent::TransferEnded(id) => {
                 self.transfers.remove(&id);
             }
+            AppEvent::SecretSaved => self.reload_catalog(cx),
+            AppEvent::SecretNotSaved { message } => self.notify_user(
+                NoticeLevel::Error,
+                format!("Connected, but the password or passphrase was not saved: {message}"),
+                cx,
+            ),
             AppEvent::UpdateAvailable {
                 version,
                 page_url,

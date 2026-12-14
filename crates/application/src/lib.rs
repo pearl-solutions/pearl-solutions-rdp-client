@@ -19,8 +19,8 @@ pub mod workspace;
 pub use config::AppConfig;
 pub use events::{AppEvent, TransferId};
 pub use services::{
-    AppError, AppPaths, Catalog, ConnectCredentials, CredentialNeed, EventStreams, ImportReport,
-    SecretUpdate, Services,
+    AppError, AppPaths, Catalog, ConnectCredentials, CredentialNeed, CredentialRetry, EventStreams,
+    ImportReport, SecretUpdate, Services,
 };
 pub use trust::{PromptId, TrustDecision, TrustPrompt, TrustReason, TrustSubject};
 pub use ui_prefs::{UiPrefs, WindowMode, WindowPlacement};
