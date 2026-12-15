@@ -11,6 +11,7 @@
 //! one "output ready" event per session is pending at any time.
 
 pub mod cursor;
+pub mod files;
 pub mod frame;
 pub mod trust;
 
@@ -27,8 +28,11 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 pub use cursor::{CursorImage, RemoteCursor};
+pub use files::{FileSlot, RemoteFs};
 pub use frame::{FrameBuffer, SharedFrame};
-pub use trust::{RdpCertificate, SshHostKey, TrustOutcome, TrustVerifier};
+pub use trust::{
+    RdpCertificate, SshHostKey, TlsCertificate, TlsCertificateProblem, TrustOutcome, TrustVerifier,
+};
 
 /// A boxed, sendable future.
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -98,15 +102,11 @@ pub enum SessionSurface {
         /// Coalescing output signal.
         signal: Arc<RenderSignal>,
     },
-}
-
-impl SessionSurface {
-    /// The surface's render signal.
-    pub fn signal(&self) -> &Arc<RenderSignal> {
-        match self {
-            SessionSurface::Terminal { signal, .. } | SessionSurface::Frame { signal, .. } => signal,
-        }
-    }
+    /// File explorer session (SFTP or FTP, ADR 0021).
+    Files {
+        /// The remote file system while the session is connected.
+        files: Arc<FileSlot>,
+    },
 }
 
 impl std::fmt::Debug for SessionSurface {
@@ -114,6 +114,7 @@ impl std::fmt::Debug for SessionSurface {
         match self {
             SessionSurface::Terminal { .. } => f.write_str("SessionSurface::Terminal"),
             SessionSurface::Frame { .. } => f.write_str("SessionSurface::Frame"),
+            SessionSurface::Files { .. } => f.write_str("SessionSurface::Files"),
         }
     }
 }

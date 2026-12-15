@@ -31,6 +31,12 @@ licence list (`deny.toml`) and the RustSec advisories in CI.
 | zip (`pearl-updater`) | 9 | MIT | Windows and macOS release archives; deflate only (`flate2` with zlib-rs, already in the graph) |
 | tar / flate2 (`pearl-updater`) | 0.4 / 1 | MIT OR Apache-2.0 | Linux release archives; `tar` without its `xattr` feature |
 | semver / sha2 (`pearl-updater`) | 1 / 0.10 | MIT OR Apache-2.0 | Release versions; archive checksums (both already in the graph) |
+| suppaftp (`pearl-ftp-engine`) | 13.1 | MIT OR Apache-2.0 | FTP/FTPS client over Tokio (ADR 0022); default features off, `tokio-rustls-aws-lc-rs` only, so rustls and aws-lc are the ones already in the graph. New transitive crates: `jiff` (Unlicense OR MIT) and `lazy-regex` (MIT), used by its listing parser, and `portable-atomic` (Apache-2.0 OR MIT). It logs commands and replies through `log` at debug level; the application caps it to errors |
+| rustls-platform-verifier (`pearl-ftp-engine`) | 0.7 | MIT OR Apache-2.0 | Operating system certificate verification for FTPS; already in the graph through `reqwest` in the updater |
+| x509-cert (`pearl-ftp-engine`) | 0.3 | Apache-2.0 OR MIT | Names (common name, subject, issuer) of an FTPS certificate shown in the trust prompt; default features off. New transitive crates: `der_derive` (Apache-2.0 OR MIT), `flagset` (Apache-2.0); `der`, `spki` and `const-oid` were already in the graph |
+| sha2 (`pearl-ftp-engine`) | 0.10 | MIT OR Apache-2.0 | SHA-256 fingerprint of FTPS certificates (known-hosts format); already in the graph |
+| rcgen (dev, `pearl-ftp-engine` tests) | 0.14 | MIT OR Apache-2.0 | Test certificate authority and server certificates for the in-process FTPS test server; never shipped. Pulls `x509-parser`, `asn1-rs`, `der-parser`, `oid-registry`, `rusticata-macros`, `yasna` (MIT OR Apache-2.0) and `synstructure` (MIT) for tests only |
+| futures (dev, `pearl-application`, `pearl-ssh-engine` tests) | 0.3 | MIT OR Apache-2.0 | Test helpers; already in the graph |
 
 `Cargo.lock` is committed and pins every transitive version.
 

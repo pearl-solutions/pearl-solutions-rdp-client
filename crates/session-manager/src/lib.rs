@@ -20,7 +20,9 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use domain::{FailureKind, ProfileId, Protocol, SessionFailure, SessionId, SessionSnapshot, SessionStatus};
+use domain::{
+    FailureKind, ProfileId, Protocol, SessionFailure, SessionId, SessionKind, SessionSnapshot, SessionStatus,
+};
 use protocol_api::{
     ClipboardText, ENGINE_COMMAND_CAPACITY, ENGINE_EVENT_CAPACITY, EngineCommand, EngineContext, EngineEvent,
     EngineFactory, FileNotice, FileProgress, RemoteFilesSummary, SessionSurface,
@@ -118,6 +120,10 @@ pub struct OpenSession {
     pub title: String,
     /// Protocol.
     pub protocol: Protocol,
+    /// What the session is for. The manager records it in the snapshot and
+    /// never looks inside the surface; the caller keeps them consistent
+    /// (`Files` goes with [`SessionSurface::Files`]).
+    pub kind: SessionKind,
     /// Shared surface rendered by the UI.
     pub surface: SessionSurface,
     /// Creates engines (initial connection and explicit reconnections).
@@ -237,6 +243,7 @@ impl SessionManager {
             profile_id: request.profile_id,
             title: request.title,
             protocol: request.protocol,
+            kind: request.kind,
             status: SessionStatus::Created,
             started_at: None,
             last_activity: None,
@@ -263,7 +270,7 @@ impl SessionManager {
                 },
             );
         }
-        info!(session = %id, protocol = %request.protocol, "session opened");
+        info!(session = %id, protocol = %request.protocol, kind = %request.kind, "session opened");
         let supervisor = Supervisor {
             id,
             inner: Arc::clone(&self.inner),

@@ -6,24 +6,24 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use credentials::{CredentialError, CredentialKey, CredentialStore};
 use domain::{
-    ConnectionGroup, ConnectionOptions, ConnectionProfile, FailureKind, GroupId, ProfileDraft, ProfileId,
-    Protocol, SavedWorkspace, SavedWorkspaceId, SecretString, SessionFailure, SessionId, SessionStatus,
-    SshAuthMethod, ValidationError,
+    ConnectionGroup, ConnectionOptions, ConnectionProfile, FailureKind, FtpOptions, GroupId, ProfileDraft,
+    ProfileId, Protocol, SavedWorkspace, SavedWorkspaceId, SecretString, SessionFailure, SessionId,
+    SessionKind, SessionStatus, SshAuthMethod, ValidationError,
 };
-use protocol_api::{FrameBuffer, RenderSignal, SessionSurface};
+use protocol_api::files::check_remote_dir;
+use protocol_api::{FileSlot, FrameBuffer, RemoteFs, RenderSignal, SessionSurface};
 use session_manager::{
     ManagerError, OpenSession, SESSION_EVENT_CAPACITY, SessionEvent, SessionManager, SessionManagerConfig,
 };
 use sftp_engine::{
     Listing, MAX_UPLOAD_BATCH, SftpClient, SftpError, UploadOutcome, is_safe_name, validate_new_name,
 };
-use ssh_engine::SshChannels;
+use ssh_engine::{AgentConnector, SshChannels, SystemAgent};
 use storage::{KnownHost, StorageError, Store};
 use terminal_engine::TerminalEmulator;
 use time::OffsetDateTime;
@@ -34,8 +34,10 @@ use tracing::{info, warn};
 
 use crate::config::AppConfig;
 use crate::events::{APP_EVENT_CAPACITY, AppEvent, TransferId};
-use crate::factories::{RdpFactory, SshFactory, TypedSecrets};
+use crate::factories::{FtpFactory, RdpFactory, SshFactory, SshSurface, TypedSecrets};
 use crate::import_export::{self, ImportError};
+use crate::local_fs::{self, LocalListing, MAX_LOCAL_ENTRIES};
+use crate::transfers::{MAX_QUEUED_TRANSFERS, NewTransfer, TransferInfo, TransferJob, TransferQueues};
 use crate::trust::{PromptId, TrustDecision, TrustHandle, TrustService};
 use crate::updates::UpdateService;
 
@@ -70,9 +72,12 @@ pub enum AppError {
     /// Local file error.
     #[error("file error: {0}")]
     Io(std::io::ErrorKind),
-    /// SFTP error.
+    /// Remote file system error (SFTP side panel or files session).
     #[error("{0}")]
     Sftp(#[from] SftpError),
+    /// The session's transfer queue is full.
+    #[error("too many transfers waiting (maximum {MAX_QUEUED_TRANSFERS} per session)")]
+    QueueFull,
     /// Feature not available.
     #[error("{0}")]
     Unsupported(&'static str),
@@ -235,9 +240,12 @@ struct Inner {
     app_events: mpsc::Sender<AppEvent>,
     session_records: Mutex<HashMap<SessionId, SessionRecord>>,
     sftp: tokio::sync::Mutex<HashMap<SessionId, Arc<SftpClient>>>,
-    next_transfer: AtomicU64,
+    /// Transfer queues of the files sessions (ADR 0021).
+    transfers: TransferQueues,
     shutdown: CancellationToken,
     updates: UpdateService,
+    /// SSH agent used by agent profiles.
+    ssh_agent: Mutex<Arc<dyn AgentConnector>>,
 }
 
 /// Application services. Cheap to clone.
@@ -294,6 +302,8 @@ impl Services {
             app_tx.clone(),
             Duration::from_secs(config.limits.prompt_timeout_secs),
         );
+        let shutdown = CancellationToken::new();
+        let transfers = TransferQueues::new(app_tx.clone(), shutdown.clone(), runtime.clone());
         let services = Self {
             inner: Arc::new(Inner {
                 store,
@@ -305,9 +315,10 @@ impl Services {
                 app_events: app_tx,
                 session_records: Mutex::new(HashMap::new()),
                 sftp: tokio::sync::Mutex::new(HashMap::new()),
-                next_transfer: AtomicU64::new(1),
-                shutdown: CancellationToken::new(),
+                transfers,
+                shutdown,
                 updates: UpdateService::new(config.updates.check_at_startup),
+                ssh_agent: Mutex::new(Arc::new(SystemAgent)),
             }),
         };
 
@@ -403,11 +414,14 @@ impl Services {
                         .spawn(async move { this.save_accepted_secret(accepted).await });
                 }
             }
+            // Disconnected, failed or closing: its transfers stop.
             SessionEvent::StatusChanged { id, status } if !status.is_active() => {
                 self.inner.sftp.lock().await.remove(id);
+                self.inner.transfers.cancel_session(*id).await;
             }
             SessionEvent::Removed { id } => {
                 self.inner.sftp.lock().await.remove(id);
+                self.inner.transfers.cancel_session(*id).await;
                 self.session_records().remove(id);
             }
             _ => {}
@@ -536,6 +550,9 @@ impl Services {
         match secret {
             SecretUpdate::Keep => {}
             SecretUpdate::Set(secret) => {
+                if let ConnectionOptions::Ftp(_) = &profile.options {
+                    FtpOptions::validate_password(secret.expose())?;
+                }
                 self.credentials(move |c| c.set(key, &secret)).await?;
                 profile.has_saved_secret = true;
             }
@@ -618,9 +635,25 @@ impl Services {
 
     // ----- connections ----------------------------------------------------
 
+    /// Replaces the SSH agent used by agent profiles (the user's session
+    /// agent, [`SystemAgent`], by default). Sessions created afterwards use
+    /// it; meant for tests, which must not reach the user's real agent.
+    pub fn set_ssh_agent(&self, agent: Arc<dyn AgentConnector>) {
+        *self
+            .inner
+            .ssh_agent
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = agent;
+    }
+
     /// What must be asked before connecting to `id`.
     pub async fn credential_need(&self, id: ProfileId) -> Result<CredentialNeed, AppError> {
         let profile = self.profile(id).await?;
+        if matches!(&profile.options, ConnectionOptions::Ssh(ssh) if ssh.auth == SshAuthMethod::Agent) {
+            // The agent holds the keys: nothing to ask, nothing to read
+            // from the credential store (ADR 0020).
+            return Ok(CredentialNeed::None);
+        }
         let saved = if profile.has_saved_secret {
             let key = secret_key(&profile);
             self.credentials(move |c| c.get(key))
@@ -634,7 +667,7 @@ impl Services {
         Ok(match &profile.options {
             ConnectionOptions::Ssh(ssh) => match &ssh.auth {
                 SshAuthMethod::Password if !saved => CredentialNeed::Password,
-                SshAuthMethod::Password => CredentialNeed::None,
+                SshAuthMethod::Password | SshAuthMethod::Agent => CredentialNeed::None,
                 SshAuthMethod::PublicKey { key_path } => {
                     if saved {
                         CredentialNeed::None
@@ -660,17 +693,60 @@ impl Services {
             }
             ConnectionOptions::Rdp(_) if !saved => CredentialNeed::Password,
             ConnectionOptions::Rdp(_) => CredentialNeed::None,
+            // The user name is required by validation (ADR 0022).
+            ConnectionOptions::Ftp(_) if !saved => CredentialNeed::Password,
+            ConnectionOptions::Ftp(_) => CredentialNeed::None,
         })
     }
 
-    /// Opens a session for a profile. Returns immediately once the session
-    /// is created; progress arrives as session events.
+    /// Opens a session for a profile: a terminal for SSH, a remote desktop
+    /// for RDP, a file explorer for FTP (its only session kind). Returns immediately once the session is created; progress
+    /// arrives as session events.
     pub async fn connect(
         &self,
         id: ProfileId,
         credentials: ConnectCredentials,
     ) -> Result<SessionId, AppError> {
+        self.open_session(id, credentials, false).await
+    }
+
+    /// Opens a file explorer session for a profile (ADR 0021): its own
+    /// connection, with no shell, next to any terminal session of the same
+    /// profile; closing one never touches the other. SSH (SFTP; the snapshot
+    /// protocol stays SSH so host keys are shared with terminals) and FTP
+    /// profiles. Credentials are asked exactly as for
+    /// [`Services::connect`] ([`Services::credential_need`]).
+    pub async fn open_files(
+        &self,
+        id: ProfileId,
+        credentials: ConnectCredentials,
+    ) -> Result<SessionId, AppError> {
+        self.open_session(id, credentials, true).await
+    }
+
+    async fn open_session(
+        &self,
+        id: ProfileId,
+        credentials: ConnectCredentials,
+        files: bool,
+    ) -> Result<SessionId, AppError> {
         let mut profile = self.profile(id).await?;
+        let kind = match (&profile.options, files) {
+            (ConnectionOptions::Ssh(_), false) => SessionKind::Terminal,
+            (ConnectionOptions::Ssh(_), true) => SessionKind::Files,
+            (ConnectionOptions::Rdp(_), false) => SessionKind::Desktop,
+            (ConnectionOptions::Rdp(_), true) => {
+                return Err(AppError::Unsupported(
+                    "the file explorer is not available for remote desktop connections",
+                ));
+            }
+            // FTP has no terminal: its only session is the explorer.
+            (ConnectionOptions::Ftp(_), _) => SessionKind::Files,
+        };
+        if let (ConnectionOptions::Ftp(_), Some(secret)) = (&profile.options, &credentials.secret) {
+            // Checked before anything is saved.
+            FtpOptions::validate_password(secret.expose())?;
+        }
         if let Some(secret) = credentials.secret.as_ref().filter(|_| credentials.remember) {
             let key = secret_key(&profile);
             let secret = secret.clone();
@@ -690,18 +766,39 @@ impl Services {
             username: credentials.username.filter(|u| !u.trim().is_empty()),
             secret: credentials.secret,
         }));
-        let verifier: Arc<dyn protocol_api::TrustVerifier> =
-            Arc::new(TrustHandle(Arc::clone(&self.inner.trust)));
+        let verifier = self.trust_verifier();
         let signal = Arc::new(RenderSignal::default());
         let (surface, factory): (SessionSurface, Arc<dyn protocol_api::EngineFactory>) =
             match &profile.options {
                 ConnectionOptions::Ssh(ssh) => {
-                    let terminal = Arc::new(Mutex::new(TerminalEmulator::new(
-                        INITIAL_COLS,
-                        INITIAL_ROWS,
-                        ssh.scrollback_lines as usize,
-                    )));
-                    let channels = SshChannels::new();
+                    let (surface, ssh_surface) = if kind == SessionKind::Files {
+                        let files = FileSlot::new();
+                        (
+                            SessionSurface::Files {
+                                files: Arc::clone(&files),
+                            },
+                            SshSurface::Files { slot: files },
+                        )
+                    } else {
+                        let terminal = Arc::new(Mutex::new(TerminalEmulator::new(
+                            INITIAL_COLS,
+                            INITIAL_ROWS,
+                            ssh.scrollback_lines as usize,
+                        )));
+                        let channels = SshChannels::new();
+                        (
+                            SessionSurface::Terminal {
+                                terminal: Arc::clone(&terminal),
+                                signal: Arc::clone(&signal),
+                                channels: Some(Arc::clone(&channels) as Arc<dyn protocol_api::ChannelOpener>),
+                            },
+                            SshSurface::Terminal {
+                                terminal,
+                                signal,
+                                channels,
+                            },
+                        )
+                    };
                     let factory = SshFactory {
                         profile_id: profile.id,
                         host: profile.host.clone(),
@@ -711,19 +808,33 @@ impl Services {
                         use_saved_secret: profile.has_saved_secret,
                         typed: Arc::clone(&typed),
                         credentials: Arc::clone(&self.inner.credentials),
-                        terminal: Arc::clone(&terminal),
-                        signal: Arc::clone(&signal),
+                        surface: Arc::new(ssh_surface),
                         verifier,
-                        channels: Arc::clone(&channels),
+                        agent: Arc::clone(
+                            &self
+                                .inner
+                                .ssh_agent
+                                .lock()
+                                .unwrap_or_else(PoisonError::into_inner),
+                        ),
                     };
-                    (
-                        SessionSurface::Terminal {
-                            terminal,
-                            signal,
-                            channels: Some(channels),
-                        },
-                        Arc::new(factory),
-                    )
+                    (surface, Arc::new(factory))
+                }
+                ConnectionOptions::Ftp(ftp) => {
+                    let files = FileSlot::new();
+                    let factory = FtpFactory {
+                        profile_id: profile.id,
+                        host: profile.host.clone(),
+                        port: profile.port,
+                        username: profile.username.clone(),
+                        options: ftp.clone(),
+                        use_saved_secret: profile.has_saved_secret,
+                        typed: Arc::clone(&typed),
+                        credentials: Arc::clone(&self.inner.credentials),
+                        slot: Arc::clone(&files),
+                        verifier,
+                    };
+                    (SessionSurface::Files { files }, Arc::new(factory))
                 }
                 ConnectionOptions::Rdp(rdp) => {
                     if !rdp_engine::is_supported() {
@@ -756,6 +867,7 @@ impl Services {
             profile_id: profile.id,
             title: profile.name.clone(),
             protocol: profile.protocol(),
+            kind,
             surface,
             factory,
         })?;
@@ -779,6 +891,8 @@ impl Services {
     ///   account.
     /// * SSH key: the passphrase, only when the key could not be decrypted.
     ///   A key refused by the server stays refused whatever the passphrase.
+    /// * SSH agent: nothing. There is nothing to type; the user fixes the
+    ///   agent (or its keys) and reconnects.
     pub async fn credential_retry(&self, session: SessionId) -> Option<CredentialRetry> {
         let SessionStatus::Failed(failure) = self.inner.sessions.snapshot(session)?.status else {
             return None;
@@ -803,8 +917,9 @@ impl Services {
             ConnectionOptions::Ssh(ssh) => match &ssh.auth {
                 SshAuthMethod::PublicKey { key_path } => Some(key_path.clone()),
                 SshAuthMethod::Password => None,
+                SshAuthMethod::Agent => return None,
             },
-            ConnectionOptions::Rdp(_) => None,
+            ConnectionOptions::Rdp(_) | ConnectionOptions::Ftp(_) => None,
         };
         let need = match key_path {
             None => CredentialNeed::UsernameAndPassword,
@@ -849,6 +964,9 @@ impl Services {
             // Without a secret, the refused one would be sent again.
             return Err(AppError::NeedsCredentials(CredentialNeed::Password));
         };
+        if let ConnectionOptions::Ftp(_) = &record.profile.options {
+            FtpOptions::validate_password(secret.expose())?;
+        }
         let username = credentials.username.filter(|u| !u.trim().is_empty());
         if let Some(username) = &username {
             let mut draft = record.profile.to_draft();
@@ -874,6 +992,12 @@ impl Services {
         }
         record.save_when_connected = credentials.remember;
         Ok(())
+    }
+
+    /// The trust verifier handed to engines: it checks the known hosts and
+    /// asks the user through [`AppEvent::TrustPrompt`].
+    pub fn trust_verifier(&self) -> Arc<dyn protocol_api::TrustVerifier> {
+        Arc::new(TrustHandle(Arc::clone(&self.inner.trust)))
     }
 
     /// Answers a trust prompt.
@@ -983,23 +1107,11 @@ impl Services {
         self.inner.sftp.lock().await.remove(&session);
     }
 
-    /// Lists a remote directory (home directory when `path` is `None`).
-    pub async fn sftp_list(&self, session: SessionId, path: Option<String>) -> Result<Listing, AppError> {
-        let client = self.sftp_client(session).await?;
-        let path = match path {
-            Some(path) => path,
-            None => client.home().await?,
-        };
-        match client.list(&path).await {
-            Err(SftpError::Protocol(msg)) => {
-                self.drop_sftp(session).await;
-                Err(SftpError::Protocol(msg).into())
-            }
-            other => Ok(other?),
-        }
-    }
-
-    fn progress_reporter(&self, id: TransferId) -> impl FnMut(sftp_engine::Progress) + Send + use<> {
+    fn progress_reporter(
+        &self,
+        session: SessionId,
+        id: TransferId,
+    ) -> impl FnMut(sftp_engine::Progress) + Send + use<> {
         let events = self.inner.app_events.clone();
         // Announces the end of the transfer when the reporter is dropped,
         // whatever the outcome, so that a failed transfer does not leave
@@ -1015,6 +1127,7 @@ impl Services {
             if progress.done - last_report >= 1024 * 1024 || Some(progress.done) == progress.total {
                 last_report = progress.done;
                 let _ = events.try_send(AppEvent::TransferProgress {
+                    session,
                     id,
                     done: progress.done,
                     total: progress.total,
@@ -1025,7 +1138,7 @@ impl Services {
 
     /// Allocates a transfer identifier (for progress events).
     pub fn new_transfer_id(&self) -> TransferId {
-        TransferId(self.inner.next_transfer.fetch_add(1, Ordering::Relaxed))
+        self.inner.transfers.new_id()
     }
 
     /// Downloads `remote_dir/name` into the downloads directory.
@@ -1048,7 +1161,7 @@ impl Services {
                 &name,
                 &dir,
                 &cancel,
-                self.progress_reporter(transfer),
+                self.progress_reporter(session, transfer),
             )
             .await?)
     }
@@ -1068,7 +1181,7 @@ impl Services {
                 Path::new(&local),
                 &remote_dir,
                 &cancel,
-                self.progress_reporter(transfer),
+                self.progress_reporter(session, transfer),
             )
             .await?)
     }
@@ -1091,7 +1204,7 @@ impl Services {
         let cancel = self.inner.shutdown.child_token();
         let mut reporters: Vec<_> = locals
             .iter()
-            .map(|_| self.progress_reporter(self.new_transfer_id()))
+            .map(|_| self.progress_reporter(session, self.new_transfer_id()))
             .collect();
         let result = client
             .upload_many(&locals, &remote_dir, &cancel, |index, progress| {
@@ -1100,59 +1213,6 @@ impl Services {
                 }
             })
             .await;
-        self.forget_broken_sftp(session, result).await
-    }
-
-    /// Creates the folder `dir/name` (never replaces an existing entry).
-    /// Returns the new remote path.
-    pub async fn sftp_create_dir(
-        &self,
-        session: SessionId,
-        dir: String,
-        name: String,
-    ) -> Result<String, AppError> {
-        validate_new_name(&name).map_err(SftpError::InvalidName)?;
-        let client = self.sftp_client(session).await?;
-        let result = client.create_dir(&dir, &name).await;
-        self.forget_broken_sftp(session, result).await
-    }
-
-    /// Renames `dir/from` to `dir/to` within the same directory (never
-    /// replaces an existing entry). Returns the new remote path.
-    pub async fn sftp_rename(
-        &self,
-        session: SessionId,
-        dir: String,
-        from: String,
-        to: String,
-    ) -> Result<String, AppError> {
-        validate_new_name(&to).map_err(SftpError::InvalidName)?;
-        if !is_safe_name(&from) {
-            return Err(SftpError::UnsafeName.into());
-        }
-        let client = self.sftp_client(session).await?;
-        let result = client.rename(&dir, &from, &to).await;
-        self.forget_broken_sftp(session, result).await
-    }
-
-    /// Deletes the file `dir/name`, or the folder `dir/name` when `is_dir`
-    /// is set. Only empty folders are deleted (no recursive delete).
-    pub async fn sftp_delete(
-        &self,
-        session: SessionId,
-        dir: String,
-        name: String,
-        is_dir: bool,
-    ) -> Result<(), AppError> {
-        if !is_safe_name(&name) {
-            return Err(SftpError::UnsafeName.into());
-        }
-        let client = self.sftp_client(session).await?;
-        let result = if is_dir {
-            client.remove_empty_dir(&dir, &name).await
-        } else {
-            client.remove_file(&dir, &name).await
-        };
         self.forget_broken_sftp(session, result).await
     }
 
@@ -1167,6 +1227,276 @@ impl Services {
             self.drop_sftp(session).await;
         }
         Ok(result?)
+    }
+
+    // ----- files sessions (ADR 0021) ----------------------------------------
+
+    /// The remote file system of a session: the slot of a files session,
+    /// or the SFTP channel of a terminal session (side panel).
+    async fn remote_fs(&self, session: SessionId) -> Result<Arc<dyn RemoteFs>, AppError> {
+        match self.inner.sessions.surface(session) {
+            Some(SessionSurface::Files { files, .. }) => files.get().ok_or(SftpError::NotConnected.into()),
+            Some(SessionSurface::Terminal {
+                channels: Some(_), ..
+            }) => {
+                let client: Arc<dyn RemoteFs> = self.sftp_client(session).await?;
+                Ok(client)
+            }
+            Some(_) => Err(AppError::Unsupported("this session has no remote files")),
+            None => Err(AppError::NotFound),
+        }
+    }
+
+    /// Lists a remote directory (the home directory when `path` is `None`).
+    pub async fn files_list(&self, session: SessionId, path: Option<String>) -> Result<Listing, AppError> {
+        let fs = self.remote_fs(session).await?;
+        let path = match path {
+            Some(path) => path,
+            None => {
+                let result = fs.home().await;
+                self.forget_broken_sftp(session, result).await?
+            }
+        };
+        let result = fs.list(&path).await;
+        self.forget_broken_sftp(session, result).await
+    }
+
+    /// Creates the folder `dir/name` (never replaces an existing entry).
+    /// Returns the new remote path.
+    pub async fn files_create_dir(
+        &self,
+        session: SessionId,
+        dir: String,
+        name: String,
+    ) -> Result<String, AppError> {
+        validate_new_name(&name).map_err(SftpError::InvalidName)?;
+        let fs = self.remote_fs(session).await?;
+        let result = fs.create_dir(&dir, &name).await;
+        self.forget_broken_sftp(session, result).await
+    }
+
+    /// Renames `dir/from` to `dir/to` within the same directory (never
+    /// replaces an existing entry). Returns the new remote path.
+    pub async fn files_rename(
+        &self,
+        session: SessionId,
+        dir: String,
+        from: String,
+        to: String,
+    ) -> Result<String, AppError> {
+        validate_new_name(&to).map_err(SftpError::InvalidName)?;
+        if !is_safe_name(&from) {
+            return Err(SftpError::UnsafeName.into());
+        }
+        let fs = self.remote_fs(session).await?;
+        let result = fs.rename(&dir, &from, &to).await;
+        self.forget_broken_sftp(session, result).await
+    }
+
+    /// Deletes the file `dir/name`, or the folder `dir/name` when `is_dir`
+    /// is set. Only empty folders are deleted (no recursive delete).
+    pub async fn files_remove(
+        &self,
+        session: SessionId,
+        dir: String,
+        name: String,
+        is_dir: bool,
+    ) -> Result<(), AppError> {
+        if !is_safe_name(&name) {
+            return Err(SftpError::UnsafeName.into());
+        }
+        let fs = self.remote_fs(session).await?;
+        let result = if is_dir {
+            fs.remove_empty_dir(&dir, &name).await
+        } else {
+            fs.remove_file(&dir, &name).await
+        };
+        self.forget_broken_sftp(session, result).await
+    }
+
+    // ----- transfer queue (ADR 0021) -----------------------------------------
+
+    /// The file system of a connected session and how many transfers it
+    /// runs at a time.
+    async fn transfer_target(&self, session: SessionId) -> Result<(Arc<dyn RemoteFs>, usize), AppError> {
+        let snapshot = self.inner.sessions.snapshot(session).ok_or(AppError::NotFound)?;
+        if snapshot.status != SessionStatus::Connected {
+            return Err(SftpError::NotConnected.into());
+        }
+        let fs = self.remote_fs(session).await?;
+        Ok((fs, transfer_concurrency(snapshot.protocol)))
+    }
+
+    /// Queues transfers, then cancels them at once if the session stopped
+    /// meanwhile (its stop may have been handled before they were queued).
+    async fn enqueue(
+        &self,
+        session: SessionId,
+        fs: Arc<dyn RemoteFs>,
+        concurrency: usize,
+        transfers: Vec<NewTransfer>,
+    ) -> Result<Vec<TransferId>, AppError> {
+        let ids = self
+            .inner
+            .transfers
+            .enqueue(session, fs, concurrency, transfers)
+            .await
+            .map_err(|_| AppError::QueueFull)?;
+        let active = self
+            .inner
+            .sessions
+            .snapshot(session)
+            .is_some_and(|s| s.status.is_active());
+        if !active {
+            self.inner.transfers.cancel_session(session).await;
+        }
+        Ok(ids)
+    }
+
+    /// Queues the upload of local files and folders (absolute paths) into
+    /// the remote folder `remote_dir`, one transfer per path. Folders are
+    /// uploaded with their content within the ADR 0021 limits; an existing
+    /// remote name is never overwritten. Refused as a whole with
+    /// [`AppError::QueueFull`] when the session would hold more than
+    /// [`MAX_QUEUED_TRANSFERS`] unfinished transfers. Progress and outcome
+    /// arrive as [`AppEvent`]s.
+    pub async fn enqueue_upload(
+        &self,
+        session: SessionId,
+        local_paths: Vec<PathBuf>,
+        remote_dir: String,
+    ) -> Result<Vec<TransferId>, AppError> {
+        check_remote_dir(&remote_dir)?;
+        if local_paths.is_empty() {
+            return Ok(Vec::new());
+        }
+        if local_paths.len() > MAX_QUEUED_TRANSFERS {
+            return Err(AppError::QueueFull);
+        }
+        if local_paths.iter().any(|path| !path.is_absolute()) {
+            return Err(AppError::Io(std::io::ErrorKind::InvalidInput));
+        }
+        let (fs, concurrency) = self.transfer_target(session).await?;
+        let mut transfers = Vec::with_capacity(local_paths.len());
+        for local in local_paths {
+            // Not followed: a link is uploaded as the file it points to,
+            // never as a folder. A path that cannot be read fails when its
+            // turn comes, without holding back the others.
+            let metadata = tokio::fs::symlink_metadata(&local).await.ok();
+            let is_dir = metadata.as_ref().is_some_and(std::fs::Metadata::is_dir);
+            let total = metadata.filter(std::fs::Metadata::is_file).map(|m| m.len());
+            transfers.push(NewTransfer {
+                name: display_name(&local),
+                is_dir,
+                total,
+                job: TransferJob::Upload {
+                    local,
+                    remote_dir: remote_dir.clone(),
+                },
+            });
+        }
+        self.enqueue(session, fs, concurrency, transfers).await
+    }
+
+    /// Queues the download of the entries `names` of the remote folder
+    /// `remote_dir` into the local folder `local_dir` (absolute, existing),
+    /// one transfer per name. The folder is listed first: an unknown name
+    /// refuses the whole call ([`AppError::NotFound`]). Folders are
+    /// downloaded with their content within the ADR 0021 limits; a local
+    /// file is never overwritten (a free name is picked). Refused as a
+    /// whole with [`AppError::QueueFull`] when the session would hold more
+    /// than [`MAX_QUEUED_TRANSFERS`] unfinished transfers.
+    pub async fn enqueue_download(
+        &self,
+        session: SessionId,
+        remote_dir: String,
+        names: Vec<String>,
+        local_dir: PathBuf,
+    ) -> Result<Vec<TransferId>, AppError> {
+        check_remote_dir(&remote_dir)?;
+        if names.is_empty() {
+            return Ok(Vec::new());
+        }
+        if names.len() > MAX_QUEUED_TRANSFERS {
+            return Err(AppError::QueueFull);
+        }
+        if !names.iter().all(|name| is_safe_name(name)) {
+            return Err(SftpError::UnsafeName.into());
+        }
+        if !local_dir.is_absolute() {
+            return Err(AppError::Io(std::io::ErrorKind::InvalidInput));
+        }
+        let metadata = tokio::fs::metadata(&local_dir)
+            .await
+            .map_err(|e| AppError::Io(e.kind()))?;
+        if !metadata.is_dir() {
+            return Err(SftpError::WrongType.into());
+        }
+        let (fs, concurrency) = self.transfer_target(session).await?;
+        let result = fs.list(&remote_dir).await;
+        let listing = self.forget_broken_sftp(session, result).await?;
+        let mut transfers = Vec::with_capacity(names.len());
+        for name in names {
+            let entry = listing
+                .entries
+                .iter()
+                .find(|entry| entry.name == name)
+                .ok_or(AppError::NotFound)?;
+            let is_dir = entry.is_dir && !entry.is_symlink;
+            transfers.push(NewTransfer {
+                name,
+                is_dir,
+                total: (!is_dir).then_some(entry.size),
+                job: TransferJob::Download {
+                    remote_dir: listing.path.clone(),
+                    entry: entry.clone(),
+                    local_dir: local_dir.clone(),
+                },
+            });
+        }
+        self.enqueue(session, fs, concurrency, transfers).await
+    }
+
+    /// Cancels a queued or running transfer. Returns `false` when it is
+    /// unknown or already finished.
+    pub async fn cancel_transfer(&self, id: TransferId) -> bool {
+        self.inner.transfers.cancel(id).await
+    }
+
+    /// Unfinished transfers of a session: running ones first, then queued
+    /// ones in queue order. Cheap; may be called from the UI thread.
+    pub fn transfers_of(&self, session: SessionId) -> Vec<TransferInfo> {
+        self.inner.transfers.of(session)
+    }
+
+    // ----- local pane (ADR 0021) ---------------------------------------------
+
+    /// Starting folder of the explorer's local pane: the downloads folder,
+    /// created when missing.
+    pub async fn local_home(&self) -> Result<PathBuf, AppError> {
+        let dir = self.inner.paths.downloads_dir.clone();
+        tokio::fs::create_dir_all(&dir)
+            .await
+            .map_err(|e| AppError::Io(e.kind()))?;
+        Ok(dir)
+    }
+
+    /// Lists a local folder (absolute path) on a blocking thread, bounded
+    /// to [`MAX_LOCAL_ENTRIES`] entries.
+    pub async fn list_local(&self, dir: PathBuf) -> Result<LocalListing, AppError> {
+        tokio::task::spawn_blocking(move || local_fs::list_dir(&dir, MAX_LOCAL_ENTRIES))
+            .await
+            .map_err(|_| AppError::Internal)?
+            .map_err(AppError::from)
+    }
+
+    /// Creates the local folder `dir/name` with the remote name rules;
+    /// never replaces an existing entry. Returns its path.
+    pub async fn create_local_dir(&self, dir: PathBuf, name: String) -> Result<PathBuf, AppError> {
+        tokio::task::spawn_blocking(move || local_fs::create_dir(&dir, &name))
+            .await
+            .map_err(|_| AppError::Internal)?
+            .map_err(AppError::from)
     }
 
     /// Default download directory.
@@ -1191,6 +1521,9 @@ fn same_login(now: &ConnectionProfile, then: &ConnectionProfile, username: &str)
         // Includes the key file: a passphrase belongs to it.
         (ConnectionOptions::Ssh(now), ConnectionOptions::Ssh(then)) => now.auth == then.auth,
         (ConnectionOptions::Rdp(now), ConnectionOptions::Rdp(then)) => now.domain == then.domain,
+        // The account is the server and the user name; the TLS mode does
+        // not change which account a password belongs to.
+        (ConnectionOptions::Ftp(_), ConnectionOptions::Ftp(_)) => true,
         _ => false,
     };
     same_account
@@ -1200,12 +1533,40 @@ fn same_login(now: &ConnectionProfile, then: &ConnectionProfile, username: &str)
         && (now.username.trim().is_empty() || now.username.trim() == username.trim())
 }
 
+/// Transfers a files session runs at a time (ADR 0021): two on SFTP, one
+/// on FTP (a single control connection).
+fn transfer_concurrency(protocol: Protocol) -> usize {
+    match protocol {
+        Protocol::Ssh => 2,
+        // A single transfer connection (ADR 0022).
+        Protocol::Ftp => 1,
+        // No file system: never reached.
+        Protocol::Rdp => 1,
+    }
+}
+
+/// Name of a local file for display: its last component, control
+/// characters replaced.
+fn display_name(path: &Path) -> String {
+    path.file_name()
+        .map(|name| {
+            name.to_string_lossy()
+                .chars()
+                .map(|c| if c.is_control() { '\u{fffd}' } else { c })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Where the secret of a profile is stored: the key passphrase for SSH key
+/// files, the password otherwise (FTP reuses `profile:<id>:password`).
 fn secret_key(profile: &ConnectionProfile) -> CredentialKey {
     match &profile.options {
-        ConnectionOptions::Ssh(ssh) if matches!(ssh.auth, SshAuthMethod::PublicKey { .. }) => {
-            CredentialKey::key_passphrase(profile.id)
-        }
-        _ => CredentialKey::password(profile.id),
+        ConnectionOptions::Ssh(ssh) => match ssh.auth {
+            SshAuthMethod::PublicKey { .. } => CredentialKey::key_passphrase(profile.id),
+            SshAuthMethod::Password | SshAuthMethod::Agent => CredentialKey::password(profile.id),
+        },
+        ConnectionOptions::Rdp(_) | ConnectionOptions::Ftp(_) => CredentialKey::password(profile.id),
     }
 }
 

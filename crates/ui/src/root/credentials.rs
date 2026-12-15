@@ -44,10 +44,17 @@ impl RootView {
         &mut self,
         profile: ConnectionProfile,
         need: CredentialNeed,
+        files: bool,
         cx: &mut Context<Self>,
     ) {
         let username = profile.username.clone();
         self.open_credentials(profile, need, username, false, None, cx);
+        if let Some(Dialog::Credentials {
+            files: open_files, ..
+        }) = &mut self.dialog
+        {
+            *open_files = files;
+        }
     }
 
     /// Asks again for the credentials of `session`. Never replaces another
@@ -125,6 +132,7 @@ impl RootView {
             secret,
             remember,
             retry,
+            files: false,
             _submit: submit,
         });
         cx.notify();
@@ -141,6 +149,7 @@ impl RootView {
             username,
             secret,
             remember,
+            files,
             ..
         }) = self.dialog.take()
         else {
@@ -154,7 +163,7 @@ impl RootView {
             secret: (!typed_secret.is_empty()).then(|| SecretString::new(typed_secret)),
             remember,
         };
-        self.do_connect(*profile, credentials, cx);
+        self.do_connect(*profile, credentials, files, cx);
         cx.notify();
     }
 

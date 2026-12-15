@@ -13,14 +13,40 @@ use application::{
     AppEvent, Catalog, CredentialRetry, Services, TransferId, TrustDecision, TrustPrompt, UiPrefs, WindowId,
     WindowPlacement, Workspace,
 };
-use domain::{GroupId, ProfileId, SessionId, SessionSnapshot, SessionStatus};
+use domain::{
+    ConnectionOptions, FtpSecurity, GroupId, ProfileId, Protocol, SessionId, SessionKind, SessionSnapshot,
+    SessionStatus,
+};
 use gpui::{AnyWindowHandle, App, AppContext, Context, Entity};
 use protocol_api::SessionSurface;
 use session_manager::SessionEvent;
 
+use crate::file_explorer::FileExplorer;
 use crate::rdp_view::RdpView;
 use crate::root::BuildInfo;
 use crate::terminal_view::TerminalView;
+
+/// Runs `fut` on the Tokio runtime, then applies `then` to the view on the
+/// UI thread and redraws it; nothing happens once the view is gone. The UI
+/// thread never blocks.
+pub(crate) fn spawn_then<V: 'static, T: Send + 'static>(
+    services: &Services,
+    cx: &mut Context<V>,
+    fut: impl Future<Output = T> + Send + 'static,
+    then: impl FnOnce(&mut V, T, &mut Context<V>) + 'static,
+) {
+    let handle = services.runtime().spawn(fut);
+    cx.spawn(async move |this, cx| {
+        let Ok(result) = handle.await else {
+            return;
+        };
+        let _ = this.update(cx, |view, cx| {
+            then(view, result, cx);
+            cx.notify();
+        });
+    })
+    .detach();
+}
 
 /// Maximum number of notices kept.
 const MAX_NOTICES: usize = 6;
@@ -106,6 +132,10 @@ pub struct SessionInfo {
     pub snapshot: SessionSnapshot,
     /// Title set by the remote side (terminal).
     pub remote_title: Option<String>,
+    /// Opened from a plain FTP profile. Decided when the session opens:
+    /// later edits or the deletion of the profile do not change how the
+    /// running session connects.
+    pub plain_ftp: bool,
 }
 
 impl SessionInfo {
@@ -115,6 +145,13 @@ impl SessionInfo {
             Some(title) if !title.is_empty() => format!("{} — {}", self.snapshot.title, title),
             _ => self.snapshot.title.clone(),
         }
+    }
+
+    /// Whether this is the session "Open" and "Connect" of its profile
+    /// lead to: anything but the file explorer of an SSH profile, which is
+    /// an extra session next to its terminal (ADR 0021).
+    pub fn is_main(&self) -> bool {
+        !(self.snapshot.kind == SessionKind::Files && self.snapshot.protocol == Protocol::Ssh)
     }
 }
 
@@ -142,6 +179,8 @@ pub enum SessionView {
     Terminal(Entity<TerminalView>),
     /// Remote desktop.
     Rdp(Entity<RdpView>),
+    /// File explorer (ADR 0021).
+    Files(Entity<FileExplorer>),
 }
 
 /// Progress of a transfer.
@@ -336,17 +375,7 @@ impl AppState {
         T: Send + 'static,
         F: Future<Output = T> + Send + 'static,
     {
-        let handle = self.services.runtime().spawn(fut);
-        cx.spawn(async move |this, cx| {
-            let Ok(result) = handle.await else {
-                return;
-            };
-            let _ = this.update(cx, |state, cx| {
-                then(state, result, cx);
-                cx.notify();
-            });
-        })
-        .detach();
+        spawn_then(&self.services, cx, fut, then);
     }
 
     /// Adds a notice.
@@ -426,9 +455,22 @@ impl AppState {
             SessionSurface::Frame { frame, signal } => {
                 SessionView::Rdp(cx.new(|cx| RdpView::new(id, frame, signal, services, cx)))
             }
+            SessionSurface::Files { .. } => {
+                let info = self.session(id);
+                let status = info.map(|i| i.snapshot.status.clone());
+                let plain_ftp = info.is_some_and(|i| i.plain_ftp);
+                SessionView::Files(cx.new(|cx| FileExplorer::new(id, services, plain_ftp, status, cx)))
+            }
         };
         self.views.insert(id, view.clone());
         Some(view)
+    }
+
+    fn files_view(&self, id: SessionId) -> Option<Entity<FileExplorer>> {
+        match self.views.get(&id) {
+            Some(SessionView::Files(view)) => Some(view.clone()),
+            _ => None,
+        }
     }
 
     /// Existing view of a session (without creating one).
@@ -508,9 +550,18 @@ impl AppState {
             SessionEvent::Opened(snapshot) => {
                 let id = snapshot.id;
                 if self.session(id).is_none() {
+                    let plain_ftp = self
+                        .catalog
+                        .profiles
+                        .iter()
+                        .find(|p| p.id == snapshot.profile_id)
+                        .is_some_and(|p| {
+                            matches!(&p.options, ConnectionOptions::Ftp(ftp) if ftp.security == FtpSecurity::Plain)
+                        });
                     self.sessions.push(SessionInfo {
                         snapshot,
                         remote_title: None,
+                        plain_ftp,
                     });
                 }
                 self.workspace.ensure_known(id);
@@ -576,6 +627,10 @@ impl AppState {
         match self.views.get(&id) {
             Some(SessionView::Terminal(view)) => view.update(cx, |_, cx| cx.notify()),
             Some(SessionView::Rdp(view)) => view.update(cx, |_, cx| cx.notify()),
+            Some(SessionView::Files(view)) => {
+                let status = self.session(id).map(|s| s.snapshot.status.clone());
+                view.update(cx, |v, cx| v.set_status(status, cx));
+            }
             None => {}
         }
     }
@@ -592,7 +647,21 @@ impl AppState {
                     cx,
                 );
             }
-            AppEvent::TransferProgress { id, done, total } => {
+            // Transfers of a files session are shown by its explorer
+            // (ADR 0021), not by the global overlay.
+            AppEvent::TransferQueued { session, transfers } => {
+                if let Some(view) = self.files_view(session) {
+                    view.update(cx, |v, cx| v.transfers_queued(transfers, cx));
+                }
+            }
+            AppEvent::TransferProgress { session, .. } if self.files_view(session).is_some() => {
+                if self.visible(session)
+                    && let Some(view) = self.files_view(session)
+                {
+                    view.update(cx, |_, cx| cx.notify());
+                }
+            }
+            AppEvent::TransferProgress { id, done, total, .. } => {
                 if total.is_some_and(|total| done >= total) {
                     self.transfers.remove(&id);
                 } else {
@@ -607,6 +676,12 @@ impl AppState {
             }
             AppEvent::TransferEnded(id) => {
                 self.transfers.remove(&id);
+            }
+            AppEvent::TransferFinished { session, id, outcome } => {
+                self.transfers.remove(&id);
+                if let Some(view) = self.files_view(session) {
+                    view.update(cx, |v, cx| v.transfer_finished(id, outcome, cx));
+                }
             }
             AppEvent::SecretSaved => self.reload_catalog(cx),
             AppEvent::SecretNotSaved { message } => self.notify_user(
@@ -742,8 +817,8 @@ impl AppState {
         }
     }
 
-    /// The most relevant open session of a profile: a connected one first,
-    /// then one in progress, then any other.
+    /// The most relevant open session of a profile ([`SessionInfo::is_main`]):
+    /// a connected one first, then one in progress, then any other.
     pub fn profile_session(&self, profile: ProfileId) -> Option<&SessionInfo> {
         let rank = |status: &SessionStatus| match status {
             SessionStatus::Connected => 0,
@@ -752,7 +827,7 @@ impl AppState {
         };
         self.sessions
             .iter()
-            .filter(|s| s.snapshot.profile_id == profile && !s.snapshot.status.is_terminal())
+            .filter(|s| s.snapshot.profile_id == profile && !s.snapshot.status.is_terminal() && s.is_main())
             .min_by_key(|s| rank(&s.snapshot.status))
     }
 }

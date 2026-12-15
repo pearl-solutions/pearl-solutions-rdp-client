@@ -50,6 +50,8 @@ pub enum Protocol {
     Ssh,
     /// Remote Desktop Protocol.
     Rdp,
+    /// File Transfer Protocol, over explicit TLS (FTPS) by default (ADR 0022).
+    Ftp,
 }
 
 impl Protocol {
@@ -58,6 +60,7 @@ impl Protocol {
         match self {
             Protocol::Ssh => 22,
             Protocol::Rdp => 3389,
+            Protocol::Ftp => 21,
         }
     }
 
@@ -66,6 +69,7 @@ impl Protocol {
         match self {
             Protocol::Ssh => "ssh",
             Protocol::Rdp => "rdp",
+            Protocol::Ftp => "ftp",
         }
     }
 
@@ -74,6 +78,7 @@ impl Protocol {
         match value {
             "ssh" => Some(Protocol::Ssh),
             "rdp" => Some(Protocol::Rdp),
+            "ftp" => Some(Protocol::Ftp),
             _ => None,
         }
     }
@@ -84,13 +89,17 @@ impl fmt::Display for Protocol {
         f.write_str(match self {
             Protocol::Ssh => "SSH",
             Protocol::Rdp => "RDP",
+            Protocol::Ftp => "FTP",
         })
     }
 }
 
 /// SSH authentication method.
 ///
-/// SSH agent authentication is not offered in V1 (see `PLAN.md`, phase 6).
+/// Serialized as an internally tagged object: `{"method":"password"}`,
+/// `{"method":"public_key","key_path":"..."}` or `{"method":"agent"}`.
+/// Variants are only ever added, so options stored by earlier versions keep
+/// decoding (see ADR 0020).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "method", rename_all = "snake_case", deny_unknown_fields)]
 pub enum SshAuthMethod {
@@ -103,6 +112,10 @@ pub enum SshAuthMethod {
         /// Path of the private key file on the local machine.
         key_path: PathBuf,
     },
+    /// Public key authentication through the local SSH agent: the agent
+    /// signs, no key or secret passes through the application. The agent is
+    /// never forwarded to the server.
+    Agent,
 }
 
 /// SSH-specific options.
@@ -215,6 +228,65 @@ impl RdpOptions {
     }
 }
 
+/// Security of an FTP connection (ADR 0022).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FtpSecurity {
+    /// FTPS: `AUTH TLS` on the control connection before the login, and
+    /// `PROT P` for data connections, with the certificate verified. Never
+    /// falls back to plain FTP.
+    #[default]
+    ExplicitTls,
+    /// Plain FTP: the user name, the password and the files travel
+    /// unencrypted. Only used when the profile explicitly says so.
+    Plain,
+}
+
+/// FTP-specific options. Host, port and user name are the profile's common
+/// fields. Missing fields take their default value (TLS on), so options
+/// written by later versions with fewer fields still load safely.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct FtpOptions {
+    /// Transport security.
+    pub security: FtpSecurity,
+    /// Timeout for DNS resolution, TCP connection, TLS handshake and login.
+    pub connect_timeout_secs: u32,
+    /// Remote folder opened first; the server's initial folder when `None`.
+    /// Absolute, at most [`MAX_PATH_BYTES`] bytes, no control characters.
+    pub start_dir: Option<String>,
+}
+
+impl Default for FtpOptions {
+    fn default() -> Self {
+        Self {
+            security: FtpSecurity::ExplicitTls,
+            connect_timeout_secs: 15,
+            start_dir: None,
+        }
+    }
+}
+
+impl FtpOptions {
+    /// Forces explicit TLS. Used for profiles that were not configured in
+    /// this application's editor, such as imported files: a file can never
+    /// select plain FTP by itself (ADR 0022).
+    pub fn with_tls_forced(mut self) -> Self {
+        self.security = FtpSecurity::ExplicitTls;
+        self
+    }
+
+    /// Checks a password before it is sent in an FTP `PASS` command: FTP is
+    /// a line protocol, so CR, LF or NUL would end the command and inject
+    /// another one (ADR 0022).
+    pub fn validate_password(password: &str) -> Result<(), ValidationError> {
+        if password.contains(['\r', '\n', '\0']) {
+            return Err(ValidationError::InvalidFtpPassword);
+        }
+        Ok(())
+    }
+}
+
 /// Protocol-specific, typed and versioned connection options.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "protocol", rename_all = "lowercase", deny_unknown_fields)]
@@ -223,6 +295,8 @@ pub enum ConnectionOptions {
     Ssh(SshOptions),
     /// RDP options.
     Rdp(RdpOptions),
+    /// FTP options.
+    Ftp(FtpOptions),
 }
 
 impl ConnectionOptions {
@@ -234,6 +308,7 @@ impl ConnectionOptions {
         match self {
             ConnectionOptions::Ssh(_) => Protocol::Ssh,
             ConnectionOptions::Rdp(_) => Protocol::Rdp,
+            ConnectionOptions::Ftp(_) => Protocol::Ftp,
         }
     }
 
@@ -242,6 +317,7 @@ impl ConnectionOptions {
         match protocol {
             Protocol::Ssh => ConnectionOptions::Ssh(SshOptions::default()),
             Protocol::Rdp => ConnectionOptions::Rdp(RdpOptions::default()),
+            Protocol::Ftp => ConnectionOptions::Ftp(FtpOptions::default()),
         }
     }
 }
@@ -273,7 +349,7 @@ pub struct ConnectionProfile {
     pub host: String,
     /// TCP port.
     pub port: u16,
-    /// User name (may be empty for RDP).
+    /// User name (may be empty for RDP; required for SSH and FTP).
     pub username: String,
     /// Optional group.
     pub group_id: Option<GroupId>,
@@ -381,6 +457,18 @@ impl ProfileDraft {
                 validate_ssh(ssh)
             }
             ConnectionOptions::Rdp(rdp) => validate_rdp(rdp),
+            ConnectionOptions::Ftp(ftp) => {
+                // FTP has no anonymous default: the user types `anonymous`.
+                if self.username.trim().is_empty() {
+                    return Err(ValidationError::MissingUsername);
+                }
+                // `validate_host` trims surrounding whitespace; FTP is a line
+                // protocol, so refuse a CR or LF there too (ADR 0022).
+                if has_control_chars(&self.host) {
+                    return Err(ValidationError::InvalidHost);
+                }
+                validate_ftp(ftp)
+            }
         }
     }
 
@@ -438,8 +526,8 @@ pub enum ValidationError {
     /// User name too long or containing control characters.
     #[error("the user name is too long or contains control characters")]
     InvalidUsername,
-    /// SSH requires a user name.
-    #[error("a user name is required for SSH")]
+    /// SSH and FTP require a user name.
+    #[error("a user name is required for SSH and FTP (type anonymous for anonymous FTP)")]
     MissingUsername,
     /// Too many tags.
     #[error("a profile can have at most {MAX_TAGS} tags")]
@@ -468,6 +556,14 @@ pub enum ValidationError {
     /// Invalid Windows domain.
     #[error("the domain is too long or contains invalid characters")]
     InvalidDomain,
+    /// An FTP password containing CR, LF or NUL.
+    #[error("an FTP password cannot contain a line break")]
+    InvalidFtpPassword,
+    /// Invalid FTP start folder.
+    #[error(
+        "the start folder must be an absolute path (starting with /) of at most {MAX_PATH_BYTES} bytes, without control characters"
+    )]
+    InvalidStartDir,
     /// File copy-paste needs the clipboard to be shared.
     #[error("copying files through the clipboard requires clipboard sharing")]
     FilesWithoutClipboard,
@@ -579,6 +675,21 @@ fn validate_rdp(rdp: &RdpOptions) -> Result<(), ValidationError> {
     Ok(())
 }
 
+fn validate_ftp(ftp: &FtpOptions) -> Result<(), ValidationError> {
+    if !TIMEOUT_RANGE_SECS.contains(&ftp.connect_timeout_secs) {
+        return Err(ValidationError::InvalidTimeout);
+    }
+    if let Some(dir) = &ftp.start_dir {
+        // FTP is a line protocol: CR, LF and NUL would inject commands.
+        // `char::is_control` covers them and every other control character.
+        let valid = dir.starts_with('/') && dir.len() <= MAX_PATH_BYTES && !has_control_chars(dir);
+        if !valid {
+            return Err(ValidationError::InvalidStartDir);
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -611,6 +722,7 @@ mod tests {
     fn valid_drafts_pass() {
         assert_eq!(ssh_draft().validate(), Ok(()));
         assert_eq!(rdp_draft().validate(), Ok(()));
+        assert_eq!(ftp_draft().validate(), Ok(()));
     }
 
     #[test]
@@ -846,15 +958,247 @@ mod tests {
         assert!(!rdp.clipboard_files);
     }
 
+    #[test]
+    fn ssh_agent_method_round_trips() {
+        let auth = SshAuthMethod::Agent;
+        let json = serde_json::to_string(&auth).expect("serializable");
+        assert_eq!(json, r#"{"method":"agent"}"#);
+        assert_eq!(
+            serde_json::from_str::<SshAuthMethod>(&json).expect("decodes"),
+            auth
+        );
+
+        let options = ConnectionOptions::Ssh(SshOptions {
+            auth: SshAuthMethod::Agent,
+            ..SshOptions::default()
+        });
+        let json = serde_json_like(&options);
+        assert!(json.contains(r#""auth":{"method":"agent"}"#));
+        let back: ConnectionOptions = serde_json::from_str(&json).expect("round trip");
+        assert_eq!(back, options);
+
+        let mut draft = ssh_draft();
+        draft.options = options;
+        assert_eq!(draft.validate(), Ok(()));
+    }
+
+    #[test]
+    fn ssh_options_stored_before_agent_auth_still_load() {
+        // Exact shapes written by version 1 (password and key file).
+        let old = r#"{"protocol":"ssh","auth":{"method":"password"},"connect_timeout_secs":10,"keepalive_interval_secs":0,"term":"xterm","scrollback_lines":500}"#;
+        let ConnectionOptions::Ssh(ssh) = serde_json::from_str(old).expect("old options load") else {
+            panic!("ssh options expected");
+        };
+        assert_eq!(ssh.auth, SshAuthMethod::Password);
+        let old = r#"{"protocol":"ssh","auth":{"method":"public_key","key_path":"/keys/id_ed25519"},"connect_timeout_secs":10,"keepalive_interval_secs":0,"term":"xterm","scrollback_lines":500}"#;
+        let ConnectionOptions::Ssh(ssh) = serde_json::from_str(old).expect("old options load") else {
+            panic!("ssh options expected");
+        };
+        assert_eq!(
+            ssh.auth,
+            SshAuthMethod::PublicKey {
+                key_path: PathBuf::from("/keys/id_ed25519")
+            }
+        );
+    }
+
+    /// Unknown methods are refused. (Serde ignores extra fields next to the
+    /// tag of a unit variant, as for `password`; the enclosing `SshOptions`
+    /// still rejects unknown fields, and no agent option exists to set.)
+    #[test]
+    fn unknown_or_malformed_ssh_methods_are_rejected() {
+        for json in [
+            r#"{"method":"agent_forwarding"}"#,
+            r#"{"method":"Agent"}"#,
+            r#"{"method":"keyboard_interactive"}"#,
+            r#"{}"#,
+        ] {
+            assert!(serde_json::from_str::<SshAuthMethod>(json).is_err(), "{json}");
+        }
+    }
+
     fn serde_json_like(options: &ConnectionOptions) -> String {
         serde_json::to_string(options).expect("serializable")
     }
 
     #[test]
     fn protocol_ids_round_trip() {
-        for p in [Protocol::Ssh, Protocol::Rdp] {
+        for p in [Protocol::Ssh, Protocol::Rdp, Protocol::Ftp] {
             assert_eq!(Protocol::parse(p.as_str()), Some(p));
+            // The storage id and the serde tag must stay spelled the same.
+            assert_eq!(
+                serde_json::to_string(&p).expect("serializable"),
+                format!("\"{}\"", p.as_str())
+            );
         }
         assert_eq!(Protocol::parse("vnc"), None);
+        assert_eq!(Protocol::parse("ftps"), None);
+        assert_eq!(Protocol::Ftp.default_port(), 21);
+        assert_eq!(Protocol::Ftp.to_string(), "FTP");
+    }
+
+    fn ftp_draft() -> ProfileDraft {
+        ProfileDraft {
+            name: "Files".into(),
+            host: "files.example.test".into(),
+            port: 21,
+            username: "anonymous".into(),
+            group_id: None,
+            tags: vec![],
+            options: ConnectionOptions::Ftp(FtpOptions::default()),
+        }
+    }
+
+    fn with_ftp(edit: impl FnOnce(&mut FtpOptions)) -> ProfileDraft {
+        let mut draft = ftp_draft();
+        let ConnectionOptions::Ftp(ftp) = &mut draft.options else {
+            panic!("ftp options expected");
+        };
+        edit(ftp);
+        draft
+    }
+
+    #[test]
+    fn new_ftp_profiles_use_tls() {
+        let ftp = FtpOptions::default();
+        assert_eq!(ftp.security, FtpSecurity::ExplicitTls);
+        assert_eq!(ftp.start_dir, None);
+        assert!(TIMEOUT_RANGE_SECS.contains(&ftp.connect_timeout_secs));
+        let draft = ProfileDraft::new(Protocol::Ftp);
+        assert_eq!(draft.port, 21);
+        assert_eq!(draft.options, ConnectionOptions::Ftp(FtpOptions::default()));
+        assert_eq!(ftp_draft().validate(), Ok(()));
+    }
+
+    #[test]
+    fn ftp_requires_a_username_without_control_characters() {
+        let mut d = ftp_draft();
+        d.username = "  ".into();
+        assert_eq!(d.validate(), Err(ValidationError::MissingUsername));
+        for bad in ["user\r\nPASS x", "user\n", "user\0"] {
+            d.username = bad.into();
+            assert_eq!(d.validate(), Err(ValidationError::InvalidUsername), "{bad:?}");
+        }
+        let mut d = ftp_draft();
+        d.name = "Files\r\nQUIT".into();
+        assert_eq!(d.validate(), Err(ValidationError::InvalidName));
+        let mut d = ftp_draft();
+        d.host = "files.example.test\r\n".into();
+        assert_eq!(d.validate(), Err(ValidationError::InvalidHost));
+    }
+
+    #[test]
+    fn ftp_start_folder_rules() {
+        for ok in ["/", "/pub", "/home/files/with space", "/données"] {
+            let d = with_ftp(|o| o.start_dir = Some(ok.into()));
+            assert_eq!(d.validate(), Ok(()), "{ok:?}");
+        }
+        let longest = format!("/{}", "a".repeat(MAX_PATH_BYTES - 1));
+        assert_eq!(with_ftp(|o| o.start_dir = Some(longest)).validate(), Ok(()));
+        let too_long = format!("/{}", "a".repeat(MAX_PATH_BYTES));
+        for bad in [
+            "",
+            " ",
+            "pub",
+            "./pub",
+            " /pub",
+            "/pub\r\nDELE x",
+            "/pub\n",
+            "/pub\r",
+            "/pub\0",
+            "/pub\t",
+            "/pub\u{1b}[2J",
+            too_long.as_str(),
+        ] {
+            let d = with_ftp(|o| o.start_dir = Some(bad.into()));
+            assert_eq!(d.validate(), Err(ValidationError::InvalidStartDir), "{bad:?}");
+            // The message never repeats the rejected value.
+            let message = ValidationError::InvalidStartDir.to_string();
+            assert!(bad.trim().is_empty() || !message.contains(bad.trim()), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn ftp_timeout_is_bounded() {
+        assert_eq!(
+            with_ftp(|o| o.connect_timeout_secs = 0).validate(),
+            Err(ValidationError::InvalidTimeout)
+        );
+        assert_eq!(
+            with_ftp(|o| o.connect_timeout_secs = 301).validate(),
+            Err(ValidationError::InvalidTimeout)
+        );
+        assert_eq!(with_ftp(|o| o.connect_timeout_secs = 300).validate(), Ok(()));
+    }
+
+    #[test]
+    fn ftp_options_json_round_trips_and_is_strict() {
+        let options = ConnectionOptions::Ftp(FtpOptions {
+            security: FtpSecurity::Plain,
+            connect_timeout_secs: 20,
+            start_dir: Some("/pub".into()),
+        });
+        let json = serde_json_like(&options);
+        assert_eq!(
+            json,
+            r#"{"protocol":"ftp","security":"plain","connect_timeout_secs":20,"start_dir":"/pub"}"#
+        );
+        let back: ConnectionOptions = serde_json::from_str(&json).expect("round trip");
+        assert_eq!(back, options);
+
+        for bad in [
+            r#"{"protocol":"ftp","security":"explicit_tls","connect_timeout_secs":15,"start_dir":null,"active_mode":true}"#,
+            r#"{"protocol":"ftp","security":"implicit_tls"}"#,
+            r#"{"protocol":"ftp","security":"none"}"#,
+            r#"{"protocol":"ftps"}"#,
+            r#"{"protocol":"ftp","connect_timeout_secs":"15"}"#,
+        ] {
+            assert!(serde_json::from_str::<ConnectionOptions>(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn missing_ftp_fields_fall_back_to_tls() {
+        let ConnectionOptions::Ftp(ftp) =
+            serde_json::from_str(r#"{"protocol":"ftp"}"#).expect("defaults apply")
+        else {
+            panic!("ftp options expected");
+        };
+        assert_eq!(ftp, FtpOptions::default());
+        let ConnectionOptions::Ftp(ftp) =
+            serde_json::from_str(r#"{"protocol":"ftp","start_dir":"/pub"}"#).expect("defaults apply")
+        else {
+            panic!("ftp options expected");
+        };
+        assert_eq!(ftp.security, FtpSecurity::ExplicitTls);
+        assert_eq!(ftp.start_dir.as_deref(), Some("/pub"));
+    }
+
+    #[test]
+    fn forcing_tls_keeps_the_other_ftp_options() {
+        let plain = FtpOptions {
+            security: FtpSecurity::Plain,
+            connect_timeout_secs: 42,
+            start_dir: Some("/pub".into()),
+        };
+        let forced = plain.clone().with_tls_forced();
+        assert_eq!(forced.security, FtpSecurity::ExplicitTls);
+        assert_eq!(forced.connect_timeout_secs, 42);
+        assert_eq!(forced.start_dir, plain.start_dir);
+        assert_eq!(FtpOptions::default().with_tls_forced(), FtpOptions::default());
+    }
+
+    #[test]
+    fn ftp_passwords_cannot_carry_a_command() {
+        for ok in ["", "secret", "with space", "tab\tinside", "ünïcødé"] {
+            assert_eq!(FtpOptions::validate_password(ok), Ok(()), "{ok:?}");
+        }
+        for bad in ["pw\r\nDELE x", "pw\n", "pw\r", "pw\0"] {
+            assert_eq!(
+                FtpOptions::validate_password(bad),
+                Err(ValidationError::InvalidFtpPassword),
+                "{bad:?}"
+            );
+        }
     }
 }

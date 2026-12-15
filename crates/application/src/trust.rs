@@ -1,4 +1,4 @@
-//! Trust decisions for SSH host keys and RDP certificates.
+//! Trust decisions for SSH host keys and RDP and FTPS (TLS) certificates.
 //!
 //! * A known identity matching the stored fingerprint is trusted silently.
 //! * An unknown identity requires an explicit user decision (accept once,
@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use domain::{Protocol, SessionId};
-use protocol_api::{BoxFuture, RdpCertificate, SshHostKey, TrustOutcome, TrustVerifier};
+use protocol_api::{BoxFuture, RdpCertificate, SshHostKey, TlsCertificate, TrustOutcome, TrustVerifier};
 use storage::{KnownHost, Store};
 use time::OffsetDateTime;
 use tokio::sync::{mpsc, oneshot};
@@ -21,7 +21,8 @@ use tracing::{info, warn};
 
 use crate::events::AppEvent;
 
-/// Key type used for RDP certificates in the known-hosts table.
+/// Key type used for X.509 certificates (RDP and FTPS) in the known-hosts
+/// table.
 pub const RDP_KEY_TYPE: &str = "x509";
 
 /// Identifies a pending prompt.
@@ -35,6 +36,8 @@ pub enum TrustSubject {
     SshHostKey(SshHostKey),
     /// RDP certificate.
     RdpCertificate(RdpCertificate),
+    /// TLS certificate refused by the system verifier (FTPS).
+    TlsCertificate(TlsCertificate),
 }
 
 /// Why the prompt is shown.
@@ -277,6 +280,22 @@ impl TrustVerifier for TrustHandle {
         };
         Box::pin(this.verify(session, identity, TrustSubject::RdpCertificate(certificate)))
     }
+
+    fn verify_tls_certificate(
+        &self,
+        session: SessionId,
+        certificate: TlsCertificate,
+    ) -> BoxFuture<'static, TrustOutcome> {
+        let this = Arc::clone(&self.0);
+        let identity = Identity {
+            protocol: certificate.protocol,
+            host: certificate.host.clone(),
+            port: certificate.port,
+            key_type: RDP_KEY_TYPE.to_owned(),
+            fingerprint: certificate.fingerprint.clone(),
+        };
+        Box::pin(this.verify(session, identity, TrustSubject::TlsCertificate(certificate)))
+    }
 }
 
 #[cfg(test)]
@@ -420,6 +439,123 @@ mod tests {
         assert!(matches!(rx.recv().await, Some(AppEvent::TrustPrompt(_))));
         assert!(matches!(rx.recv().await, Some(AppEvent::TrustPromptExpired(_))));
         assert_eq!(service.pending_count(), 0);
+    }
+
+    fn tls(fp: &str) -> TlsCertificate {
+        TlsCertificate {
+            host: "f.example.test".into(),
+            port: 21,
+            protocol: Protocol::Ftp,
+            common_name: "f".into(),
+            subject: "CN=f".into(),
+            issuer: "CN=f".into(),
+            fingerprint: fp.into(),
+            problem: protocol_api::TlsCertificateProblem::UnknownIssuer,
+            name_mismatch: false,
+        }
+    }
+
+    #[tokio::test]
+    async fn unknown_tls_certificate_is_remembered_as_ftp_x509() {
+        let (service, mut rx, store) = setup(Duration::from_secs(5));
+        // An RDP certificate for the same host and port is a different identity.
+        store
+            .lock()
+            .expect("lock")
+            .upsert_known_host(&KnownHost {
+                protocol: Protocol::Rdp,
+                host: "f.example.test".into(),
+                port: 21,
+                key_type: RDP_KEY_TYPE.into(),
+                fingerprint: "SHA256:aa".into(),
+                added_at: OffsetDateTime::UNIX_EPOCH,
+            })
+            .expect("seed");
+        let verifier: Arc<dyn TrustVerifier> = Arc::new(TrustHandle(Arc::clone(&service)));
+        let task = tokio::spawn(verifier.verify_tls_certificate(SessionId::new(), tls("SHA256:aa")));
+        let prompt = answer(&mut rx, &service, TrustDecision::AcceptAndRemember).await;
+        assert_eq!(prompt.subject, TrustSubject::TlsCertificate(tls("SHA256:aa")));
+        assert_eq!(
+            prompt.reason,
+            TrustReason::Unknown {
+                other_keys_known: false
+            }
+        );
+        assert_eq!(task.await.expect("join"), TrustOutcome::Trusted);
+        let stored = store
+            .lock()
+            .expect("lock")
+            .known_hosts_for(Protocol::Ftp, "f.example.test", 21)
+            .expect("lookup");
+        assert_eq!(stored.len(), 1);
+        assert_eq!(stored[0].key_type, "x509");
+        assert_eq!(stored[0].fingerprint, "SHA256:aa");
+
+        // Now known: trusted without a prompt.
+        let outcome = verifier
+            .verify_tls_certificate(SessionId::new(), tls("SHA256:aa"))
+            .await;
+        assert_eq!(outcome, TrustOutcome::Trusted);
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn tls_accept_once_and_reject_do_not_remember() {
+        let (service, mut rx, store) = setup(Duration::from_secs(5));
+        let verifier: Arc<dyn TrustVerifier> = Arc::new(TrustHandle(Arc::clone(&service)));
+        let task = tokio::spawn(verifier.verify_tls_certificate(SessionId::new(), tls("SHA256:aa")));
+        answer(&mut rx, &service, TrustDecision::AcceptOnce).await;
+        assert_eq!(task.await.expect("join"), TrustOutcome::Trusted);
+        let task = tokio::spawn(verifier.verify_tls_certificate(SessionId::new(), tls("SHA256:aa")));
+        answer(&mut rx, &service, TrustDecision::Reject).await;
+        assert_eq!(task.await.expect("join"), TrustOutcome::Rejected);
+        assert!(
+            store
+                .lock()
+                .expect("lock")
+                .list_known_hosts()
+                .expect("list")
+                .is_empty()
+        );
+    }
+
+    #[tokio::test]
+    async fn changed_tls_certificate_is_blocked_unless_replaced() {
+        let (service, mut rx, store) = setup(Duration::from_secs(5));
+        store
+            .lock()
+            .expect("lock")
+            .upsert_known_host(&KnownHost {
+                protocol: Protocol::Ftp,
+                host: "f.example.test".into(),
+                port: 21,
+                key_type: RDP_KEY_TYPE.into(),
+                fingerprint: "SHA256:old".into(),
+                added_at: OffsetDateTime::UNIX_EPOCH,
+            })
+            .expect("seed");
+        let verifier: Arc<dyn TrustVerifier> = Arc::new(TrustHandle(Arc::clone(&service)));
+
+        let task = tokio::spawn(verifier.verify_tls_certificate(SessionId::new(), tls("SHA256:new")));
+        let prompt = answer(&mut rx, &service, TrustDecision::Reject).await;
+        assert_eq!(
+            prompt.reason,
+            TrustReason::Changed {
+                previous_fingerprint: "SHA256:old".into()
+            }
+        );
+        assert_eq!(task.await.expect("join"), TrustOutcome::Changed);
+
+        let task = tokio::spawn(verifier.verify_tls_certificate(SessionId::new(), tls("SHA256:new")));
+        answer(&mut rx, &service, TrustDecision::AcceptAndRemember).await;
+        assert_eq!(task.await.expect("join"), TrustOutcome::Trusted);
+        let stored = store
+            .lock()
+            .expect("lock")
+            .known_hosts_for(Protocol::Ftp, "f.example.test", 21)
+            .expect("lookup");
+        assert_eq!(stored.len(), 1);
+        assert_eq!(stored[0].fingerprint, "SHA256:new");
     }
 
     #[tokio::test]

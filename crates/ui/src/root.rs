@@ -22,7 +22,7 @@ use std::collections::VecDeque;
 
 use domain::{
     ConnectionProfile, GroupId, ProfileId, Protocol, SavedWorkspace, SavedWorkspaceId, SessionId,
-    SessionStatus,
+    SessionKind, SessionStatus,
 };
 use gpui::{
     AnyElement, App, AppContext, Bounds, Context, Entity, FocusHandle, Focusable, FontWeight, MouseButton,
@@ -49,6 +49,8 @@ pub(crate) enum Dialog {
         remember: bool,
         /// Set when the credentials of a failed session are asked again.
         retry: Option<RetryPrompt>,
+        /// Opens the profile's file explorer rather than its main session.
+        files: bool,
         _submit: Vec<Subscription>,
     },
     CloseSession(SessionId),
@@ -244,7 +246,8 @@ pub fn open_window(state: Entity<AppState>, cx: &mut App) -> Option<WindowId> {
 /// Decides whether a window may close. Sessions shown by a closing window
 /// are moved to the background list, never terminated implicitly. The last
 /// window asks for explicit confirmation when sessions are open.
-/// Connects `profile` and opens its session in a tab of `window_id`.
+/// Connects `profile` and opens its session in a tab of `window_id`; with
+/// `files`, opens its file explorer session instead (ADR 0021).
 ///
 /// Works on an `AppState` that is already being updated, so it can run from
 /// a `run_async` callback; updating `AppState` again from there (for example
@@ -255,13 +258,20 @@ fn start_connect(
     window_id: WindowId,
     profile: ConnectionProfile,
     credentials: ConnectCredentials,
+    files: bool,
     cx: &mut Context<AppState>,
 ) {
     let services = state.services.clone();
     let id = profile.id;
     state.run_async(
         cx,
-        async move { services.connect(id, credentials).await },
+        async move {
+            if files {
+                services.open_files(id, credentials).await
+            } else {
+                services.connect(id, credentials).await
+            }
+        },
         move |state, result, cx| {
             match result {
                 Ok(session) => {
@@ -432,7 +442,7 @@ impl RootView {
         self.open_editor(editor, cx);
     }
 
-    fn edit_profile(&mut self, profile: ConnectionProfile, cx: &mut Context<Self>) {
+    pub(crate) fn edit_profile(&mut self, profile: ConnectionProfile, cx: &mut Context<Self>) {
         let state = self.state.clone();
         let editor = cx.new(|cx| ProfileEditor::edit(state, profile, cx));
         self.open_editor(editor, cx);
@@ -440,6 +450,24 @@ impl RootView {
 
     /// Starts the connection flow (asks for credentials when needed).
     pub(crate) fn connect(&mut self, profile: ConnectionProfile, cx: &mut Context<Self>) {
+        self.start_flow(profile, false, cx);
+    }
+
+    /// Shows the file explorer of an SSH profile (ADR 0021): its open files
+    /// session, or a new one with its own connection.
+    pub(crate) fn open_file_explorer(&mut self, profile: ConnectionProfile, cx: &mut Context<Self>) {
+        let open = self.state.read(cx).sessions.iter().find(|s| {
+            s.snapshot.profile_id == profile.id
+                && s.snapshot.kind == SessionKind::Files
+                && !s.snapshot.status.is_terminal()
+        });
+        match open.map(|s| s.snapshot.id) {
+            Some(session) => self.activate(session, cx),
+            None => self.start_flow(profile, true, cx),
+        }
+    }
+
+    fn start_flow(&mut self, profile: ConnectionProfile, files: bool, cx: &mut Context<Self>) {
         let window_id = self.window_id;
         let root = cx.entity().downgrade();
         self.state.update(cx, |state, cx| {
@@ -453,10 +481,11 @@ impl RootView {
                     // connection on it directly, not through
                     // `RootView::do_connect`, which updates it again.
                     Ok(CredentialNeed::None) => {
-                        start_connect(state, root, window_id, profile, ConnectCredentials::default(), cx);
+                        let credentials = ConnectCredentials::default();
+                        start_connect(state, root, window_id, profile, credentials, files, cx);
                     }
                     Ok(need) => {
-                        let _ = root.update(cx, |root, cx| root.ask_credentials(profile, need, cx));
+                        let _ = root.update(cx, |root, cx| root.ask_credentials(profile, need, files, cx));
                     }
                     Err(err) => {
                         state.notify_user(NoticeLevel::Error, format!("Cannot connect: {err}"), cx);
@@ -471,12 +500,13 @@ impl RootView {
         &mut self,
         profile: ConnectionProfile,
         credentials: ConnectCredentials,
+        files: bool,
         cx: &mut Context<Self>,
     ) {
         let window_id = self.window_id;
         let root = cx.entity().downgrade();
         self.state.update(cx, |state, cx| {
-            start_connect(state, root, window_id, profile, credentials, cx);
+            start_connect(state, root, window_id, profile, credentials, files, cx);
         });
     }
 
@@ -590,7 +620,7 @@ impl RootView {
         cx.notify();
     }
 
-    fn open_known_hosts(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn open_known_hosts(&mut self, cx: &mut Context<Self>) {
         self.dialog = Some(Dialog::KnownHosts(None));
         let root = cx.entity().downgrade();
         self.state.update(cx, |state, cx| {
@@ -816,6 +846,19 @@ impl RootView {
                         }),
                     )
                     .child(status_dot(&info.snapshot.status))
+                    .when(info.snapshot.kind == SessionKind::Files, |tab| {
+                        tab.child(
+                            div()
+                                .flex_none()
+                                .px_1()
+                                .rounded_sm()
+                                .border_1()
+                                .border_color(theme::border())
+                                .text_xs()
+                                .text_color(theme::muted())
+                                .child("Files"),
+                        )
+                    })
                     .child(
                         div()
                             .flex_1()
@@ -972,6 +1015,13 @@ impl RootView {
             Some(SessionView::Terminal(t)) => Some(t),
             _ => None,
         };
+        let explorer_profile = state
+            .catalog
+            .profiles
+            .iter()
+            .find(|p| p.id == info.snapshot.profile_id)
+            .filter(|p| terminal.is_some() && p.protocol() == Protocol::Ssh)
+            .cloned();
 
         let mut items = div()
             .id("session-menu")
@@ -1080,6 +1130,17 @@ impl RootView {
                     },
                 )));
             }
+        }
+        if let Some(profile) = explorer_profile {
+            items = items.child(
+                menu_item("menu-file-explorer", "Open file explorer", false).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        this.session_menu = None;
+                        this.open_file_explorer(profile.clone(), cx);
+                        cx.notify();
+                    },
+                )),
+            );
         }
         if self.keys_target(cx) == Some(id) {
             items = self.render_session_keys(items, id, menu.show_keys, cx);
@@ -1197,65 +1258,7 @@ impl RootView {
     }
 
     fn render_prompt(&self, prompt: &TrustPrompt, cx: &mut Context<Self>) -> AnyElement {
-        let (title, lines, changed) = match (&prompt.subject, &prompt.reason) {
-            (TrustSubject::SshHostKey(key), reason) => {
-                let changed = matches!(reason, TrustReason::Changed { .. });
-                let mut lines = vec![
-                    format!("Host: {}:{}", key.host, key.port),
-                    format!("Key type: {}", key.algorithm),
-                    format!("Fingerprint: {}", key.fingerprint),
-                ];
-                match reason {
-                    TrustReason::Changed { previous_fingerprint } => {
-                        lines.push(format!("Previously trusted: {previous_fingerprint}"));
-                        lines.push("The server key CHANGED. This may be an attack (man-in-the-middle). Only replace it if you know the server was reinstalled or its key rotated.".into());
-                    }
-                    TrustReason::Unknown { other_keys_known } => {
-                        lines.push("This server has never been seen. Compare the fingerprint with the one provided by its administrator.".into());
-                        if *other_keys_known {
-                            lines.push("Keys of another type are already trusted for this host.".into());
-                        }
-                    }
-                }
-                (
-                    if changed {
-                        "SSH host key changed"
-                    } else {
-                        "Unknown SSH host key"
-                    },
-                    lines,
-                    changed,
-                )
-            }
-            (TrustSubject::RdpCertificate(cert), reason) => {
-                let changed = matches!(reason, TrustReason::Changed { .. });
-                let mut lines = vec![
-                    format!("Host: {}:{}", cert.host, cert.port),
-                    format!("Common name: {}", cert.common_name),
-                    format!("Subject: {}", cert.subject),
-                    format!("Issuer: {}", cert.issuer),
-                    format!("Fingerprint: {}", cert.fingerprint),
-                ];
-                if cert.name_mismatch {
-                    lines.push("Warning: the certificate name does not match the host.".into());
-                }
-                if let TrustReason::Changed { previous_fingerprint } = reason {
-                    lines.push(format!("Previously trusted: {previous_fingerprint}"));
-                    lines.push("The certificate CHANGED. Only replace it if you know it was renewed.".into());
-                } else {
-                    lines.push("The certificate could not be verified by the system (self-signed or unknown authority).".into());
-                }
-                (
-                    if changed {
-                        "RDP certificate changed"
-                    } else {
-                        "Untrusted RDP certificate"
-                    },
-                    lines,
-                    changed,
-                )
-            }
-        };
+        let (title, lines, changed) = prompt_content(prompt);
         let mut body = div()
             .flex()
             .flex_col()
@@ -2089,6 +2092,7 @@ fn protocol_badge(protocol: Protocol) -> gpui::Div {
     let label = match protocol {
         Protocol::Ssh => "SSH",
         Protocol::Rdp => "RDP",
+        Protocol::Ftp => "FTP",
     };
     div()
         .flex()
@@ -2156,11 +2160,13 @@ impl Render for RootView {
                 match view {
                     SessionView::Terminal(v) => window.focus(&v.focus_handle(cx)),
                     SessionView::Rdp(v) => window.focus(&v.focus_handle(cx)),
+                    SessionView::Files(v) => window.focus(&v.focus_handle(cx)),
                 }
             }
             let body: AnyElement = match view {
                 SessionView::Terminal(v) => v.clone().into_any_element(),
                 SessionView::Rdp(v) => v.clone().into_any_element(),
+                SessionView::Files(v) => v.clone().into_any_element(),
             };
             let mut column = div().flex().flex_col().size_full();
             if let Some(banner) = self.render_status_banner(*id, cx) {
@@ -2255,6 +2261,101 @@ impl Render for RootView {
             root = root.child(menu);
         }
         root
+    }
+}
+
+/// Title, detail lines and whether the identity changed, for a trust prompt.
+pub(crate) fn prompt_content(prompt: &TrustPrompt) -> (&'static str, Vec<String>, bool) {
+    match (&prompt.subject, &prompt.reason) {
+        (TrustSubject::SshHostKey(key), reason) => {
+            let changed = matches!(reason, TrustReason::Changed { .. });
+            let mut lines = vec![
+                format!("Host: {}:{}", key.host, key.port),
+                format!("Key type: {}", key.algorithm),
+                format!("Fingerprint: {}", key.fingerprint),
+            ];
+            match reason {
+                TrustReason::Changed { previous_fingerprint } => {
+                    lines.push(format!("Previously trusted: {previous_fingerprint}"));
+                    lines.push("The server key CHANGED. This may be an attack (man-in-the-middle). Only replace it if you know the server was reinstalled or its key rotated.".into());
+                }
+                TrustReason::Unknown { other_keys_known } => {
+                    lines.push("This server has never been seen. Compare the fingerprint with the one provided by its administrator.".into());
+                    if *other_keys_known {
+                        lines.push("Keys of another type are already trusted for this host.".into());
+                    }
+                }
+            }
+            (
+                if changed {
+                    "SSH host key changed"
+                } else {
+                    "Unknown SSH host key"
+                },
+                lines,
+                changed,
+            )
+        }
+        (TrustSubject::RdpCertificate(cert), reason) => {
+            let changed = matches!(reason, TrustReason::Changed { .. });
+            let mut lines = vec![
+                format!("Host: {}:{}", cert.host, cert.port),
+                format!("Common name: {}", cert.common_name),
+                format!("Subject: {}", cert.subject),
+                format!("Issuer: {}", cert.issuer),
+                format!("Fingerprint: {}", cert.fingerprint),
+            ];
+            if cert.name_mismatch {
+                lines.push("Warning: the certificate name does not match the host.".into());
+            }
+            if let TrustReason::Changed { previous_fingerprint } = reason {
+                lines.push(format!("Previously trusted: {previous_fingerprint}"));
+                lines.push("The certificate CHANGED. Only replace it if you know it was renewed.".into());
+            } else {
+                lines.push(
+                    "The certificate could not be verified by the system (self-signed or unknown authority)."
+                        .into(),
+                );
+            }
+            (
+                if changed {
+                    "RDP certificate changed"
+                } else {
+                    "Untrusted RDP certificate"
+                },
+                lines,
+                changed,
+            )
+        }
+        (TrustSubject::TlsCertificate(cert), reason) => {
+            let changed = matches!(reason, TrustReason::Changed { .. });
+            let mut lines = vec![
+                format!("Host: {}:{}", cert.host, cert.port),
+                format!("Common name: {}", cert.common_name),
+                format!("Subject: {}", cert.subject),
+                format!("Issuer: {}", cert.issuer),
+                format!("Problem: the certificate is {}.", cert.problem.describe()),
+                format!("Fingerprint: {}", cert.fingerprint),
+            ];
+            if cert.name_mismatch {
+                lines.push("Warning: the certificate name does not match the host.".into());
+            }
+            if let TrustReason::Changed { previous_fingerprint } = reason {
+                lines.push(format!("Previously trusted: {previous_fingerprint}"));
+                lines.push("The certificate CHANGED. This may be an attack (man-in-the-middle). Only replace it if you know it was renewed.".into());
+            } else {
+                lines.push("The system could not verify this certificate. Nothing, not even your user name, is sent until you decide.".into());
+            }
+            (
+                if changed {
+                    "FTPS certificate changed"
+                } else {
+                    "Untrusted FTPS certificate"
+                },
+                lines,
+                changed,
+            )
+        }
     }
 }
 

@@ -8,10 +8,15 @@ use time::format_description::well_known::Rfc3339;
 use crate::{Result, StorageError};
 
 /// Schema version written by this build.
-pub const CURRENT_SCHEMA_VERSION: i64 = 2;
+pub const CURRENT_SCHEMA_VERSION: i64 = 3;
 
 /// Ordered migrations; index `i` upgrades the schema to version `i + 1`.
-const MIGRATIONS: &[&str] = &[
+///
+/// They run with foreign keys off (see [`migrate`]), so a migration that
+/// rebuilds a table follows SQLite's procedure: create the new table, copy
+/// the rows, drop the old table, rename the new one, recreate its indexes.
+/// Never rename the old table first: references to it would follow it.
+pub(crate) const MIGRATIONS: &[&str] = &[
     // Version 1: initial schema.
     r"
     CREATE TABLE connection_groups (
@@ -80,6 +85,56 @@ const MIGRATIONS: &[&str] = &[
 
     CREATE INDEX saved_workspace_entries_profile ON saved_workspace_entries(profile_id);
     ",
+    // Version 3: FTP profiles and FTPS certificates (ADR 0022). SQLite cannot
+    // alter a CHECK constraint, so both tables are rebuilt with the same
+    // columns in the same order. Tags and workspace entries reference
+    // `connection_profiles` by name and are kept as they are.
+    r"
+    CREATE TABLE connection_profiles_v3 (
+        id                 TEXT PRIMARY KEY NOT NULL,
+        name               TEXT NOT NULL,
+        protocol           TEXT NOT NULL CHECK (protocol IN ('ssh', 'rdp', 'ftp')),
+        host               TEXT NOT NULL,
+        port               INTEGER NOT NULL CHECK (port BETWEEN 1 AND 65535),
+        username           TEXT NOT NULL,
+        group_id           TEXT REFERENCES connection_groups(id) ON DELETE SET NULL,
+        options_version    INTEGER NOT NULL,
+        options_json       TEXT NOT NULL,
+        has_saved_secret   INTEGER NOT NULL DEFAULT 0 CHECK (has_saved_secret IN (0, 1)),
+        created_at         TEXT NOT NULL,
+        updated_at         TEXT NOT NULL,
+        last_connected_at  TEXT
+    );
+
+    INSERT INTO connection_profiles_v3 (
+        id, name, protocol, host, port, username, group_id, options_version,
+        options_json, has_saved_secret, created_at, updated_at, last_connected_at
+    )
+    SELECT
+        id, name, protocol, host, port, username, group_id, options_version,
+        options_json, has_saved_secret, created_at, updated_at, last_connected_at
+    FROM connection_profiles;
+
+    DROP TABLE connection_profiles;
+    ALTER TABLE connection_profiles_v3 RENAME TO connection_profiles;
+    CREATE INDEX connection_profiles_group ON connection_profiles(group_id);
+
+    CREATE TABLE known_hosts_v3 (
+        protocol     TEXT NOT NULL CHECK (protocol IN ('ssh', 'rdp', 'ftp')),
+        host         TEXT NOT NULL,
+        port         INTEGER NOT NULL CHECK (port BETWEEN 1 AND 65535),
+        key_type     TEXT NOT NULL,
+        fingerprint  TEXT NOT NULL,
+        added_at     TEXT NOT NULL,
+        PRIMARY KEY (protocol, host, port, key_type)
+    );
+
+    INSERT INTO known_hosts_v3 (protocol, host, port, key_type, fingerprint, added_at)
+    SELECT protocol, host, port, key_type, fingerprint, added_at FROM known_hosts;
+
+    DROP TABLE known_hosts;
+    ALTER TABLE known_hosts_v3 RENAME TO known_hosts;
+    ",
 ];
 
 const _: () = assert!(MIGRATIONS.len() as i64 == CURRENT_SCHEMA_VERSION);
@@ -102,6 +157,15 @@ pub(crate) fn current_version(conn: &Connection) -> Result<i64> {
     )?)
 }
 
+/// Applies the pending migrations in one transaction.
+///
+/// Foreign keys are switched off around the transaction (the pragma is a
+/// no-op inside one): with them on, dropping a rebuilt parent table would
+/// cascade and delete every tag and workspace entry. `PRAGMA
+/// foreign_key_check` must find no more broken references after the
+/// migrations than before them, so dangling rows written earlier with
+/// foreign keys off do not block the upgrade. The previous foreign-key
+/// setting is restored on every path.
 pub(crate) fn migrate(conn: &mut Connection) -> Result<()> {
     let found = current_version(conn)?;
     if found > CURRENT_SCHEMA_VERSION {
@@ -110,7 +174,21 @@ pub(crate) fn migrate(conn: &mut Connection) -> Result<()> {
             supported: CURRENT_SCHEMA_VERSION,
         });
     }
+    if found == CURRENT_SCHEMA_VERSION {
+        return Ok(());
+    }
+    let foreign_keys: bool = conn.pragma_query_value(None, "foreign_keys", |row| row.get(0))?;
+    conn.pragma_update(None, "foreign_keys", false)?;
+    let applied = apply_migrations(conn, found);
+    let restored = conn.pragma_update(None, "foreign_keys", foreign_keys);
+    applied?;
+    restored?;
+    Ok(())
+}
+
+fn apply_migrations(conn: &mut Connection, found: i64) -> Result<()> {
     let tx = conn.transaction()?;
+    let broken_before = broken_references(&tx)?;
     tx.execute_batch(
         "CREATE TABLE IF NOT EXISTS schema_migrations (
              version     INTEGER PRIMARY KEY NOT NULL,
@@ -131,8 +209,20 @@ pub(crate) fn migrate(conn: &mut Connection) -> Result<()> {
             params![version, now],
         )?;
     }
+    if broken_references(&tx)? > broken_before {
+        // Dropping `tx` rolls the whole upgrade back.
+        return Err(StorageError::BrokenReferences);
+    }
     tx.commit()?;
     Ok(())
+}
+
+fn broken_references(conn: &Connection) -> Result<i64> {
+    Ok(
+        conn.query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |row| {
+            row.get(0)
+        })?,
+    )
 }
 
 /// Decodes a stored options blob of a given schema version. Unknown

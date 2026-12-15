@@ -4,10 +4,14 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 
+use protocol_api::files::ProgressFn;
 use russh_sftp::protocol::{
     Attrs, Data, File, FileAttributes, Handle, Name, OpenFlags, Status, StatusCode, Version,
 };
-use sftp_engine::{MAX_UPLOAD_BATCH, NameError, Progress, SftpClient, SftpError};
+use sftp_engine::{
+    Listing, MAX_TREE_DEPTH, MAX_TREE_ENTRIES, MAX_UPLOAD_BATCH, NameError, Progress, RemoteEntry, RemoteFs,
+    SftpClient, SftpError, TreeLimits, download_entry, is_safe_name, upload_entry,
+};
 use tokio_util::sync::CancellationToken;
 
 /// Directory whose listing also contains hostile names.
@@ -19,6 +23,9 @@ const READ_ONLY_DIR: &str = "/readonly";
 enum Node {
     Dir,
     File(Vec<u8>),
+    /// Symbolic link to an absolute path (followed by `stat`, `open` and
+    /// `opendir` like a real server, never by `lstat` or `readdir`).
+    Link(String),
 }
 
 type Fs = Arc<Mutex<BTreeMap<String, Node>>>;
@@ -50,8 +57,19 @@ fn attrs_of(node: &Node) -> FileAttributes {
             attrs.permissions = Some(0o100_644);
             attrs.size = Some(data.len() as u64);
         }
+        Node::Link(_) => {
+            attrs.permissions = Some(0o120_777);
+        }
     }
     attrs
+}
+
+/// Follows one symbolic link at `path`.
+fn resolve(fs: &BTreeMap<String, Node>, path: String) -> Option<(String, Node)> {
+    match fs.get(&path)? {
+        Node::Link(target) => fs.get(target).map(|node| (target.clone(), node.clone())),
+        node => Some((path, node.clone())),
+    }
 }
 
 fn normalize(path: &str) -> String {
@@ -106,6 +124,15 @@ impl russh_sftp::server::Handler for MemServer {
 
     async fn stat(&mut self, id: u32, path: String) -> Result<Attrs, Self::Error> {
         let fs = self.fs.lock().map_err(|_| StatusCode::Failure)?;
+        let (_, node) = resolve(&fs, normalize(&path)).ok_or(StatusCode::NoSuchFile)?;
+        Ok(Attrs {
+            id,
+            attrs: attrs_of(&node),
+        })
+    }
+
+    async fn lstat(&mut self, id: u32, path: String) -> Result<Attrs, Self::Error> {
+        let fs = self.fs.lock().map_err(|_| StatusCode::Failure)?;
         let node = fs.get(&normalize(&path)).ok_or(StatusCode::NoSuchFile)?;
         Ok(Attrs {
             id,
@@ -113,18 +140,14 @@ impl russh_sftp::server::Handler for MemServer {
         })
     }
 
-    async fn lstat(&mut self, id: u32, path: String) -> Result<Attrs, Self::Error> {
-        self.stat(id, path).await
-    }
-
     async fn opendir(&mut self, id: u32, path: String) -> Result<Handle, Self::Error> {
-        let path = normalize(&path);
-        if !matches!(
-            self.fs.lock().map_err(|_| StatusCode::Failure)?.get(&path),
-            Some(Node::Dir)
-        ) {
+        let resolved = resolve(
+            &*self.fs.lock().map_err(|_| StatusCode::Failure)?,
+            normalize(&path),
+        );
+        let Some((path, Node::Dir)) = resolved else {
             return Err(StatusCode::NoSuchFile);
-        }
+        };
         self.next += 1;
         let handle = format!("d{}", self.next);
         self.handles.insert(handle.clone(), (path, false));
@@ -173,11 +196,14 @@ impl russh_sftp::server::Handler for MemServer {
         pflags: OpenFlags,
         _attrs: FileAttributes,
     ) -> Result<Handle, Self::Error> {
-        let path = normalize(&filename);
         let mut fs = self.fs.lock().map_err(|_| StatusCode::Failure)?;
+        let path = match resolve(&fs, normalize(&filename)) {
+            Some((target, _)) => target,
+            None => normalize(&filename),
+        };
         match fs.get(&path) {
             Some(Node::File(_)) if pflags.contains(OpenFlags::EXCLUDE) => return Err(StatusCode::Failure),
-            Some(Node::Dir) => return Err(StatusCode::Failure),
+            Some(Node::Dir | Node::Link(_)) => return Err(StatusCode::Failure),
             Some(Node::File(_)) => {}
             None if pflags.contains(OpenFlags::CREATE) && read_only(&path) => {
                 return Err(StatusCode::PermissionDenied);
@@ -250,7 +276,7 @@ impl russh_sftp::server::Handler for MemServer {
             None => Err(StatusCode::NoSuchFile),
             Some(_) if read_only(&path) => Err(StatusCode::PermissionDenied),
             Some(Node::Dir) => Err(StatusCode::Failure),
-            Some(Node::File(_)) => {
+            Some(Node::File(_) | Node::Link(_)) => {
                 fs.remove(&path);
                 Ok(ok(id))
             }
@@ -279,7 +305,7 @@ impl russh_sftp::server::Handler for MemServer {
         match fs.get(&path) {
             None => Err(StatusCode::NoSuchFile),
             Some(_) if read_only(&path) => Err(StatusCode::PermissionDenied),
-            Some(Node::File(_)) => Err(StatusCode::Failure),
+            Some(Node::File(_) | Node::Link(_)) => Err(StatusCode::Failure),
             Some(Node::Dir) if has_children(&fs, &path) => Err(StatusCode::Failure),
             Some(Node::Dir) => {
                 fs.remove(&path);
@@ -468,6 +494,45 @@ async fn cancelled_download_leaves_no_file() {
 }
 
 #[tokio::test]
+async fn concurrent_downloads_of_one_name_get_distinct_files() {
+    let client = connect(sample_fs()).await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let cancel = CancellationToken::new();
+    let (first, second) = tokio::join!(
+        client.download("/home/user", "data.bin", dir.path(), &cancel, |_| {}),
+        client.download("/home/user", "data.bin", dir.path(), &cancel, |_| {}),
+    );
+    let (first, second) = (first.expect("first"), second.expect("second"));
+    assert_ne!(first, second);
+    let mut names = vec![first, second];
+    names.sort();
+    assert_eq!(
+        names,
+        [dir.path().join("data (1).bin"), dir.path().join("data.bin")]
+    );
+    for path in &names {
+        assert_eq!(std::fs::read(path).expect("read").len(), 200_000);
+    }
+}
+
+#[tokio::test]
+async fn a_dropped_download_leaves_no_file() {
+    let client = connect(sample_fs()).await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let cancel = CancellationToken::new();
+    let first_chunk = tokio::sync::Notify::new();
+    // The transfer future is dropped mid-file, as the queue does after its
+    // cancellation grace period.
+    tokio::select! {
+        result = client.download("/home/user", "data.bin", dir.path(), &cancel, |_| first_chunk.notify_one()) => {
+            panic!("finished before the drop: {result:?}");
+        }
+        () = first_chunk.notified() => {}
+    }
+    assert_eq!(std::fs::read_dir(dir.path()).expect("readdir").count(), 0);
+}
+
+#[tokio::test]
 async fn upload_creates_and_never_overwrites() {
     let fs = sample_fs();
     let client = connect(Arc::clone(&fs)).await;
@@ -546,9 +611,17 @@ async fn invalid_names_are_refused_before_any_change() {
         (" padded", NameError::SurroundingWhitespace),
         (long.as_str(), NameError::TooLong),
     ] {
-        match client.create_dir("/home/user", bad).await {
-            Err(SftpError::InvalidName(err)) => assert_eq!(err, expected, "{bad:?}"),
-            other => panic!("{bad:?}: unexpected {other:?}"),
+        // `create_dir` takes existing local names as they are (folder
+        // uploads): only unsafe ones are refused; the services check typed
+        // names.
+        if !is_safe_name(bad) {
+            assert!(
+                matches!(
+                    client.create_dir("/home/user", bad).await,
+                    Err(SftpError::UnsafeName)
+                ),
+                "{bad:?}"
+            );
         }
         match client.rename("/home/user", "a.txt", bad).await {
             Err(SftpError::InvalidName(err)) => assert_eq!(err, expected, "{bad:?}"),
@@ -762,4 +835,628 @@ async fn upload_reports_permission_denied() {
             .await,
         Err(SftpError::PermissionDenied)
     ));
+}
+
+// ----- neutral contract and folder transfers (ADR 0021) ---------------------
+
+/// A project folder with nested folders, an empty folder and two links: one
+/// to a folder outside the project, one to a file inside it.
+fn tree_fs() -> Fs {
+    let fs = sample_fs();
+    {
+        let mut map = fs.lock().expect("lock");
+        let mut put = |path: &str, node: Node| {
+            map.insert(path.to_owned(), node);
+        };
+        put("/home/user/project", Node::Dir);
+        put("/home/user/project/a.txt", Node::File(b"A".to_vec()));
+        put("/home/user/project/sub", Node::Dir);
+        put("/home/user/project/sub/b.txt", Node::File(b"BB".to_vec()));
+        put("/home/user/project/sub/empty", Node::Dir);
+        put("/home/user/project/outside", Node::Link("/private".into()));
+        put(
+            "/home/user/project/alias.txt",
+            Node::Link("/home/user/project/a.txt".into()),
+        );
+        put("/private", Node::Dir);
+        put("/private/secret.txt", Node::File(b"never copied".to_vec()));
+    }
+    fs
+}
+
+/// A chain of `levels` nested folders below `/home/user/deep`, with a file
+/// in the last one.
+fn deep_fs(levels: usize) -> Fs {
+    let fs = sample_fs();
+    {
+        let mut map = fs.lock().expect("lock");
+        let mut path = "/home/user/deep".to_owned();
+        map.insert(path.clone(), Node::Dir);
+        for level in 1..=levels {
+            path = format!("{path}/d{level}");
+            map.insert(path.clone(), Node::Dir);
+        }
+        map.insert(format!("{path}/leaf.txt"), Node::File(b"leaf".to_vec()));
+    }
+    fs
+}
+
+fn dir_entry(name: &str) -> RemoteEntry {
+    RemoteEntry {
+        name: name.into(),
+        is_dir: true,
+        is_symlink: false,
+        size: 0,
+        modified: None,
+    }
+}
+
+fn local_names(dir: &std::path::Path) -> Vec<String> {
+    let mut names: Vec<_> = std::fs::read_dir(dir)
+        .expect("readdir")
+        .filter_map(Result::ok)
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+#[tokio::test]
+async fn the_client_serves_the_neutral_contract() {
+    let fs = sample_fs();
+    let remote: Arc<dyn RemoteFs> = Arc::new(connect(Arc::clone(&fs)).await);
+    assert_eq!(remote.home().await.expect("home"), "/home/user");
+    let listing = remote.list("/home/user").await.expect("list");
+    assert_eq!(listing.entries.len(), 4);
+    assert_eq!(
+        remote.create_dir("/home/user", "new").await.expect("mkdir"),
+        "/home/user/new"
+    );
+    assert_eq!(
+        remote
+            .rename("/home/user", "new", "renamed")
+            .await
+            .expect("rename"),
+        "/home/user/renamed"
+    );
+    remote
+        .remove_empty_dir("/home/user", "renamed")
+        .await
+        .expect("rmdir");
+    remote.remove_file("/home/user", "a.txt").await.expect("rm");
+    assert!(node(&fs, "/home/user/a.txt").is_none());
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut last = None;
+    let path = remote
+        .download(
+            "/home/user/docs",
+            "readme.md",
+            dir.path(),
+            &CancellationToken::new(),
+            &mut |p| last = Some(p),
+        )
+        .await
+        .expect("download");
+    assert_eq!(std::fs::read(path).expect("read"), b"# docs");
+    assert_eq!(last.map(|p| p.done), Some(6));
+}
+
+#[tokio::test]
+async fn folder_download_copies_the_tree_without_following_links() {
+    let client = connect(tree_fs()).await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    // A local folder with the same name is never merged nor replaced.
+    std::fs::create_dir(dir.path().join("project")).expect("mkdir");
+    let mut last = None;
+    let done = download_entry(
+        &client,
+        "/home/user",
+        &dir_entry("project"),
+        dir.path(),
+        TreeLimits::default(),
+        &CancellationToken::new(),
+        &mut |p| last = Some(p),
+    )
+    .await
+    .expect("download");
+    let root = dir.path().join("project (1)");
+    assert_eq!(local_names(&root), vec!["a.txt", "sub"]);
+    assert_eq!(local_names(&root.join("sub")), vec!["b.txt", "empty"]);
+    assert_eq!(std::fs::read(root.join("sub/b.txt")).expect("read"), b"BB");
+    assert_eq!(local_names(&dir.path().join("project")), Vec::<String>::new());
+    let outcome = done;
+    assert_eq!(
+        (outcome.files, outcome.folders, outcome.bytes),
+        (2, 3, 3),
+        "{outcome:?}"
+    );
+    assert_eq!(outcome.skipped_links, 2);
+    assert_eq!(outcome.failed, 0);
+    assert!(!outcome.is_complete());
+    assert_eq!(
+        last,
+        Some(Progress {
+            done: 3,
+            total: Some(3)
+        })
+    );
+}
+
+#[tokio::test]
+async fn folder_download_never_writes_outside_the_chosen_folder() {
+    // `/home/user` also lists `../escape` and a name with an escape
+    // sequence: both are dropped, nothing lands next to the target.
+    let client = connect(sample_fs()).await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let target = dir.path().join("target");
+    std::fs::create_dir(&target).expect("mkdir");
+    let done = download_entry(
+        &client,
+        "/home",
+        &dir_entry("user"),
+        &target,
+        TreeLimits::default(),
+        &CancellationToken::new(),
+        &mut |_| {},
+    )
+    .await
+    .expect("download");
+    assert_eq!(local_names(dir.path()), vec!["target"]);
+    assert_eq!(local_names(&target), vec!["user"]);
+    assert_eq!(
+        local_names(&target.join("user")),
+        vec!["a.txt", "data.bin", "docs", "empty"]
+    );
+    assert_eq!(done.files, 3);
+    assert_eq!(done.failed, 0);
+    // An unsafe name given by the caller is refused before any request.
+    assert!(matches!(
+        download_entry(
+            &client,
+            "/home",
+            &dir_entry(".."),
+            &target,
+            TreeLimits::default(),
+            &CancellationToken::new(),
+            &mut |_| {},
+        )
+        .await,
+        Err(SftpError::UnsafeName)
+    ));
+}
+
+/// A server that sends unsafe names without the client's filter: the
+/// folder transfer checks every name itself.
+struct Unfiltered(SftpClient);
+
+impl RemoteFs for Unfiltered {
+    fn home(&self) -> protocol_api::BoxFuture<'_, Result<String, SftpError>> {
+        RemoteFs::home(&self.0)
+    }
+    fn list<'a>(&'a self, path: &'a str) -> protocol_api::BoxFuture<'a, Result<Listing, SftpError>> {
+        Box::pin(async move {
+            let mut listing = self.0.list(path).await?;
+            for name in ["../evil", "a/b", "c\u{0}d", ".."] {
+                listing.entries.push(RemoteEntry {
+                    name: name.into(),
+                    is_dir: name == "..",
+                    is_symlink: false,
+                    size: 1,
+                    modified: None,
+                });
+            }
+            Ok(listing)
+        })
+    }
+    fn download<'a>(
+        &'a self,
+        remote_dir: &'a str,
+        name: &'a str,
+        local_dir: &'a std::path::Path,
+        cancel: &'a CancellationToken,
+        progress: ProgressFn<'a>,
+    ) -> protocol_api::BoxFuture<'a, Result<std::path::PathBuf, SftpError>> {
+        RemoteFs::download(&self.0, remote_dir, name, local_dir, cancel, progress)
+    }
+    fn upload<'a>(
+        &'a self,
+        local: &'a std::path::Path,
+        remote_dir: &'a str,
+        cancel: &'a CancellationToken,
+        progress: ProgressFn<'a>,
+    ) -> protocol_api::BoxFuture<'a, Result<String, SftpError>> {
+        RemoteFs::upload(&self.0, local, remote_dir, cancel, progress)
+    }
+    fn create_dir<'a>(
+        &'a self,
+        dir: &'a str,
+        name: &'a str,
+    ) -> protocol_api::BoxFuture<'a, Result<String, SftpError>> {
+        RemoteFs::create_dir(&self.0, dir, name)
+    }
+    fn rename<'a>(
+        &'a self,
+        dir: &'a str,
+        from: &'a str,
+        to: &'a str,
+    ) -> protocol_api::BoxFuture<'a, Result<String, SftpError>> {
+        RemoteFs::rename(&self.0, dir, from, to)
+    }
+    fn remove_file<'a>(
+        &'a self,
+        dir: &'a str,
+        name: &'a str,
+    ) -> protocol_api::BoxFuture<'a, Result<(), SftpError>> {
+        RemoteFs::remove_file(&self.0, dir, name)
+    }
+    fn remove_empty_dir<'a>(
+        &'a self,
+        dir: &'a str,
+        name: &'a str,
+    ) -> protocol_api::BoxFuture<'a, Result<(), SftpError>> {
+        RemoteFs::remove_empty_dir(&self.0, dir, name)
+    }
+}
+
+#[tokio::test]
+async fn folder_download_drops_hostile_names_from_any_backend() {
+    let remote = Unfiltered(connect(tree_fs()).await);
+    let dir = tempfile::tempdir().expect("tempdir");
+    let done = download_entry(
+        &remote,
+        "/home/user/project",
+        &dir_entry("sub"),
+        dir.path(),
+        TreeLimits::default(),
+        &CancellationToken::new(),
+        &mut |_| {},
+    )
+    .await
+    .expect("download");
+    // Four hostile names per listed folder (`sub` and `sub/empty`).
+    assert_eq!(done.skipped_other, 8);
+    assert_eq!(done.files, 1);
+    assert_eq!(local_names(dir.path()), vec!["sub"]);
+    assert_eq!(local_names(&dir.path().join("sub")), vec!["b.txt", "empty"]);
+}
+
+#[tokio::test]
+async fn folder_download_stops_at_the_depth_limit_before_writing() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let client = connect(deep_fs(MAX_TREE_DEPTH)).await;
+    let done = download_entry(
+        &client,
+        "/home/user",
+        &dir_entry("deep"),
+        dir.path(),
+        TreeLimits::default(),
+        &CancellationToken::new(),
+        &mut |_| {},
+    )
+    .await
+    .expect("32 levels are allowed");
+    assert_eq!(done.folders, MAX_TREE_DEPTH + 1);
+    assert_eq!(done.files, 1);
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let client = connect(deep_fs(MAX_TREE_DEPTH + 1)).await;
+    let result = download_entry(
+        &client,
+        "/home/user",
+        &dir_entry("deep"),
+        dir.path(),
+        TreeLimits::default(),
+        &CancellationToken::new(),
+        &mut |_| {},
+    )
+    .await;
+    assert!(matches!(result, Err(SftpError::TooDeep)), "{result:?}");
+    assert!(local_names(dir.path()).is_empty());
+}
+
+#[tokio::test]
+async fn folder_download_stops_at_the_entry_limit_before_writing() {
+    let client = connect(tree_fs()).await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let limits = TreeLimits {
+        max_depth: MAX_TREE_DEPTH,
+        max_entries: 5,
+    };
+    let result = download_entry(
+        &client,
+        "/home/user",
+        &dir_entry("project"),
+        dir.path(),
+        limits,
+        &CancellationToken::new(),
+        &mut |_| {},
+    )
+    .await;
+    assert!(matches!(result, Err(SftpError::TooManyEntries)), "{result:?}");
+    assert!(local_names(dir.path()).is_empty());
+    // Six entries in all (four in `project`, two in `sub`).
+    let limits = TreeLimits {
+        max_entries: 6,
+        ..limits
+    };
+    download_entry(
+        &client,
+        "/home/user",
+        &dir_entry("project"),
+        dir.path(),
+        limits,
+        &CancellationToken::new(),
+        &mut |_| {},
+    )
+    .await
+    .expect("within the limit");
+}
+
+#[tokio::test]
+async fn cancelled_folder_download_writes_nothing() {
+    let client = connect(tree_fs()).await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let cancel = CancellationToken::new();
+    cancel.cancel();
+    let result = download_entry(
+        &client,
+        "/home/user",
+        &dir_entry("project"),
+        dir.path(),
+        TreeLimits::default(),
+        &cancel,
+        &mut |_| {},
+    )
+    .await;
+    assert!(matches!(result, Err(SftpError::Cancelled)));
+    assert!(local_names(dir.path()).is_empty());
+}
+
+#[tokio::test]
+async fn a_listed_file_or_link_downloads_as_one_file() {
+    let client = connect(tree_fs()).await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let file = RemoteEntry {
+        name: "alias.txt".into(),
+        is_dir: false,
+        is_symlink: true,
+        size: 0,
+        modified: None,
+    };
+    // A link chosen explicitly is a file download (same as before).
+    let done = download_entry(
+        &client,
+        "/home/user/project",
+        &file,
+        dir.path(),
+        TreeLimits::default(),
+        &CancellationToken::new(),
+        &mut |_| {},
+    )
+    .await
+    .expect("download");
+    assert_eq!(std::fs::read(dir.path().join("alias.txt")).expect("read"), b"A");
+    assert_eq!((done.files, done.bytes), (1, 1));
+    // A link to a folder is never followed.
+    let link = RemoteEntry {
+        name: "outside".into(),
+        is_dir: true,
+        is_symlink: true,
+        size: 0,
+        modified: None,
+    };
+    let result = download_entry(
+        &client,
+        "/home/user/project",
+        &link,
+        dir.path(),
+        TreeLimits::default(),
+        &CancellationToken::new(),
+        &mut |_| {},
+    )
+    .await;
+    assert!(matches!(result, Err(SftpError::WrongType)), "{result:?}");
+    assert_eq!(local_names(dir.path()), vec!["alias.txt"]);
+}
+
+/// Local tree: `album/{one.txt, two.txt, inner/three.txt}`.
+fn local_tree(dir: &std::path::Path) -> std::path::PathBuf {
+    let root = dir.join("album");
+    std::fs::create_dir_all(root.join("inner")).expect("mkdir");
+    std::fs::write(root.join("one.txt"), b"1").expect("write");
+    std::fs::write(root.join("two.txt"), b"22").expect("write");
+    std::fs::write(root.join("inner/three.txt"), b"333").expect("write");
+    root
+}
+
+#[tokio::test]
+async fn folders_with_surrounding_spaces_are_uploaded() {
+    let fs = sample_fs();
+    let client = connect(Arc::clone(&fs)).await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path().join("Project ");
+    std::fs::create_dir_all(root.join(" old")).expect("mkdir");
+    std::fs::write(root.join(" old/a.txt"), b"a").expect("write");
+    let done = upload_entry(
+        &client,
+        &root,
+        "/home/user",
+        TreeLimits::default(),
+        &CancellationToken::new(),
+        &mut |_| {},
+    )
+    .await
+    .expect("upload");
+    assert!(done.is_complete(), "{done:?}");
+    assert_eq!(
+        file_content(&fs, "/home/user/Project / old/a.txt").as_deref(),
+        Some(&b"a"[..])
+    );
+}
+
+#[tokio::test]
+async fn folder_upload_creates_the_tree_and_never_overwrites() {
+    let fs = sample_fs();
+    let client = connect(Arc::clone(&fs)).await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = local_tree(dir.path());
+    let mut last = None;
+    let done = upload_entry(
+        &client,
+        &root,
+        "/home/user",
+        TreeLimits::default(),
+        &CancellationToken::new(),
+        &mut |p| last = Some(p),
+    )
+    .await
+    .expect("upload");
+    assert_eq!((done.files, done.folders, done.bytes), (3, 2, 6));
+    assert!(done.is_complete());
+    assert_eq!(
+        file_content(&fs, "/home/user/album/inner/three.txt").as_deref(),
+        Some(&b"333"[..])
+    );
+    assert_eq!(
+        last,
+        Some(Progress {
+            done: 6,
+            total: Some(6)
+        })
+    );
+    // Sending the folder again fails as a whole: nothing is merged.
+    std::fs::write(root.join("one.txt"), b"changed").expect("write");
+    let again = upload_entry(
+        &client,
+        &root,
+        "/home/user",
+        TreeLimits::default(),
+        &CancellationToken::new(),
+        &mut |_| {},
+    )
+    .await;
+    assert!(matches!(again, Err(SftpError::AlreadyExists)), "{again:?}");
+    assert_eq!(
+        file_content(&fs, "/home/user/album/one.txt").as_deref(),
+        Some(&b"1"[..])
+    );
+    // A single file with an existing name fails for that file.
+    let single = upload_entry(
+        &client,
+        &root.join("one.txt"),
+        "/home/user/album",
+        TreeLimits::default(),
+        &CancellationToken::new(),
+        &mut |_| {},
+    )
+    .await;
+    assert!(matches!(single, Err(SftpError::AlreadyExists)));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn folder_upload_skips_links_and_unsafe_names_and_reports_failures() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let fs = sample_fs();
+    let client = connect(Arc::clone(&fs)).await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = local_tree(dir.path());
+    let private = dir.path().join("private");
+    std::fs::create_dir(&private).expect("mkdir");
+    std::fs::write(private.join("secret.txt"), b"never sent").expect("write");
+    std::os::unix::fs::symlink(&private, root.join("outside")).expect("symlink");
+    std::os::unix::fs::symlink(root.join("one.txt"), root.join("alias.txt")).expect("symlink");
+    std::fs::write(root.join("bad\u{1b}name.txt"), b"x").expect("write");
+    std::fs::write(root.join("a:b"), b"x").expect("write");
+    let locked = root.join("locked.txt");
+    std::fs::write(&locked, b"x").expect("write");
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).expect("chmod");
+    // Running as root can read the file anyway.
+    let unreadable = std::fs::File::open(&locked).is_err();
+
+    let done = upload_entry(
+        &client,
+        &root,
+        "/home/user",
+        TreeLimits::default(),
+        &CancellationToken::new(),
+        &mut |_| {},
+    )
+    .await
+    .expect("upload");
+    let outcome = &done;
+    assert_eq!(outcome.skipped_links, 2, "{outcome:?}");
+    assert_eq!(outcome.skipped_other, 2, "{outcome:?}");
+    if unreadable {
+        assert_eq!(outcome.files, 3);
+        assert_eq!(outcome.failed, 1);
+    }
+    let map = fs.lock().expect("lock");
+    assert!(!map.keys().any(|k| k.contains("secret") || k.contains("outside")));
+    assert!(!map.keys().any(|k| k.contains("alias") || k.contains("bad")));
+    drop(map);
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o600)).expect("chmod");
+}
+
+#[tokio::test]
+async fn folder_upload_stops_at_the_limits_before_sending() {
+    let fs = sample_fs();
+    let client = connect(Arc::clone(&fs)).await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut path = dir.path().join("deep");
+    for level in 1..=MAX_TREE_DEPTH + 1 {
+        path = path.join(format!("d{level}"));
+    }
+    std::fs::create_dir_all(&path).expect("mkdir");
+    let result = upload_entry(
+        &client,
+        &dir.path().join("deep"),
+        "/home/user",
+        TreeLimits::default(),
+        &CancellationToken::new(),
+        &mut |_| {},
+    )
+    .await;
+    assert!(matches!(result, Err(SftpError::TooDeep)), "{result:?}");
+    assert!(node(&fs, "/home/user/deep").is_none());
+
+    // The real entry limit: one entry too many.
+    let wide = dir.path().join("wide");
+    std::fs::create_dir(&wide).expect("mkdir");
+    for n in 0..=MAX_TREE_ENTRIES {
+        std::fs::write(wide.join(format!("f{n}")), b"").expect("write");
+    }
+    let result = upload_entry(
+        &client,
+        &wide,
+        "/home/user",
+        TreeLimits::default(),
+        &CancellationToken::new(),
+        &mut |_| {},
+    )
+    .await;
+    assert!(matches!(result, Err(SftpError::TooManyEntries)), "{result:?}");
+    assert!(node(&fs, "/home/user/wide").is_none());
+}
+
+#[tokio::test]
+async fn cancelled_folder_upload_sends_nothing() {
+    let fs = sample_fs();
+    let client = connect(Arc::clone(&fs)).await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = local_tree(dir.path());
+    let cancel = CancellationToken::new();
+    cancel.cancel();
+    let result = upload_entry(
+        &client,
+        &root,
+        "/home/user",
+        TreeLimits::default(),
+        &cancel,
+        &mut |_| {},
+    )
+    .await;
+    assert!(matches!(result, Err(SftpError::Cancelled)));
+    assert!(node(&fs, "/home/user/album").is_none());
 }

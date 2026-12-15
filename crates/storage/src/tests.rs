@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use domain::{ProfileDraft, RdpOptions, SshAuthMethod, SshOptions};
+use domain::{FtpOptions, FtpSecurity, ProfileDraft, RdpOptions, SshAuthMethod, SshOptions};
 
 use super::*;
 
@@ -298,7 +298,7 @@ fn v1_database_is_upgraded_to_v2_without_losing_profiles() {
         assert_eq!(store.schema_version().expect("version"), 1);
     }
     let mut store = Store::open(&path).expect("reopen");
-    assert_eq!(store.schema_version().expect("version"), 2);
+    assert_eq!(store.schema_version().expect("version"), CURRENT_SCHEMA_VERSION);
     assert_eq!(store.get_profile(profile.id).expect("get"), Some(profile.clone()));
     assert!(store.list_workspaces().expect("list").is_empty());
     let workspace = SavedWorkspace::new("After upgrade", [profile.id]);
@@ -397,4 +397,309 @@ fn corrupted_workspace_rows_are_skipped() {
         ))
         .expect("corrupt");
     assert_eq!(store.list_workspaces().expect("list"), vec![good]);
+}
+
+#[test]
+fn ssh_agent_profile_round_trips_without_a_migration() {
+    let mut store = Store::open_in_memory().expect("open");
+    let mut profile = ssh_profile("agent");
+    if let ConnectionOptions::Ssh(ssh) = &mut profile.options {
+        ssh.auth = SshAuthMethod::Agent;
+    }
+    store.upsert_profile(&profile).expect("insert");
+    assert_eq!(store.schema_version().expect("version"), CURRENT_SCHEMA_VERSION);
+    let listed = store.list_profiles().expect("list");
+    assert_eq!(listed, vec![profile]);
+}
+
+fn ftp_profile(name: &str) -> ConnectionProfile {
+    ProfileDraft {
+        name: name.into(),
+        host: "files.example.test".into(),
+        port: 21,
+        username: "anonymous".into(),
+        group_id: None,
+        tags: vec!["files".into()],
+        options: ConnectionOptions::Ftp(FtpOptions {
+            security: FtpSecurity::Plain,
+            connect_timeout_secs: 20,
+            start_dir: Some("/pub".into()),
+        }),
+    }
+    .into_new_profile(OffsetDateTime::UNIX_EPOCH)
+    .expect("valid")
+}
+
+/// Opens `path` as a database at schema 2, built with the SQL that shipped
+/// with schema 2 and with foreign keys on, as `Store::init` sets them.
+fn open_v2(path: &Path) -> Store {
+    let conn = Connection::open(path).expect("raw open");
+    conn.pragma_update(None, "foreign_keys", true)
+        .expect("foreign keys");
+    conn.execute_batch(
+        "CREATE TABLE schema_migrations (
+             version     INTEGER PRIMARY KEY NOT NULL,
+             applied_at  TEXT NOT NULL
+         );",
+    )
+    .expect("migrations table");
+    for (index, sql) in migrations::MIGRATIONS[..2].iter().enumerate() {
+        conn.execute_batch(sql).expect("v2 schema");
+        conn.execute(
+            "INSERT INTO schema_migrations (version, applied_at) VALUES (?1, 'x')",
+            params![i64::try_from(index).expect("small") + 1],
+        )
+        .expect("version row");
+    }
+    let store = Store { conn };
+    assert_eq!(store.schema_version().expect("version"), 2);
+    store
+}
+
+fn foreign_key_violations(store: &Store) -> bool {
+    store
+        .conn
+        .prepare("PRAGMA foreign_key_check")
+        .expect("prepare")
+        .exists([])
+        .expect("check")
+}
+
+#[test]
+fn v2_database_is_upgraded_to_v3_without_losing_data() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("db.sqlite");
+    let group = ConnectionGroup {
+        id: GroupId::new(),
+        name: "Lab".into(),
+    };
+    let ssh = ssh_profile("Kept SSH");
+    let mut rdp = rdp_profile("Kept RDP");
+    rdp.group_id = Some(group.id);
+    rdp.has_saved_secret = true;
+    rdp.last_connected_at = Some(OffsetDateTime::UNIX_EPOCH + time::Duration::hours(3));
+    let workspace = SavedWorkspace::new("Morning", [rdp.id, ssh.id]);
+    let hosts = [
+        KnownHost {
+            protocol: Protocol::Ssh,
+            host: "ssh.example.test".into(),
+            port: 2222,
+            key_type: "ssh-ed25519".into(),
+            fingerprint: "SHA256:aaaa".into(),
+            added_at: OffsetDateTime::UNIX_EPOCH,
+        },
+        KnownHost {
+            protocol: Protocol::Rdp,
+            host: "192.0.2.5".into(),
+            port: 3389,
+            key_type: "x509".into(),
+            fingerprint: "SHA256:bbbb".into(),
+            added_at: OffsetDateTime::UNIX_EPOCH,
+        },
+    ];
+    {
+        let mut store = open_v2(&path);
+        store.upsert_group(&group).expect("group");
+        store.upsert_profile(&ssh).expect("ssh");
+        store.upsert_profile(&rdp).expect("rdp");
+        store.upsert_workspace(&workspace).expect("workspace");
+        for host in &hosts {
+            store.upsert_known_host(host).expect("known host");
+        }
+        // Schema 2 refuses FTP rows: this is why migration 3 exists.
+        assert!(store.upsert_profile(&ftp_profile("Too early")).is_err());
+    }
+
+    let mut store = Store::open(&path).expect("upgrade");
+    assert_eq!(store.schema_version().expect("version"), 3);
+    assert!(!foreign_key_violations(&store));
+    let foreign_keys: bool = store
+        .conn
+        .pragma_query_value(None, "foreign_keys", |row| row.get(0))
+        .expect("pragma");
+    assert!(foreign_keys, "foreign keys are switched back on");
+
+    let mut expected = vec![ssh.clone(), rdp.clone()];
+    expected.sort_by(|a, b| a.name.cmp(&b.name));
+    let mut profiles = store.list_profiles().expect("list");
+    profiles.sort_by(|a, b| a.name.cmp(&b.name));
+    assert_eq!(profiles, expected, "profiles, tags and groups are kept");
+    assert_eq!(store.list_groups().expect("groups"), vec![group.clone()]);
+    assert_eq!(
+        store.list_workspaces().expect("workspaces"),
+        vec![workspace.clone()]
+    );
+    let mut known = store.list_known_hosts().expect("known hosts");
+    known.sort_by_key(|h| h.port);
+    assert_eq!(known, hosts.to_vec());
+
+    // FTP rows and FTPS certificates are accepted after the upgrade.
+    let ftp = ftp_profile("FTP");
+    store.upsert_profile(&ftp).expect("ftp profile");
+    assert_eq!(store.get_profile(ftp.id).expect("get"), Some(ftp.clone()));
+    let certificate = KnownHost {
+        protocol: Protocol::Ftp,
+        host: "files.example.test".into(),
+        port: 21,
+        key_type: "x509".into(),
+        fingerprint: "SHA256:cccc".into(),
+        added_at: OffsetDateTime::UNIX_EPOCH,
+    };
+    store.upsert_known_host(&certificate).expect("ftp certificate");
+    assert_eq!(
+        store
+            .known_hosts_for(Protocol::Ftp, "files.example.test", 21)
+            .expect("lookup"),
+        vec![certificate]
+    );
+
+    // The rebuilt table is still the parent of tags and workspace entries:
+    // deleting a profile cascades as before.
+    store.delete_profile(ssh.id).expect("delete");
+    let tags: i64 = store
+        .conn
+        .query_row(
+            "SELECT COUNT(*) FROM profile_tags WHERE profile_id = ?1",
+            params![ssh.id.to_string()],
+            |row| row.get(0),
+        )
+        .expect("count");
+    assert_eq!(tags, 0);
+    let workspaces = store.list_workspaces().expect("workspaces");
+    assert_eq!(workspaces.len(), 1);
+    assert_eq!(workspaces[0].profiles, vec![rdp.id]);
+
+    // The CHECK constraints still refuse unknown protocols, and the group
+    // index was recreated.
+    assert!(
+        store
+            .conn
+            .execute(
+                "UPDATE connection_profiles SET protocol = 'vnc' WHERE id = ?1",
+                params![rdp.id.to_string()],
+            )
+            .is_err()
+    );
+    assert!(
+        store
+            .conn
+            .execute(
+                "INSERT INTO known_hosts VALUES ('vnc', 'h.example.test', 1, 'x', 'y', 'z')",
+                [],
+            )
+            .is_err()
+    );
+    let index: Option<String> = store
+        .conn
+        .query_row(
+            "SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'connection_profiles_group'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .expect("index lookup");
+    assert!(index.is_some());
+}
+
+#[test]
+fn an_orphan_written_before_the_upgrade_does_not_block_it() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("db.sqlite");
+    let ssh = ssh_profile("Kept");
+    {
+        let mut store = open_v2(&path);
+        store.upsert_profile(&ssh).expect("ssh");
+        // A tag left behind by a tool that wrote with foreign keys off.
+        store
+            .conn
+            .pragma_update(None, "foreign_keys", false)
+            .expect("foreign keys off");
+        store
+            .conn
+            .execute(
+                "INSERT INTO profile_tags VALUES ('7d0f5b8e-2a52-4a8e-9a4c-0d3f8e1c2b11', 'orphan')",
+                [],
+            )
+            .expect("orphan");
+    }
+    let mut store = Store::open(&path).expect("upgrade");
+    assert_eq!(store.schema_version().expect("version"), CURRENT_SCHEMA_VERSION);
+    assert_eq!(store.get_profile(ssh.id).expect("get"), Some(ssh));
+    store.upsert_profile(&ftp_profile("FTP")).expect("ftp");
+}
+
+#[test]
+fn a_failed_upgrade_leaves_the_v2_database_unchanged() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("db.sqlite");
+    let ssh = ssh_profile("Kept");
+    {
+        let mut store = open_v2(&path);
+        store.upsert_profile(&ssh).expect("ssh");
+        // Makes migration 3 fail halfway, after it has started rebuilding.
+        store
+            .conn
+            .execute_batch("CREATE TABLE known_hosts_v3 (x)")
+            .expect("blocking table");
+    }
+    assert!(Store::open(&path).is_err());
+    // Rolled back: still schema 2, the profile is there, FTP still refused.
+    let mut store = Store {
+        conn: Connection::open(&path).expect("raw open"),
+    };
+    assert_eq!(store.schema_version().expect("version"), 2);
+    assert_eq!(store.get_profile(ssh.id).expect("get"), Some(ssh));
+    assert!(store.upsert_profile(&ftp_profile("FTP")).is_err());
+}
+
+#[test]
+fn ftp_profiles_round_trip() {
+    let mut store = Store::open_in_memory().expect("open");
+    let profile = ftp_profile("FTP");
+    store.upsert_profile(&profile).expect("insert");
+    assert_eq!(store.list_profiles().expect("list"), vec![profile.clone()]);
+    let (protocol, json): (String, String) = store
+        .conn
+        .query_row(
+            "SELECT protocol, options_json FROM connection_profiles WHERE id = ?1",
+            params![profile.id.to_string()],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .expect("row");
+    assert_eq!(protocol, "ftp");
+    assert_eq!(
+        json,
+        r#"{"protocol":"ftp","security":"plain","connect_timeout_secs":20,"start_dir":"/pub"}"#
+    );
+}
+
+#[test]
+fn ftp_fixture_rows_are_validated_when_loaded() {
+    let store = Store::open_in_memory().expect("open");
+    store
+        .conn
+        .execute_batch(
+            r#"INSERT INTO connection_profiles VALUES (
+                '0b8e9f3a-6a51-4f7e-8a0c-3f1d2e4b5c61', 'Files', 'ftp', 'files.example.test', 21,
+                'anonymous', NULL, 1, '{"protocol":"ftp"}',
+                0, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', NULL);
+               INSERT INTO connection_profiles VALUES (
+                '1c9f0a4b-7b62-4a8f-9b1d-4a2e3f5c6d72', 'Relative', 'ftp', 'files.example.test', 21,
+                'anonymous', NULL, 1, '{"protocol":"ftp","start_dir":"pub"}',
+                0, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', NULL);
+               INSERT INTO connection_profiles VALUES (
+                '2d0a1b5c-8c73-4b9a-8c2e-5b3f4a6d7e83', 'No user', 'ftp', 'files.example.test', 21,
+                '', NULL, 1, '{"protocol":"ftp"}',
+                0, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', NULL);
+               INSERT INTO connection_profiles VALUES (
+                '3e1b2c6d-9d84-4cab-9d3f-6c4a5b7e8f94', 'Mismatch', 'ftp', 'files.example.test', 21,
+                'anonymous', NULL, 1,
+                '{"protocol":"ssh","auth":{"method":"password"},"connect_timeout_secs":10,"keepalive_interval_secs":0,"term":"xterm","scrollback_lines":500}',
+                0, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', NULL);"#,
+        )
+        .expect("fixture");
+    let profiles = store.list_profiles().expect("list");
+    assert_eq!(profiles.len(), 1);
+    assert_eq!(profiles[0].name, "Files");
+    assert_eq!(profiles[0].options, ConnectionOptions::Ftp(FtpOptions::default()));
 }

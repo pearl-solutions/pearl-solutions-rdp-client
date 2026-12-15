@@ -4,8 +4,9 @@
 //! * The database never contains secrets. A profile only records whether a
 //!   secret exists in the OS credential store (`has_saved_secret`).
 //! * The schema is versioned (`schema_migrations`). Migrations run in a
-//!   transaction; a database created by a newer version is refused instead
-//!   of being modified.
+//!   transaction with foreign keys off and checked before commit; a
+//!   database created by a newer version is refused instead of being
+//!   modified. Schema 3 (FTP, ADR 0022) is refused by earlier versions.
 //! * The API is synchronous. Callers must not use it on the UI thread
 //!   (the application layer runs it on Tokio's blocking pool).
 //! * Rows are validated when loaded; invalid rows are skipped and logged
@@ -49,6 +50,10 @@ pub enum StorageError {
     /// Referenced row does not exist.
     #[error("not found")]
     NotFound,
+    /// A schema upgrade would leave rows referencing missing rows; the
+    /// upgrade was rolled back and the database left unchanged.
+    #[error("the database contains broken references; the schema upgrade was not applied")]
+    BrokenReferences,
 }
 
 /// Result alias.
@@ -63,7 +68,7 @@ pub struct KnownHost {
     pub host: String,
     /// Port.
     pub port: u16,
-    /// Key algorithm (SSH) or `x509` (RDP).
+    /// Key algorithm (SSH) or `x509` (RDP and FTPS certificates).
     pub key_type: String,
     /// Fingerprint.
     pub fingerprint: String,

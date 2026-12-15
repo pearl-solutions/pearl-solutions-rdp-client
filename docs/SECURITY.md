@@ -4,8 +4,9 @@
 
 Protected against: theft of the profile database or configuration, secrets in
 logs or exports, spoofed SSH servers and changed host keys, untrusted RDP
-certificates, malicious terminal output, hostile SFTP file names, accidental
-device redirection or tunnels. Not protected against a compromised local
+and FTPS certificates, malicious terminal output, hostile SFTP and FTP file
+names and listings, accidental device redirection, agent forwarding or
+tunnels. Not protected against a compromised local
 machine or a malicious local administrator.
 
 ## Properties
@@ -58,6 +59,14 @@ machine or a malicious local administrator.
   No agent forwarding, X11 forwarding or tunnels.
 - Private key files readable by other users (Unix mode & 077) or larger than
   64 KiB are refused.
+- SSH agent authentication (ADR 0020): the local agent (`SSH_AUTH_SOCK`;
+  on Windows also the OpenSSH agent pipe, then Pageant) is used for
+  signing the authentication only; keys never pass through the application
+  and the agent connection is closed right after authentication. At most 5
+  of its identities are offered, so a large agent cannot exhaust the
+  server's attempts. The agent is never forwarded: forwarding is never
+  requested and agent-forward channels opened by the server are rejected.
+  Agent comments, key paths and socket paths are never logged.
 
 ### Terminal
 
@@ -122,6 +131,40 @@ machine or a malicious local administrator.
   would still terminate the process (process isolation is a documented
   follow-up, see ADR 0003).
 
+### FTPS and FTP (ADR 0022)
+
+- New FTP profiles use FTPS (explicit TLS, `AUTH TLS`); imported profiles
+  always come in as FTPS. A FTPS profile never falls back to plain FTP: if
+  the server refuses TLS, the connection fails. Implicit TLS is not
+  offered. TLS 1.2 and 1.3 only, rustls with the operating system's
+  certificate verifier; data connections are protected (`PROT P`).
+- Certificates the operating system cannot validate are submitted to the
+  trust service (same decisions as SSH and RDP: reject, accept once, accept
+  and remember; stored in known hosts as protocol `ftp`). Before the
+  decision only `AUTH TLS`, `PBSZ 0` and `PROT P` (and `QUIT` on rejection)
+  are sent; the user name and password are sent only after the certificate
+  is trusted. A rejected certificate fails the session with `Certificate`;
+  a certificate different from the remembered one is blocked like a changed
+  SSH host key (`HostKeyChanged`). Data and transfer connections accept
+  only the exact certificate that was trusted.
+- **Plain FTP** is used only when the profile says so. The user name, the
+  password, the listings and the files then travel unencrypted and can be
+  read or changed on the network. The profile editor warns about it and the
+  explorer shows "Not encrypted" for these sessions.
+- User names, passwords and paths containing CR or LF are refused (no
+  command injection on the control connection).
+- Passive mode only: `EPSV`, or `PASV` whose announced address is ignored
+  and replaced by the control connection's address (no FTP bounce to
+  another host). Active mode is never used, so no local listener is opened.
+- Listings (`MLSD` or `LIST`) are read line by line and stopped at 10,000
+  entries and 1 MiB; names go through the same rules as SFTP. Browsing
+  operations time out after 60 s, transfers after 60 s without data.
+- FTP has no exclusive create: an upload checks that the name is free
+  (`MLST`, or the listing plus `SIZE`/`MDTM`/`CWD` probes of the exact path,
+  refusing when unsure) before `STOR`, so an existing file is never
+  overwritten, but a file created by someone else between the check and
+  the upload can be.
+
 ### SFTP
 
 - Remote names containing `/`, `\`, `:`, control characters, `.` or `..` are
@@ -135,12 +178,39 @@ machine or a malicious local administrator.
   Creating a folder or renaming never replaces an existing entry. Deleting
   requires an inline confirmation; only files and empty folders can be
   deleted (no recursive delete), and symbolic links are removed, not followed.
+- Listings are capped at 10,000 entries. Limit: the cap applies after
+  `russh-sftp` has read the whole directory, so a huge remote folder still
+  costs memory before it is cut.
+
+### File explorer transfers (ADR 0021)
+
+- Files sessions (SFTP or FTP) have their own connection and their own
+  transfer queue, bounded to 1,000 pending transfers; closing or
+  disconnecting the session cancels its transfers.
+- Folder transfers are recursive with limits: depth 32 and 10,000 entries
+  per transfer. Symbolic links are never followed (they are skipped and
+  reported), and every remote and local name goes through the shared name
+  rules; unsafe names are skipped and reported.
+- Nothing is overwritten. A download claims a free local name atomically
+  (`name`, `name (1)`...) before data arrives, writes into a hidden
+  `.pearl-download-N.part` file and renames it over the claimed name when
+  complete; a failed or cancelled download removes both. An upload to a
+  name that exists fails for that file.
+- Delete removes files and empty folders only, after a confirmation that
+  says how many items it removes (changing the selection cancels it);
+  there is no recursive delete. Local files
+  are never renamed or deleted by the explorer.
 
 ### Logs
 
 - Structured `tracing` logs in the data directory (daily rotation, bounded
   number of files). Logs carry session identifiers, protocol and failure
-  categories, never host names, user names, secrets or terminal content.
+  categories, never host names, user names, secrets, file names, paths or
+  terminal content.
+- Third-party crates that log sensitive data at debug level are capped
+  whatever the configured level: `suppaftp` (FTP commands, paths, server
+  replies) to errors only, russh's agent client (`russh::keys::agent`,
+  agent frames and key comments) to `info`.
 
 ### Updates (ADR 0018)
 
@@ -165,9 +235,10 @@ machine or a malicious local administrator.
 ### Local files
 
 - Data, configuration and log directories are created with mode 700 on Unix.
-- No local network listener is opened.
+- No local network listener is opened (FTP uses passive mode only).
 
 ## Reporting
 
-Report vulnerabilities privately to the project owner; do not open public
-issues with exploit details.
+Report vulnerabilities privately through GitHub's private vulnerability
+reporting, as described in [`SECURITY.md`](../SECURITY.md) at the root of the
+repository; do not open public issues with exploit details.

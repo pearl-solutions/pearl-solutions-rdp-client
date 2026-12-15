@@ -1,0 +1,27 @@
+[package]
+name = "pearl-ftp-engine"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "FTP and FTPS (explicit TLS) file sessions (suppaftp, rustls)"
+
+[lib]
+name = "ftp_engine"
+
+[dependencies]
+domain.workspace = true
+protocol-api.workspace = true
+suppaftp.workspace = true
+rustls-platform-verifier.workspace = true
+x509-cert.workspace = true
+sha2.workspace = true
+tokio = { workspace = true, features = ["fs"] }
+tokio-util.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
+tempfile.workspace = true
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs"] }

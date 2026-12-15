@@ -7,7 +7,11 @@
 //! * Imported RDP profiles never enable a redirection: audio playback,
 //!   clipboard sharing and file copy-paste are turned off and must be
 //!   enabled again by the user in the profile editor (ADR 0012, ADR 0013).
-//!   Exports keep the stored values. Saved workspaces are not exported.
+//! * Imported FTP profiles always use explicit TLS: a file can never select
+//!   plain FTP (ADR 0022). The user chooses it again in the editor, behind
+//!   its warning.
+//!
+//! Exports keep the stored values. Saved workspaces are not exported.
 
 use std::collections::HashSet;
 
@@ -137,10 +141,12 @@ pub struct ImportPlan {
 }
 
 /// Options of an imported profile: a file must not be able to turn on a
-/// redirection that shares local resources with a server.
+/// redirection that shares local resources with a server, nor to send a
+/// password unencrypted.
 fn imported_options(options: ConnectionOptions) -> ConnectionOptions {
     match options {
         ConnectionOptions::Rdp(rdp) => ConnectionOptions::Rdp(rdp.without_redirections()),
+        ConnectionOptions::Ftp(ftp) => ConnectionOptions::Ftp(ftp.with_tls_forced()),
         other @ ConnectionOptions::Ssh(_) => other,
     }
 }

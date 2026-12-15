@@ -14,9 +14,11 @@ pub mod session;
 pub use ids::{GroupId, ProfileId, SavedWorkspaceId, SessionId};
 pub use profile::MAX_WORKSPACE_ENTRIES;
 pub use profile::{
-    ConnectionGroup, ConnectionOptions, ConnectionProfile, ProfileDraft, Protocol, RdpOptions,
-    RdpSecurityMode, SshAuthMethod, SshOptions, ValidationError,
+    ConnectionGroup, ConnectionOptions, ConnectionProfile, FtpOptions, FtpSecurity, ProfileDraft, Protocol,
+    RdpOptions, RdpSecurityMode, SshAuthMethod, SshOptions, ValidationError,
 };
 pub use saved_workspace::SavedWorkspace;
 pub use secret::SecretString;
-pub use session::{FailureKind, InvalidTransition, SessionFailure, SessionSnapshot, SessionStatus};
+pub use session::{
+    FailureKind, InvalidTransition, SessionFailure, SessionKind, SessionSnapshot, SessionStatus,
+};

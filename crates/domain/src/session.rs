@@ -235,6 +235,38 @@ impl fmt::Display for SessionStatus {
     }
 }
 
+/// What a session presents to the user, chosen when it is opened (ADR 0021).
+///
+/// The protocol says how the session connects; the kind says what it is
+/// for. An SSH profile can have a terminal session and a files session at
+/// the same time, both with protocol SSH.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SessionKind {
+    /// An interactive terminal (SSH shell).
+    Terminal,
+    /// A remote desktop (RDP).
+    Desktop,
+    /// A file explorer (SFTP over SSH, or FTP).
+    Files,
+}
+
+impl SessionKind {
+    /// Stable lowercase name (for diagnostics, never shown translated).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            SessionKind::Terminal => "terminal",
+            SessionKind::Desktop => "desktop",
+            SessionKind::Files => "files",
+        }
+    }
+}
+
+impl fmt::Display for SessionKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 /// Immutable view of a session for the UI. Contains no secret, socket or
 /// native handle.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -247,6 +279,8 @@ pub struct SessionSnapshot {
     pub title: String,
     /// Protocol.
     pub protocol: Protocol,
+    /// What the session is for (terminal, desktop or files).
+    pub kind: SessionKind,
     /// Current status.
     pub status: SessionStatus,
     /// Time of the last successful connection.
@@ -379,5 +413,12 @@ mod tests {
         let failure = SessionFailure::new(FailureKind::Protocol, format!("bad\u{1b}[31m{long}"));
         assert!(!failure.message.contains('\u{1b}'));
         assert_eq!(failure.message.chars().count(), SessionFailure::MAX_MESSAGE_CHARS);
+    }
+
+    #[test]
+    fn session_kinds_have_stable_names() {
+        assert_eq!(SessionKind::Terminal.to_string(), "terminal");
+        assert_eq!(SessionKind::Desktop.to_string(), "desktop");
+        assert_eq!(SessionKind::Files.as_str(), "files");
     }
 }

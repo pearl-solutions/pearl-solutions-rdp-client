@@ -1237,6 +1237,7 @@ mod tests {
                 profile_id: domain::ProfileId::new(),
                 title: "desktop".into(),
                 protocol: domain::Protocol::Rdp,
+                kind: domain::SessionKind::Desktop,
                 surface: protocol_api::SessionSurface::Frame {
                     frame: Arc::clone(&frame),
                     signal: Arc::clone(&signal),

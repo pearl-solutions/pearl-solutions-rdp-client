@@ -25,6 +25,7 @@ impl Harness {
             profile_id: ProfileId::new(),
             title: "mock".into(),
             protocol: Protocol::Ssh,
+            kind: domain::SessionKind::Terminal,
             surface: factory.surface(),
             factory: Arc::clone(factory) as Arc<dyn EngineFactory>,
         })
@@ -81,6 +82,43 @@ async fn session_connects_and_closes_explicitly() {
     assert_eq!(factory.stats.running.load(Ordering::SeqCst), 0);
     // Closing twice reports an unknown session, never panics.
     assert_eq!(h.manager.close(id), Err(ManagerError::NotFound));
+}
+
+#[tokio::test]
+async fn files_sessions_keep_their_kind_and_slot() {
+    let mut h = Harness::new(SessionManagerConfig::default());
+    let factory = MockFactory::new(MockBehavior::Echo);
+    let files = protocol_api::FileSlot::new();
+    let id = h
+        .manager
+        .open(OpenSession {
+            profile_id: ProfileId::new(),
+            title: "files".into(),
+            protocol: Protocol::Ssh,
+            kind: domain::SessionKind::Files,
+            surface: SessionSurface::Files {
+                files: Arc::clone(&files),
+            },
+            factory: Arc::clone(&factory) as Arc<dyn EngineFactory>,
+        })
+        .expect("open");
+    let terminal = h.open(&factory).expect("open");
+    h.wait_status(id, is_connected).await;
+    let snapshot = h.manager.snapshot(id).expect("snapshot");
+    assert_eq!(snapshot.kind, domain::SessionKind::Files);
+    assert_eq!(snapshot.protocol, Protocol::Ssh);
+    assert_eq!(
+        h.manager.snapshot(terminal).map(|s| s.kind),
+        Some(domain::SessionKind::Terminal)
+    );
+    let Some(SessionSurface::Files { files: shared, .. }) = h.manager.surface(id) else {
+        panic!("files surface");
+    };
+    assert!(Arc::ptr_eq(&shared, &files));
+    // Closing the files session leaves the other session running.
+    h.manager.close(id).expect("close");
+    h.wait_removed(id).await;
+    assert!(h.manager.snapshot(terminal).is_some());
 }
 
 #[tokio::test]

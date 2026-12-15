@@ -638,3 +638,79 @@ fn a_dialog_opening_by_itself_does_not_catch_what_is_typed(cx: &mut TestAppConte
     assert!(is_focused(cx, &asked.secret));
     h.shutdown();
 }
+
+/// No SSH agent can be reached (the tests never use the user's agent).
+struct NoAgent;
+
+impl ssh_engine::AgentConnector for NoAgent {
+    fn connect(
+        &self,
+    ) -> protocol_api::BoxFuture<'static, Result<ssh_engine::AgentConnection, domain::SessionFailure>> {
+        Box::pin(async {
+            Err(domain::SessionFailure::new(
+                FailureKind::Credentials,
+                "no SSH agent is available: SSH_AUTH_SOCK is not set",
+            ))
+        })
+    }
+}
+
+#[gpui::test]
+fn ssh_agent_profile_connects_without_asking_and_is_never_asked_again(cx: &mut TestAppContext) {
+    let (h, cx) = Harness::new(cx, "agent-connect");
+    h.services.set_ssh_agent(Arc::new(NoAgent));
+    let (port, attempts) = h.runtime.block_on(start_server());
+    let profile = h.add_ssh_profile(cx, port, SshAuthMethod::Agent, SecretUpdate::Keep);
+    h.root.update(cx, |r, cx| r.connect(profile.clone(), cx));
+    h.trust_server(cx);
+    let state = &h.state;
+    wait_until(cx, "session created", |cx| {
+        state.read_with(cx, |s, _| !s.sessions.is_empty())
+    });
+    let session = h.state.read_with(cx, |s, _| s.sessions[0].snapshot.id);
+    // Nothing to type: the failure offers a plain reconnect.
+    assert!(matches!(h.wait_failed(cx, session), ReconnectAction::Reconnect));
+    h.poke(cx);
+    assert!(h.asked(cx).is_none());
+    let status = h
+        .state
+        .read_with(cx, |s, _| s.sessions[0].snapshot.status.clone());
+    assert!(matches!(status, SessionStatus::Failed(f) if f.kind == FailureKind::Credentials));
+    assert!(attempts.lock().expect("lock").is_empty());
+    h.shutdown();
+}
+
+#[gpui::test]
+fn switching_to_the_ssh_agent_forgets_the_saved_password(cx: &mut TestAppContext) {
+    let (h, cx) = Harness::new(cx, "agent-forget");
+    cx.simulate_resize(size(px(1200.0), px(1000.0)));
+    let saved = SecretUpdate::Set(SecretString::from("old"));
+    let profile = h.add_ssh_profile(cx, 22, SshAuthMethod::Password, saved);
+    assert!(profile.has_saved_secret);
+    h.root
+        .update(cx, |root, cx| root.edit_profile(profile.clone(), cx));
+    cx.run_until_parked();
+    click(cx, "auth-agent");
+    let editor = h
+        .root
+        .read_with(cx, |r, _| r.editor.clone())
+        .expect("editor open");
+    editor.update(cx, |editor, cx| editor.save(cx));
+    let (state, root) = (&h.state, &h.root);
+    wait_until(cx, "profile saved", |cx| {
+        root.read_with(cx, |r, _| r.editor.is_none())
+            && state.read_with(cx, |s, _| {
+                s.catalog
+                    .profiles
+                    .iter()
+                    .any(|p| p.id == profile.id && !p.has_saved_secret)
+            })
+    });
+    assert_eq!(
+        h.credentials
+            .get(CredentialKey::password(profile.id))
+            .expect("get"),
+        None
+    );
+    h.shutdown();
+}

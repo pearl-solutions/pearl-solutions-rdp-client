@@ -22,6 +22,7 @@ session-manager.workspace = true
 terminal-engine.workspace = true
 ssh-engine.workspace = true
 sftp-engine.workspace = true
+ftp-engine.workspace = true
 rdp-engine = { workspace = true, default-features = false }
 storage.workspace = true
 credentials.workspace = true
@@ -40,4 +41,6 @@ session-manager = { workspace = true, features = ["testing"] }
 tokio = { workspace = true, features = ["test-util"] }
 tempfile.workspace = true
 russh.workspace = true
+russh-sftp.workspace = true
 rand = { version = "0.10", features = ["thread_rng"] }
+futures = "0.3"

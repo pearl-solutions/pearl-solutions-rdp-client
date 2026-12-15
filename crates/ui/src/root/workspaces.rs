@@ -63,6 +63,7 @@ pub(crate) fn connect_step_done_later(root: WeakEntity<RootView>, cx: &mut App) 
 
 impl RootView {
     /// Connections shown as tabs in this window, in tab order (each once).
+    /// The file explorer of an SSH profile is not saved (ADR 0021).
     pub(crate) fn tab_profiles(&self, cx: &App) -> Vec<ProfileId> {
         let state = self.state.read(cx);
         let Some(tabs) = state.workspace.window(self.window_id) else {
@@ -71,6 +72,7 @@ impl RootView {
         let mut profiles = Vec::new();
         for session in &tabs.tabs {
             if let Some(info) = state.session(*session)
+                && info.is_main()
                 && !profiles.contains(&info.snapshot.profile_id)
                 && state
                     .catalog

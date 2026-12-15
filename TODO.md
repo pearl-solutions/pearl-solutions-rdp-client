@@ -2,10 +2,11 @@
 
 ## Candidate connection types
 
-Ideas for new connection types. None of them is implemented. Each one needs
-a product decision from the owner and an ADR in `docs/decisions/` before
-work starts (see `AGENTS.md`). `PLAN.md` keeps VNC, Telnet and FTP out of the
-initial scope and lists the RDP/SSH extensions under phase 6.
+Ideas for new connection types. Items ticked below are implemented. Each one
+needs a product decision from the owner and an ADR in `docs/decisions/`
+before work starts (see `AGENTS.md`). `PLAN.md` keeps VNC and Telnet out of
+the initial scope (FTP was added by ADR 0022) and lists the RDP/SSH
+extensions under phase 6.
 
 Effort figures are rough estimates, not measurements. Licences and
 maintenance status of the libraries named here have not been checked yet.
@@ -15,9 +16,10 @@ maintenance status of the libraries named here have not been checked yet.
 - [ ] **RD Gateway** — reach VMs behind an HTTPS gateway, common in
       companies. Effort: low. FreeRDP already supports it; needs profile
       fields and gateway secrets in the credential store.
-- [ ] **SSH agent** (Pageant / OpenSSH agent on Windows, `ssh-agent`
+- [x] **SSH agent** (Pageant / OpenSSH agent on Windows, `ssh-agent`
       elsewhere) — use keys without handing them to the application.
-      Effort: low to medium. `russh` ships an agent client.
+      Effort: low to medium. `russh` ships an agent client. Done in
+      ADR 0020.
 - [ ] **Local terminal** (PowerShell, WSL, bash) — a shell in a tab, like
       Windows Terminal. Effort: low. Reuses the terminal engine.
 
@@ -43,6 +45,8 @@ maintenance status of the libraries named here have not been checked yet.
       high. C library to integrate behind an FFI crate.
 - [ ] **FTP/FTPS, S3** — file transfer. Effort: medium. Outside the core
       product; SFTP already covers the main need.
+  - [x] FTP/FTPS (ADR 0022, in the file explorer of ADR 0021).
+  - [ ] S3.
 
 ## Other improvements
 
@@ -134,6 +138,6 @@ or cost decision from the owner first.
 - [ ] **User guide and troubleshooting** separate from the README (logs
       location, certificate and host key prompts, how to report a bug).
       Effort: low.
-- [ ] **`CONTRIBUTING.md` and a vulnerability reporting channel**
+- [x] **`CONTRIBUTING.md` and a vulnerability reporting channel**
       (`SECURITY.md` at the root or in `.github/`). Effort: low.
       *(decision: contact address)*

@@ -5,6 +5,7 @@
 //! application services; results come back as events or task results.
 
 mod brand;
+mod file_explorer;
 mod profile_editor;
 mod rdp_view;
 mod root;

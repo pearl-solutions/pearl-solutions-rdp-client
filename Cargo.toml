@@ -7,6 +7,7 @@ members = [
     "crates/terminal-engine",
     "crates/ssh-engine",
     "crates/sftp-engine",
+    "crates/ftp-engine",
     "crates/rdp-ffi",
     "crates/rdp-engine",
     "crates/storage",
@@ -24,6 +25,7 @@ default-members = [
     "crates/terminal-engine",
     "crates/ssh-engine",
     "crates/sftp-engine",
+    "crates/ftp-engine",
     "crates/rdp-engine",
     "crates/storage",
     "crates/credentials",
@@ -46,6 +48,7 @@ session-manager = { path = "crates/session-manager", package = "pearl-session-ma
 terminal-engine = { path = "crates/terminal-engine", package = "pearl-terminal-engine" }
 ssh-engine = { path = "crates/ssh-engine", package = "pearl-ssh-engine" }
 sftp-engine = { path = "crates/sftp-engine", package = "pearl-sftp-engine" }
+ftp-engine = { path = "crates/ftp-engine", package = "pearl-ftp-engine" }
 rdp-ffi = { path = "crates/rdp-ffi", package = "pearl-rdp-ffi" }
 rdp-engine = { path = "crates/rdp-engine", package = "pearl-rdp-engine", default-features = false }
 storage = { path = "crates/storage", package = "pearl-storage" }
@@ -76,6 +79,11 @@ keyring = { version = "3.6", features = ["apple-native", "windows-native", "sync
 gpui = "0.2.2"
 directories = "6"
 tempfile = "3"
+# FTP/FTPS client over Tokio, rustls on aws-lc-rs (ADR 0022).
+suppaftp = { version = "13.1", default-features = false, features = ["tokio-rustls-aws-lc-rs"] }
+rustls-platform-verifier = "0.7"
+x509-cert = { version = "0.3", default-features = false }
+sha2 = "0.10"
 
 # GPUI 0.2.2 pulls `xattr 0.2.3` (through `zed-async-tar`), which no longer
 # compiles against current `libc` on Linux. See third_party/README.md.

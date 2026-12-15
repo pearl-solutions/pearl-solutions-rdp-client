@@ -23,3 +23,6 @@ Each record states context, options, decision, consequences, risks and date.
 | [0017](0017-rdp-sharing-on-by-default.md) | New RDP profiles have the graphics pipeline, audio, text clipboard and file copy-paste on; existing and imported profiles unchanged |
 | [0018](0018-auto-update.md) | Update check against GitHub Releases at startup (can be turned off); one-click install of the release archive after its SHA-256 check, then restart |
 | [0019](0019-remote-cursor.md) | Remote mouse cursor over the RDP view: native cursor on Windows (window subclass in `pearl-platform`), painted on Linux, local arrow on macOS |
+| [0020](0020-ssh-agent-authentication.md) | SSH agent authentication (Unix socket, Windows OpenSSH pipe, Pageant): the agent signs, at most 5 keys tried, never forwarded |
+| [0021](0021-file-explorer-sessions.md) | Two-pane file explorer as its own `Files` session (SFTP or FTP), neutral `RemoteFs` contract, bounded transfer queue, folders with limits, never overwrite |
+| [0022](0022-ftp-ftps-engine.md) | FTP/FTPS engine (`suppaftp`, rustls): FTPS by default with certificate trust like RDP, plain FTP behind a warning, passive mode only, storage schema 3 |

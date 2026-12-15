@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use credentials::MemoryStore;
@@ -200,6 +201,7 @@ async fn connect_without_password_fails_with_credentials_error() {
 }
 
 mod ssh_server {
+    use std::collections::HashMap;
     use std::sync::{Arc, Mutex};
 
     use russh::keys::{Algorithm, PrivateKey};
@@ -210,13 +212,18 @@ mod ssh_server {
     /// User names and passwords received, in order.
     pub type Attempts = Arc<Mutex<Vec<(String, String)>>>;
 
-    struct Handler(Attempts);
+    struct Handler {
+        attempts: Attempts,
+        /// Serve the `sftp` subsystem from this in-memory tree.
+        sftp: Option<super::sftp_server::Tree>,
+        channels: HashMap<ChannelId, Channel<Msg>>,
+    }
 
     impl russh::server::Handler for Handler {
         type Error = russh::Error;
 
         async fn auth_password(&mut self, user: &str, password: &str) -> Result<Auth, Self::Error> {
-            if let Ok(mut attempts) = self.0.lock() {
+            if let Ok(mut attempts) = self.attempts.lock() {
                 attempts.push((user.to_owned(), password.to_owned()));
             }
             Ok(if user == "tester" && password == "pw" {
@@ -228,10 +235,13 @@ mod ssh_server {
 
         async fn channel_open_session(
             &mut self,
-            _channel: Channel<Msg>,
+            channel: Channel<Msg>,
             reply: russh::server::ChannelOpenHandle,
             _session: &mut Session,
         ) -> Result<(), Self::Error> {
+            if self.sftp.is_some() {
+                self.channels.insert(channel.id(), channel);
+            }
             reply.accept().await;
             Ok(())
         }
@@ -264,10 +274,17 @@ mod ssh_server {
         async fn subsystem_request(
             &mut self,
             channel: ChannelId,
-            _name: &str,
+            name: &str,
             session: &mut Session,
         ) -> Result<(), Self::Error> {
-            session.channel_failure(channel)?;
+            match (self.channels.remove(&channel), &self.sftp) {
+                (Some(stream), Some(tree)) if name == "sftp" => {
+                    session.channel_success(channel)?;
+                    russh_sftp::server::run(stream.into_stream(), super::sftp_server::Server::new(tree))
+                        .await;
+                }
+                _ => session.channel_failure(channel)?,
+            }
             Ok(())
         }
     }
@@ -278,6 +295,15 @@ mod ssh_server {
 
     /// Starts a server and returns its port and the attempts it records.
     pub async fn start_recording() -> (u16, Attempts) {
+        start_full(None).await
+    }
+
+    /// Starts a server that also serves SFTP from `tree`.
+    pub async fn start_with_sftp(tree: super::sftp_server::Tree) -> u16 {
+        start_full(Some(tree)).await.0
+    }
+
+    async fn start_full(sftp: Option<super::sftp_server::Tree>) -> (u16, Attempts) {
         let attempts = Attempts::default();
         let recorded = Arc::clone(&attempts);
         let listener = TcpListener::bind(("127.0.0.1", 0)).await.expect("bind");
@@ -291,7 +317,11 @@ mod ssh_server {
         tokio::spawn(async move {
             while let Ok((socket, _)) = listener.accept().await {
                 let config = Arc::clone(&config);
-                let handler = Handler(Arc::clone(&recorded));
+                let handler = Handler {
+                    attempts: Arc::clone(&recorded),
+                    sftp: sftp.clone(),
+                    channels: HashMap::new(),
+                };
                 tokio::spawn(async move {
                     if let Ok(session) = russh::server::run_stream(config, socket, handler).await {
                         let _ = session.await;
@@ -352,16 +382,16 @@ async fn ssh_connect_with_trust_prompt_then_known_host() {
     assert!(events.app.try_recv().is_err());
 
     // SFTP is refused by this server and reported as an error, not a crash.
-    assert!(services.sftp_list(second, None).await.is_err());
+    assert!(services.files_list(second, None).await.is_err());
     assert!(matches!(
         services
-            .sftp_create_dir(second, "/tmp".into(), "new".into())
+            .files_create_dir(second, "/tmp".into(), "new".into())
             .await,
         Err(AppError::Sftp(_))
     ));
     assert!(matches!(
         services
-            .sftp_delete(second, "/tmp".into(), "old".into(), false)
+            .files_remove(second, "/tmp".into(), "old".into(), false)
             .await,
         Err(AppError::Sftp(_))
     ));
@@ -498,7 +528,7 @@ async fn sftp_file_management_validates_before_connecting() {
     // Invalid names are refused before any SFTP channel is looked up.
     assert!(matches!(
         services
-            .sftp_create_dir(unknown, "/home".into(), "a/b".into())
+            .files_create_dir(unknown, "/home".into(), "a/b".into())
             .await,
         Err(AppError::Sftp(SftpError::InvalidName(
             sftp_engine::NameError::ForbiddenCharacter
@@ -506,7 +536,7 @@ async fn sftp_file_management_validates_before_connecting() {
     ));
     assert!(matches!(
         services
-            .sftp_rename(unknown, "/home".into(), "a".into(), "..".into())
+            .files_rename(unknown, "/home".into(), "a".into(), "..".into())
             .await,
         Err(AppError::Sftp(SftpError::InvalidName(
             sftp_engine::NameError::Reserved
@@ -514,13 +544,13 @@ async fn sftp_file_management_validates_before_connecting() {
     ));
     assert!(matches!(
         services
-            .sftp_rename(unknown, "/home".into(), "../x".into(), "y".into())
+            .files_rename(unknown, "/home".into(), "../x".into(), "y".into())
             .await,
         Err(AppError::Sftp(SftpError::UnsafeName))
     ));
     assert!(matches!(
         services
-            .sftp_delete(unknown, "/home".into(), "..".into(), true)
+            .files_remove(unknown, "/home".into(), "..".into(), true)
             .await,
         Err(AppError::Sftp(SftpError::UnsafeName))
     ));
@@ -534,21 +564,21 @@ async fn sftp_file_management_validates_before_connecting() {
     // Valid requests on a session without SFTP fail cleanly.
     assert!(matches!(
         services
-            .sftp_create_dir(unknown, "/home".into(), "new".into())
+            .files_create_dir(unknown, "/home".into(), "new".into())
             .await,
-        Err(AppError::Unsupported(_))
+        Err(AppError::NotFound)
     ));
     assert!(matches!(
         services
-            .sftp_rename(unknown, "/home".into(), "a".into(), "b".into())
+            .files_rename(unknown, "/home".into(), "a".into(), "b".into())
             .await,
-        Err(AppError::Unsupported(_))
+        Err(AppError::NotFound)
     ));
     assert!(matches!(
         services
-            .sftp_delete(unknown, "/home".into(), "a".into(), false)
+            .files_remove(unknown, "/home".into(), "a".into(), false)
             .await,
-        Err(AppError::Unsupported(_))
+        Err(AppError::NotFound)
     ));
     assert!(matches!(
         services
@@ -562,9 +592,10 @@ async fn sftp_file_management_validates_before_connecting() {
 async fn transfer_progress_always_ends() {
     let (services, mut events, _creds, _dir) = services();
     let id = services.new_transfer_id();
+    let session = SessionId::new();
     {
         // A transfer that stops halfway (failure or cancellation).
-        let mut report = services.progress_reporter(id);
+        let mut report = services.progress_reporter(session, id);
         report(sftp_engine::Progress {
             done: 2 * 1024 * 1024,
             total: Some(10 * 1024 * 1024),
@@ -576,6 +607,7 @@ async fn transfer_progress_always_ends() {
     }
     assert_eq!(received.last(), Some(&AppEvent::TransferEnded(id)));
     assert!(received.contains(&AppEvent::TransferProgress {
+        session,
         id,
         done: 2 * 1024 * 1024,
         total: Some(10 * 1024 * 1024),
@@ -1084,4 +1116,939 @@ async fn rdp_asks_for_the_user_name_and_the_password() {
     let retry = services.credential_retry(id).await.expect("retry");
     assert_eq!(retry.need, CredentialNeed::UsernameAndPassword);
     assert_eq!(retry.username, "tester");
+}
+
+/// In-process SSH agents for agent profiles; the user's real agent is never
+/// reached by the tests.
+mod test_agent {
+    use std::sync::Arc;
+
+    use domain::{FailureKind, SessionFailure};
+    use protocol_api::BoxFuture;
+    use russh::keys::PrivateKey;
+    use russh::keys::agent::client::AgentClient;
+    use ssh_engine::{AgentConnection, AgentConnector};
+    use tokio::sync::mpsc;
+
+    /// `russh::keys::agent::server` reached over in-memory streams.
+    pub struct MemoryAgent {
+        connections: mpsc::UnboundedSender<tokio::io::DuplexStream>,
+    }
+
+    impl MemoryAgent {
+        pub async fn start(keys: &[&PrivateKey]) -> Arc<Self> {
+            let (tx, rx) = mpsc::unbounded_channel::<tokio::io::DuplexStream>();
+            let listener = Box::pin(futures::stream::unfold(rx, |mut rx| async move {
+                rx.recv().await.map(|stream| (Ok(stream), rx))
+            }));
+            tokio::spawn(russh::keys::agent::server::serve(listener, ()));
+            let this = Arc::new(Self { connections: tx });
+            let mut client = AgentClient::connect(this.open());
+            for key in keys {
+                client.add_identity(key, &[]).await.expect("seed the agent");
+            }
+            this
+        }
+
+        fn open(&self) -> tokio::io::DuplexStream {
+            let (ours, theirs) = tokio::io::duplex(64 * 1024);
+            self.connections.send(theirs).expect("agent running");
+            ours
+        }
+    }
+
+    impl AgentConnector for MemoryAgent {
+        fn connect(&self) -> BoxFuture<'static, Result<AgentConnection, SessionFailure>> {
+            let stream = self.open();
+            Box::pin(async move { Ok(Box::new(stream) as AgentConnection) })
+        }
+    }
+
+    /// No agent is reachable.
+    pub struct NoAgent;
+
+    impl AgentConnector for NoAgent {
+        fn connect(&self) -> BoxFuture<'static, Result<AgentConnection, SessionFailure>> {
+            Box::pin(async {
+                Err(SessionFailure::new(
+                    FailureKind::Credentials,
+                    "no SSH agent is available: SSH_AUTH_SOCK is not set",
+                ))
+            })
+        }
+    }
+}
+
+#[tokio::test]
+async fn ssh_agent_profiles_never_ask_for_a_secret() {
+    use russh::keys::{Algorithm, PrivateKey};
+
+    let (port, attempts) = ssh_server::start_recording().await;
+    let (services, mut events, creds, _dir) = services();
+    let mut draft = ssh_draft(port);
+    if let ConnectionOptions::Ssh(ssh) = &mut draft.options {
+        ssh.auth = SshAuthMethod::Agent;
+    }
+    let profile = services
+        .save_profile(None, draft, SecretUpdate::Keep)
+        .await
+        .expect("save");
+    assert_eq!(
+        services.credential_need(profile.id).await.expect("need"),
+        CredentialNeed::None
+    );
+
+    // No agent: a credentials failure, but nothing to type.
+    services.set_ssh_agent(Arc::new(test_agent::NoAgent));
+    let id = services
+        .connect(profile.id, ConnectCredentials::default())
+        .await
+        .expect("connect");
+    trust_server(&services, &mut events).await;
+    let failure = next_failure(&mut events, id).await;
+    assert_eq!(failure.kind, FailureKind::Credentials);
+    assert!(services.credential_retry(id).await.is_none());
+
+    // The server refuses the agent's key: nothing to type either.
+    let key = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519).expect("key");
+    services.set_ssh_agent(test_agent::MemoryAgent::start(&[&key]).await);
+    let id = services
+        .connect(profile.id, ConnectCredentials::default())
+        .await
+        .expect("connect");
+    let failure = next_failure(&mut events, id).await;
+    assert_eq!(failure.kind, FailureKind::Authentication);
+    assert!(services.credential_retry(id).await.is_none());
+
+    // No password was sent and no secret was stored.
+    assert!(attempts.lock().expect("lock").is_empty());
+    assert_eq!(saved_password(&creds, profile.id), None);
+    assert_eq!(
+        creds.get(CredentialKey::key_passphrase(profile.id)).expect("get"),
+        None
+    );
+    assert!(services.shutdown(WAIT).await);
+}
+
+#[tokio::test]
+async fn ssh_agent_profile_does_not_read_the_credential_store() {
+    let store = Arc::new(LockableStore::default());
+    let (services, _events, _dir) = services_with(Arc::clone(&store) as Arc<dyn CredentialStore>);
+    let mut draft = ssh_draft(22);
+    if let ConnectionOptions::Ssh(ssh) = &mut draft.options {
+        ssh.auth = SshAuthMethod::Agent;
+    }
+    // A secret left from a former password login: never read for the agent.
+    let profile = services
+        .save_profile(None, draft, SecretUpdate::Set(SecretString::from("stale")))
+        .await
+        .expect("save");
+    assert!(profile.has_saved_secret);
+    store.locked.store(true, Ordering::SeqCst);
+    assert_eq!(
+        services.credential_need(profile.id).await.expect("need"),
+        CredentialNeed::None
+    );
+}
+
+/// A minimal in-memory SFTP server (folders only) for files sessions.
+mod sftp_server {
+    use std::collections::{BTreeSet, HashMap};
+    use std::sync::{Arc, Mutex};
+
+    use russh_sftp::protocol::{Attrs, File, FileAttributes, Handle, Name, Status, StatusCode, Version};
+
+    /// Folder paths (absolute, normalized), shared with the test.
+    pub type Tree = Arc<Mutex<BTreeSet<String>>>;
+
+    pub fn tree(folders: &[&str]) -> Tree {
+        Arc::new(Mutex::new(folders.iter().map(|f| (*f).to_owned()).collect()))
+    }
+
+    pub struct Server {
+        tree: Tree,
+        handles: HashMap<String, bool>,
+    }
+
+    impl Server {
+        pub fn new(tree: &Tree) -> Self {
+            Self {
+                tree: Arc::clone(tree),
+                handles: HashMap::new(),
+            }
+        }
+
+        fn folders(&self) -> Result<std::sync::MutexGuard<'_, BTreeSet<String>>, StatusCode> {
+            self.tree.lock().map_err(|_| StatusCode::Failure)
+        }
+    }
+
+    fn ok(id: u32) -> Status {
+        Status {
+            id,
+            status_code: StatusCode::Ok,
+            error_message: "Ok".into(),
+            language_tag: "en-US".into(),
+        }
+    }
+
+    fn dir_attrs() -> FileAttributes {
+        let mut attrs = FileAttributes::empty();
+        attrs.set_dir(true);
+        attrs.permissions = Some(0o040_755);
+        attrs
+    }
+
+    fn children(folders: &BTreeSet<String>, dir: &str) -> Vec<String> {
+        let prefix = if dir == "/" {
+            "/".to_owned()
+        } else {
+            format!("{dir}/")
+        };
+        folders
+            .iter()
+            .filter_map(|f| f.strip_prefix(&prefix))
+            .filter(|rest| !rest.is_empty() && !rest.contains('/'))
+            .map(str::to_owned)
+            .collect()
+    }
+
+    impl russh_sftp::server::Handler for Server {
+        type Error = StatusCode;
+
+        fn unimplemented(&self) -> Self::Error {
+            StatusCode::OpUnsupported
+        }
+
+        async fn init(
+            &mut self,
+            _version: u32,
+            _ext: HashMap<String, String>,
+        ) -> Result<Version, Self::Error> {
+            Ok(Version::new())
+        }
+
+        async fn realpath(&mut self, id: u32, path: String) -> Result<Name, Self::Error> {
+            let path = if path == "." || path.is_empty() {
+                "/".to_owned()
+            } else {
+                path
+            };
+            Ok(Name {
+                id,
+                files: vec![File::dummy(path)],
+            })
+        }
+
+        async fn lstat(&mut self, id: u32, path: String) -> Result<Attrs, Self::Error> {
+            if self.folders()?.contains(&path) {
+                Ok(Attrs {
+                    id,
+                    attrs: dir_attrs(),
+                })
+            } else {
+                Err(StatusCode::NoSuchFile)
+            }
+        }
+
+        async fn stat(&mut self, id: u32, path: String) -> Result<Attrs, Self::Error> {
+            self.lstat(id, path).await
+        }
+
+        async fn opendir(&mut self, id: u32, path: String) -> Result<Handle, Self::Error> {
+            if !self.folders()?.contains(&path) {
+                return Err(StatusCode::NoSuchFile);
+            }
+            self.handles.insert(path.clone(), false);
+            Ok(Handle { id, handle: path })
+        }
+
+        async fn readdir(&mut self, id: u32, handle: String) -> Result<Name, Self::Error> {
+            let done = self.handles.get_mut(&handle).ok_or(StatusCode::Failure)?;
+            if std::mem::replace(done, true) {
+                return Err(StatusCode::Eof);
+            }
+            let names = children(&*self.folders()?, &handle);
+            Ok(Name {
+                id,
+                files: names.into_iter().map(|n| File::new(n, dir_attrs())).collect(),
+            })
+        }
+
+        async fn close(&mut self, id: u32, handle: String) -> Result<Status, Self::Error> {
+            self.handles.remove(&handle);
+            Ok(ok(id))
+        }
+
+        async fn mkdir(
+            &mut self,
+            id: u32,
+            path: String,
+            _attrs: FileAttributes,
+        ) -> Result<Status, Self::Error> {
+            if self.folders()?.insert(path) {
+                Ok(ok(id))
+            } else {
+                Err(StatusCode::Failure)
+            }
+        }
+
+        async fn rmdir(&mut self, id: u32, path: String) -> Result<Status, Self::Error> {
+            let mut folders = self.folders()?;
+            if !children(&folders, &path).is_empty() || !folders.remove(&path) {
+                return Err(StatusCode::Failure);
+            }
+            Ok(ok(id))
+        }
+
+        async fn rename(&mut self, id: u32, from: String, to: String) -> Result<Status, Self::Error> {
+            let mut folders = self.folders()?;
+            if folders.contains(&to) || !children(&folders, &from).is_empty() || !folders.remove(&from) {
+                return Err(StatusCode::Failure);
+            }
+            folders.insert(to);
+            Ok(ok(id))
+        }
+    }
+}
+
+#[tokio::test]
+async fn files_session_is_its_own_connection_next_to_the_terminal() {
+    let tree = sftp_server::tree(&["/", "/projects", "/projects/old"]);
+    let port = ssh_server::start_with_sftp(std::sync::Arc::clone(&tree)).await;
+    let (services, mut events, _creds, _dir) = services();
+    let profile = services
+        .save_profile(None, ssh_draft(port), SecretUpdate::Set(SecretString::from("pw")))
+        .await
+        .expect("save");
+
+    let terminal = services
+        .connect(profile.id, ConnectCredentials::default())
+        .await
+        .expect("terminal");
+    trust_server(&services, &mut events).await;
+    next_status(&mut events, terminal, |s| *s == SessionStatus::Connected).await;
+
+    // Same profile, second connection: the host key is already known (the
+    // protocol stays SSH), so no prompt.
+    let files = services
+        .open_files(profile.id, ConnectCredentials::default())
+        .await
+        .expect("files");
+    next_status(&mut events, files, |s| *s == SessionStatus::Connected).await;
+    assert!(events.app.try_recv().is_err());
+    let snapshot = services.sessions().snapshot(files).expect("snapshot");
+    assert_eq!(
+        (snapshot.protocol, snapshot.kind),
+        (Protocol::Ssh, SessionKind::Files)
+    );
+    assert_eq!(
+        services.sessions().snapshot(terminal).map(|s| s.kind),
+        Some(SessionKind::Terminal)
+    );
+    assert!(matches!(
+        services.sessions().surface(files),
+        Some(SessionSurface::Files { .. })
+    ));
+
+    let listing = services.files_list(files, None).await.expect("list");
+    assert_eq!(listing.path, "/");
+    assert_eq!(listing.entries.len(), 1);
+    assert_eq!(listing.entries[0].name, "projects");
+    assert_eq!(
+        services
+            .files_create_dir(files, "/projects".into(), "new".into())
+            .await
+            .expect("mkdir"),
+        "/projects/new"
+    );
+    assert!(matches!(
+        services
+            .files_create_dir(files, "/projects".into(), "new".into())
+            .await,
+        Err(AppError::Sftp(SftpError::AlreadyExists))
+    ));
+    assert_eq!(
+        services
+            .files_rename(files, "/projects".into(), "new".into(), "renamed".into())
+            .await
+            .expect("rename"),
+        "/projects/renamed"
+    );
+    services
+        .files_remove(files, "/projects".into(), "renamed".into(), true)
+        .await
+        .expect("rmdir");
+    assert!(matches!(
+        services
+            .files_remove(files, "/".into(), "projects".into(), true)
+            .await,
+        Err(AppError::Sftp(SftpError::NotEmpty))
+    ));
+    assert!(!tree.lock().expect("lock").contains("/projects/renamed"));
+
+    // The same operations reach the side panel's SFTP channel of the
+    // terminal session.
+    let listing = services
+        .files_list(terminal, Some("/projects".into()))
+        .await
+        .expect("list through the terminal");
+    assert_eq!(listing.entries.len(), 1);
+
+    // Closing the terminal never touches the files session.
+    services.sessions().close(terminal).expect("close");
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(
+        services.sessions().snapshot(files).map(|s| s.status),
+        Some(SessionStatus::Connected)
+    );
+    assert!(services.files_list(files, None).await.is_ok());
+
+    // Closed: gone, and its file system with it.
+    services.sessions().close(files).expect("close");
+    tokio::time::timeout(WAIT, async {
+        while services.sessions().snapshot(files).is_some() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("removed");
+    assert!(matches!(
+        services.files_list(files, None).await,
+        Err(AppError::NotFound)
+    ));
+    assert!(services.shutdown(WAIT).await);
+}
+
+#[tokio::test]
+async fn files_sessions_are_for_ssh_profiles_and_validate_names() {
+    let (services, _events, _creds, _dir) = services();
+    let rdp = services
+        .save_profile(
+            None,
+            ProfileDraft {
+                name: "Desktop".into(),
+                host: "127.0.0.1".into(),
+                port: 3389,
+                username: "tester".into(),
+                group_id: None,
+                tags: vec![],
+                options: ConnectionOptions::Rdp(RdpOptions::default()),
+            },
+            SecretUpdate::Keep,
+        )
+        .await
+        .expect("save");
+    assert!(matches!(
+        services.open_files(rdp.id, ConnectCredentials::default()).await,
+        Err(AppError::Unsupported(_))
+    ));
+    assert!(services.sessions().list().is_empty());
+
+    let unknown = SessionId::new();
+    assert!(matches!(
+        services.files_create_dir(unknown, "/".into(), "a/b".into()).await,
+        Err(AppError::Sftp(SftpError::InvalidName(
+            sftp_engine::NameError::ForbiddenCharacter
+        )))
+    ));
+    assert!(matches!(
+        services
+            .files_rename(unknown, "/".into(), "../x".into(), "y".into())
+            .await,
+        Err(AppError::Sftp(SftpError::UnsafeName))
+    ));
+    assert!(matches!(
+        services
+            .files_remove(unknown, "/".into(), "..".into(), true)
+            .await,
+        Err(AppError::Sftp(SftpError::UnsafeName))
+    ));
+    assert!(matches!(
+        services.files_list(unknown, None).await,
+        Err(AppError::NotFound)
+    ));
+}
+
+#[tokio::test]
+async fn files_session_without_sftp_fails_and_has_no_file_system() {
+    let port = ssh_server::start().await;
+    let (services, mut events, _creds, _dir) = services();
+    let profile = services
+        .save_profile(None, ssh_draft(port), SecretUpdate::Set(SecretString::from("pw")))
+        .await
+        .expect("save");
+    let files = services
+        .open_files(profile.id, ConnectCredentials::default())
+        .await
+        .expect("files");
+    trust_server(&services, &mut events).await;
+    let failure = next_failure(&mut events, files).await;
+    assert_eq!(failure.kind, FailureKind::Protocol);
+    assert!(matches!(
+        services.files_list(files, None).await,
+        Err(AppError::Sftp(SftpError::NotConnected))
+    ));
+    assert!(services.shutdown(WAIT).await);
+}
+
+// ----- transfer queue and local pane (ADR 0021) --------------------------------
+
+/// Waits for the finished events of `ids` (other events are skipped).
+async fn transfer_outcomes(
+    events: &mut EventStreams,
+    ids: &[TransferId],
+) -> HashMap<TransferId, crate::TransferOutcome> {
+    let mut outcomes = HashMap::new();
+    tokio::time::timeout(WAIT, async {
+        while outcomes.len() < ids.len() {
+            if let AppEvent::TransferFinished { id, outcome, .. } = events.app.recv().await.expect("events")
+                && ids.contains(&id)
+            {
+                assert!(outcomes.insert(id, outcome).is_none(), "finished twice");
+            }
+        }
+    })
+    .await
+    .expect("transfers finish in time");
+    outcomes
+}
+
+/// A connected files session on a test server serving `tree`.
+async fn files_session(tree: &sftp_server::Tree) -> (Services, EventStreams, SessionId, tempfile::TempDir) {
+    let port = ssh_server::start_with_sftp(std::sync::Arc::clone(tree)).await;
+    let (services, mut events, _creds, dir) = services();
+    let profile = services
+        .save_profile(None, ssh_draft(port), SecretUpdate::Set(SecretString::from("pw")))
+        .await
+        .expect("save");
+    let files = services
+        .open_files(profile.id, ConnectCredentials::default())
+        .await
+        .expect("files");
+    trust_server(&services, &mut events).await;
+    next_status(&mut events, files, |s| *s == SessionStatus::Connected).await;
+    (services, events, files, dir)
+}
+
+#[tokio::test]
+async fn queued_folder_transfers_never_overwrite_or_merge() {
+    let tree = sftp_server::tree(&["/", "/projects", "/projects/a", "/projects/a/b"]);
+    let (services, mut events, files, dir) = files_session(&tree).await;
+    let local = services.local_home().await.expect("downloads folder");
+    assert_eq!(local, dir.path().join("downloads"));
+
+    // A local folder with the same name is never merged into.
+    std::fs::create_dir(local.join("projects")).expect("mkdir");
+    std::fs::write(local.join("projects/keep.txt"), b"mine").expect("write");
+    let ids = services
+        .enqueue_download(files, "/".into(), vec!["projects".into()], local.clone())
+        .await
+        .expect("queued");
+    let outcomes = transfer_outcomes(&mut events, &ids).await;
+    assert_eq!(outcomes[&ids[0]], crate::TransferOutcome::Done);
+    assert_eq!(
+        std::fs::read(local.join("projects/keep.txt")).expect("kept"),
+        b"mine"
+    );
+    assert!(!local.join("projects/a").exists());
+    assert!(
+        local.join("projects (1)/a/b").is_dir(),
+        "a free name, never merged"
+    );
+
+    let source = dir.path().join("source");
+    std::fs::create_dir_all(source.join("upload-me/inner")).expect("mkdir");
+    let ids = services
+        .enqueue_upload(files, vec![source.join("upload-me")], "/projects".into())
+        .await
+        .expect("queued");
+    let outcomes = transfer_outcomes(&mut events, &ids).await;
+    assert_eq!(outcomes[&ids[0]], crate::TransferOutcome::Done);
+    assert!(tree.lock().expect("tree").contains("/projects/upload-me/inner"));
+    let ids = services
+        .enqueue_upload(files, vec![source.join("upload-me")], "/projects".into())
+        .await
+        .expect("queued");
+    let outcomes = transfer_outcomes(&mut events, &ids).await;
+    assert!(matches!(&outcomes[&ids[0]], crate::TransferOutcome::Failed(m) if m.contains("already exists")));
+    assert!(services.transfers_of(files).is_empty());
+    assert!(services.shutdown(WAIT).await);
+}
+
+#[tokio::test]
+async fn closing_a_files_session_cancels_its_transfers() {
+    let tree = sftp_server::tree(&["/", "/projects", "/projects/a", "/projects/a/b"]);
+    let (services, mut events, files, _dir) = files_session(&tree).await;
+    let local = services.local_home().await.expect("downloads folder");
+    let ids = services
+        .enqueue_download(files, "/".into(), vec!["projects".into(); 200], local)
+        .await
+        .expect("queued");
+    assert_eq!(ids.len(), 200);
+    assert!(!services.transfers_of(files).is_empty());
+
+    services.sessions().close(files).expect("close");
+    let outcomes = transfer_outcomes(&mut events, &ids).await;
+    assert!(outcomes.values().any(|o| *o == crate::TransferOutcome::Cancelled));
+    assert!(outcomes.values().all(|o| matches!(
+        o,
+        crate::TransferOutcome::Done | crate::TransferOutcome::Cancelled
+    )));
+    assert!(services.transfers_of(files).is_empty());
+    assert!(services.shutdown(WAIT).await);
+}
+
+#[tokio::test]
+async fn transfers_are_checked_before_they_are_queued() {
+    let tree = sftp_server::tree(&["/", "/projects"]);
+    let (services, _events, files, dir) = files_session(&tree).await;
+    let local = services.local_home().await.expect("downloads folder");
+    let unknown = SessionId::new();
+
+    assert!(matches!(
+        services
+            .enqueue_download(unknown, "/".into(), vec!["projects".into()], local.clone())
+            .await,
+        Err(AppError::NotFound)
+    ));
+    assert!(matches!(
+        services
+            .enqueue_download(files, "/".into(), vec!["missing".into()], local.clone())
+            .await,
+        Err(AppError::NotFound)
+    ));
+    assert!(matches!(
+        services
+            .enqueue_download(files, "/".into(), vec!["../escape".into()], local.clone())
+            .await,
+        Err(AppError::Sftp(SftpError::UnsafeName))
+    ));
+    assert!(matches!(
+        services
+            .enqueue_download(
+                files,
+                "/".into(),
+                vec!["projects".into()],
+                PathBuf::from("relative")
+            )
+            .await,
+        Err(AppError::Io(std::io::ErrorKind::InvalidInput))
+    ));
+    assert!(matches!(
+        services
+            .enqueue_download(
+                files,
+                "/".into(),
+                vec!["projects".into()],
+                dir.path().join("missing")
+            )
+            .await,
+        Err(AppError::Io(std::io::ErrorKind::NotFound))
+    ));
+    assert!(matches!(
+        services
+            .enqueue_download(
+                files,
+                "/".into(),
+                vec!["projects".into(); MAX_QUEUED_TRANSFERS + 1],
+                local.clone()
+            )
+            .await,
+        Err(AppError::QueueFull)
+    ));
+    assert!(matches!(
+        services
+            .enqueue_upload(files, vec![PathBuf::from("relative.txt")], "/".into())
+            .await,
+        Err(AppError::Io(std::io::ErrorKind::InvalidInput))
+    ));
+    assert!(matches!(
+        services
+            .enqueue_upload(files, vec![local.clone()], String::new())
+            .await,
+        Err(AppError::Sftp(_))
+    ));
+    assert!(services.transfers_of(files).is_empty());
+
+    // Not connected any more: refused.
+    services.sessions().disconnect(files).expect("disconnect");
+    tokio::time::timeout(WAIT, async {
+        while services.sessions().snapshot(files).map(|s| s.status) == Some(SessionStatus::Connected) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("disconnected");
+    assert!(matches!(
+        services
+            .enqueue_upload(files, vec![local.clone()], "/".into())
+            .await,
+        Err(AppError::Sftp(SftpError::NotConnected))
+    ));
+    assert!(!services.cancel_transfer(TransferId(u64::MAX)).await);
+    assert!(services.shutdown(WAIT).await);
+}
+
+#[tokio::test]
+async fn the_local_pane_lists_and_creates_folders() {
+    let (services, _events, _creds, _dir) = services();
+    let home = services.local_home().await.expect("downloads folder");
+    assert!(home.is_dir());
+    let created = services
+        .create_local_dir(home.clone(), "New folder".into())
+        .await
+        .expect("mkdir");
+    assert_eq!(created, home.join("New folder"));
+    assert!(matches!(
+        services.create_local_dir(home.clone(), "New folder".into()).await,
+        Err(AppError::Sftp(SftpError::AlreadyExists))
+    ));
+    assert!(matches!(
+        services.create_local_dir(home.clone(), "../up".into()).await,
+        Err(AppError::Sftp(SftpError::InvalidName(_)))
+    ));
+    std::fs::write(home.join("note.txt"), b"hi").expect("write");
+    let listing = services.list_local(home.clone()).await.expect("list");
+    assert_eq!(listing.path, home);
+    let mut names: Vec<_> = listing
+        .entries
+        .iter()
+        .map(|e| (e.name.as_str(), e.is_dir))
+        .collect();
+    names.sort_unstable();
+    assert_eq!(names, [("New folder", true), ("note.txt", false)]);
+    assert!(matches!(
+        services.list_local(PathBuf::from("relative")).await,
+        Err(AppError::Sftp(SftpError::Local(std::io::ErrorKind::InvalidInput)))
+    ));
+}
+
+fn ftp_draft(security: domain::FtpSecurity) -> ProfileDraft {
+    ProfileDraft {
+        name: "Local FTP".into(),
+        host: "127.0.0.1".into(),
+        port: 2121,
+        username: "anonymous".into(),
+        group_id: None,
+        tags: vec![],
+        options: ConnectionOptions::Ftp(domain::FtpOptions {
+            security,
+            ..domain::FtpOptions::default()
+        }),
+    }
+}
+
+#[tokio::test]
+async fn ftp_passwords_are_stored_like_other_passwords() {
+    let (services, _events, creds, _dir) = services();
+    let profile = services
+        .save_profile(
+            None,
+            ftp_draft(domain::FtpSecurity::ExplicitTls),
+            SecretUpdate::Keep,
+        )
+        .await
+        .expect("save");
+    assert_eq!(
+        services.credential_need(profile.id).await.expect("need"),
+        CredentialNeed::Password
+    );
+
+    let profile = services
+        .save_profile(
+            Some(profile.id),
+            profile.to_draft(),
+            SecretUpdate::Set(SecretString::from("saved-test-secret")),
+        )
+        .await
+        .expect("save the password");
+    assert!(profile.has_saved_secret);
+    assert_eq!(
+        saved_password(&creds, profile.id).as_deref(),
+        Some("saved-test-secret")
+    );
+    assert_eq!(
+        creds.get(CredentialKey::key_passphrase(profile.id)).expect("get"),
+        None
+    );
+    assert_eq!(
+        services.credential_need(profile.id).await.expect("need"),
+        CredentialNeed::None
+    );
+
+    // A password with a line break would inject an FTP command: refused,
+    // and the saved one is kept.
+    for bad in ["pw\r\nDELE x", "pw\n", "pw\r"] {
+        assert!(matches!(
+            services
+                .save_profile(
+                    Some(profile.id),
+                    profile.to_draft(),
+                    SecretUpdate::Set(SecretString::from(bad)),
+                )
+                .await,
+            Err(AppError::Validation(ValidationError::InvalidFtpPassword))
+        ));
+    }
+    assert_eq!(
+        saved_password(&creds, profile.id).as_deref(),
+        Some("saved-test-secret")
+    );
+
+    services.delete_profile(profile.id).await.expect("delete");
+    assert_eq!(saved_password(&creds, profile.id), None);
+}
+
+/// A minimal plain FTP server on 127.0.0.1 with one folder `docs` (one
+/// control connection; EPSV and LIST only).
+async fn tiny_ftp_server() -> u16 {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let port = listener.local_addr().expect("addr").port();
+    tokio::spawn(async move {
+        let Ok((socket, _)) = listener.accept().await else {
+            return;
+        };
+        let mut control = BufReader::new(socket);
+        let mut passive = None;
+        let _ = control.get_mut().write_all(b"220 ready\r\n").await;
+        let mut line = String::new();
+        while control.read_line(&mut line).await.unwrap_or(0) > 0 {
+            let command = line.split_whitespace().next().unwrap_or("").to_ascii_uppercase();
+            line.clear();
+            let reply: &[u8] = match command.as_str() {
+                "USER" => b"331 password\r\n",
+                "PASS" => b"230 logged in\r\n",
+                "FEAT" => b"211-Features:\r\n EPSV\r\n211 End\r\n",
+                "PWD" => b"257 \"/\" is current\r\n",
+                "EPSV" => {
+                    let data = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+                    let port = data.local_addr().expect("addr").port();
+                    passive = Some(data);
+                    let text = format!("229 Entering Extended Passive Mode (|||{port}|)\r\n");
+                    let _ = control.get_mut().write_all(text.as_bytes()).await;
+                    continue;
+                }
+                "LIST" => {
+                    let _ = control.get_mut().write_all(b"150 listing\r\n").await;
+                    if let Some(data) = passive.take()
+                        && let Ok((mut data, _)) = data.accept().await
+                    {
+                        let _ = data
+                            .write_all(b"drwxr-xr-x 1 owner group 0 Jan 02 03:04 docs\r\n")
+                            .await;
+                    }
+                    b"226 done\r\n"
+                }
+                "TYPE" | "CWD" | "NOOP" => b"200 ok\r\n",
+                _ => b"502 not implemented\r\n",
+            };
+            let _ = control.get_mut().write_all(reply).await;
+        }
+    });
+    port
+}
+
+#[tokio::test]
+async fn ftp_profiles_open_a_files_session() {
+    let (services, mut events, creds, _dir) = services();
+    let mut draft = ftp_draft(domain::FtpSecurity::Plain);
+    draft.port = tiny_ftp_server().await;
+    let profile = services
+        .save_profile(None, draft, SecretUpdate::Keep)
+        .await
+        .expect("save");
+
+    // A password with a line break is refused before anything else.
+    assert!(matches!(
+        services
+            .connect(profile.id, typed(None, "pw\r\nDELE x", true))
+            .await,
+        Err(AppError::Validation(ValidationError::InvalidFtpPassword))
+    ));
+    assert_eq!(saved_password(&creds, profile.id), None);
+    assert_eq!(services.sessions().len(), 0);
+
+    // "Connect" opens the explorer: FTP has no terminal.
+    let session = services
+        .connect(profile.id, typed(None, "typed-test-secret", false))
+        .await
+        .expect("connect");
+    next_status(&mut events, session, |s| *s == SessionStatus::Connected).await;
+    let snapshot = services.sessions().snapshot(session).expect("snapshot");
+    assert_eq!(
+        (snapshot.protocol, snapshot.kind),
+        (Protocol::Ftp, SessionKind::Files)
+    );
+    assert!(matches!(
+        services.sessions().surface(session),
+        Some(SessionSurface::Files { .. })
+    ));
+    let listing = services.files_list(session, None).await.expect("list");
+    assert_eq!(listing.path, "/");
+    assert_eq!(listing.entries.len(), 1);
+    assert_eq!(listing.entries[0].name, "docs");
+    assert!(listing.entries[0].is_dir);
+    assert_eq!(saved_password(&creds, profile.id), None, "not remembered");
+}
+
+#[tokio::test]
+async fn imported_ftp_profiles_always_use_tls() {
+    let (source, _events, _creds, dir) = services();
+    let mut draft = ftp_draft(domain::FtpSecurity::Plain);
+    if let ConnectionOptions::Ftp(ftp) = &mut draft.options {
+        ftp.start_dir = Some("/pub".into());
+        ftp.connect_timeout_secs = 42;
+    }
+    source
+        .save_profile(None, draft, SecretUpdate::Keep)
+        .await
+        .expect("save");
+    let path = dir.path().join("export.json");
+    source.export_to(path.clone()).await.expect("export");
+    let exported: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).expect("read")).expect("json");
+    assert_eq!(
+        exported["profiles"][0]["options"]["security"], "plain",
+        "exports keep the stored value"
+    );
+
+    let (target, _events, _creds, _dir) = services();
+    let report = target.import_from(path).await.expect("import");
+    assert_eq!(report.imported, 1);
+    let imported = target.load().await.expect("load").profiles;
+    assert_eq!(
+        imported[0].options,
+        ConnectionOptions::Ftp(domain::FtpOptions {
+            security: domain::FtpSecurity::ExplicitTls,
+            connect_timeout_secs: 42,
+            start_dir: Some("/pub".into()),
+        })
+    );
+}
+
+#[test]
+fn ftp_logins_and_transfers_follow_the_adr() {
+    let now = OffsetDateTime::UNIX_EPOCH;
+    let then = ftp_draft(domain::FtpSecurity::ExplicitTls)
+        .into_new_profile(now)
+        .expect("valid");
+    let mut edited = then.clone();
+    edited.options = ConnectionOptions::Ftp(domain::FtpOptions {
+        security: domain::FtpSecurity::Plain,
+        ..domain::FtpOptions::default()
+    });
+    assert!(same_login(&then, &then, "anonymous"));
+    assert!(same_login(&edited, &then, "anonymous"));
+    assert!(!same_login(&then, &then, "someone-else"));
+    let mut moved = then.clone();
+    moved.port = 21;
+    assert!(!same_login(&moved, &then, "anonymous"));
+    let ssh = ssh_draft(2121).into_new_profile(now).expect("valid");
+    assert!(!same_login(&ssh, &then, "anonymous"));
+
+    assert_eq!(secret_key(&then), CredentialKey::password(then.id));
+    assert_eq!(transfer_concurrency(Protocol::Ftp), 1);
+    assert_eq!(transfer_concurrency(Protocol::Ssh), 2);
 }

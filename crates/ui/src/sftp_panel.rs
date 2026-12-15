@@ -15,6 +15,7 @@ use sftp_engine::{
     Listing, MAX_UPLOAD_BATCH, SftpError, UploadOutcome, join_remote, normalize_new_name, remote_parent,
 };
 
+use crate::state::spawn_then;
 use crate::text_input::{Submitted, TextInput};
 use crate::theme;
 use crate::widgets::{button, danger_button, small_button, tooltip};
@@ -91,31 +92,14 @@ impl SftpPanel {
         panel
     }
 
-    fn run<T: Send + 'static>(
-        &mut self,
-        cx: &mut Context<Self>,
-        fut: impl std::future::Future<Output = T> + Send + 'static,
-        then: impl FnOnce(&mut Self, T, &mut Context<Self>) + 'static,
-    ) {
-        let handle = self.services.runtime().spawn(fut);
-        cx.spawn(async move |this, cx| {
-            if let Ok(result) = handle.await {
-                let _ = this.update(cx, |panel, cx| {
-                    then(panel, result, cx);
-                    cx.notify();
-                });
-            }
-        })
-        .detach();
-    }
-
     fn load(&mut self, path: Option<String>, cx: &mut Context<Self>) {
         self.loading = true;
         let services = self.services.clone();
         let session = self.session;
-        self.run(
+        spawn_then(
+            &self.services,
             cx,
-            async move { services.sftp_list(session, path).await },
+            async move { services.files_list(session, path).await },
             |panel, result, _| {
                 panel.loading = false;
                 match result {
@@ -160,7 +144,8 @@ impl SftpPanel {
         let session = self.session;
         let transfer = services.new_transfer_id();
         self.message = Some((true, format!("Downloading {name}…")));
-        self.run(
+        spawn_then(
+            &self.services,
             cx,
             async move { services.sftp_download(session, transfer, dir, name).await },
             |panel, result, _| {
@@ -185,7 +170,8 @@ impl SftpPanel {
         let session = self.session;
         let transfer = services.new_transfer_id();
         self.message = Some((true, "Uploading…".into()));
-        self.run(
+        spawn_then(
+            &self.services,
             cx,
             async move {
                 services
@@ -227,7 +213,8 @@ impl SftpPanel {
         let services = self.services.clone();
         let session = self.session;
         self.message = Some((true, format!("Uploading {} item(s)…", locals.len())));
-        self.run(
+        spawn_then(
+            &self.services,
             cx,
             async move { services.sftp_upload_files(session, locals, dir).await },
             |panel, result, cx| match result {
@@ -304,9 +291,10 @@ impl SftpPanel {
                     Err(err) => return self.invalid_name(&err, cx),
                 };
                 self.start_busy(format!("Creating {name}…"), cx);
-                self.run(
+                spawn_then(
+                    &self.services,
                     cx,
-                    async move { services.sftp_create_dir(session, dir, name).await },
+                    async move { services.files_create_dir(session, dir, name).await },
                     |panel, result, cx| {
                         panel.finish_busy(result.map(|path| format!("Created {path}")), "Create folder", cx)
                     },
@@ -321,9 +309,10 @@ impl SftpPanel {
                     return self.cancel_edit(cx);
                 }
                 self.start_busy(format!("Renaming {from}…"), cx);
-                self.run(
+                spawn_then(
+                    &self.services,
                     cx,
-                    async move { services.sftp_rename(session, dir, from, to).await },
+                    async move { services.files_rename(session, dir, from, to).await },
                     |panel, result, cx| {
                         panel.finish_busy(result.map(|path| format!("Renamed to {path}")), "Rename", cx)
                     },
@@ -332,9 +321,10 @@ impl SftpPanel {
             Edit::ConfirmDelete { dir, name, is_dir } => {
                 self.start_busy(format!("Deleting {name}…"), cx);
                 let done = format!("Deleted {name}");
-                self.run(
+                spawn_then(
+                    &self.services,
                     cx,
-                    async move { services.sftp_delete(session, dir, name, is_dir).await },
+                    async move { services.files_remove(session, dir, name, is_dir).await },
                     |panel, result, cx| panel.finish_busy(result.map(|()| done), "Delete", cx),
                 );
             }
@@ -435,11 +425,16 @@ impl SftpPanel {
 
 /// Display form of a local path's file name (lossy, without control
 /// characters, bounded).
-fn display_name(path: &Path) -> String {
+pub(crate) fn display_name(path: &Path) -> String {
     let name = path
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| path.to_string_lossy().into_owned());
+    display_text(&name)
+}
+
+/// Display form of a name: without control characters, bounded.
+pub(crate) fn display_text(name: &str) -> String {
     let mut shown: String = name
         .chars()
         .filter(|c| !c.is_control())
@@ -452,7 +447,7 @@ fn display_name(path: &Path) -> String {
 }
 
 /// "a, b, c and 2 more".
-fn name_list(names: &[String]) -> String {
+pub(crate) fn name_list(names: &[String]) -> String {
     let shown = names
         .iter()
         .take(SUMMARY_NAMES)

@@ -1,6 +1,9 @@
 //! Events from the application layer to the presentation layer (in
 //! addition to the session events emitted by the session manager).
 
+use domain::SessionId;
+
+use crate::transfers::{TransferInfo, TransferOutcome};
 use crate::trust::{PromptId, TrustPrompt};
 
 /// Identifies a file transfer.
@@ -17,8 +20,19 @@ pub enum AppEvent {
     TrustPrompt(TrustPrompt),
     /// A prompt expired without an answer (it was rejected).
     TrustPromptExpired(PromptId),
-    /// Progress of a file transfer (throttled).
+    /// Transfers were added to the queue of a files session (ADR 0021), in
+    /// queue order.
+    TransferQueued {
+        /// Session.
+        session: SessionId,
+        /// The new transfers.
+        transfers: Vec<TransferInfo>,
+    },
+    /// Progress of a file transfer (throttled; dropped when the channel is
+    /// full). Sent for the transfer queue and for the SFTP side panel.
     TransferProgress {
+        /// Session.
+        session: SessionId,
         /// Transfer.
         id: TransferId,
         /// Bytes done.
@@ -26,9 +40,19 @@ pub enum AppEvent {
         /// Total bytes when known.
         total: Option<u64>,
     },
-    /// A file transfer ended (completed, failed or cancelled); its progress
-    /// is no longer shown.
+    /// A file transfer of the SFTP side panel ended (completed, failed or
+    /// cancelled); its progress is no longer shown.
     TransferEnded(TransferId),
+    /// A transfer of a queue ended (sent exactly once per queued transfer,
+    /// after its [`AppEvent::TransferQueued`]).
+    TransferFinished {
+        /// Session.
+        session: SessionId,
+        /// Transfer.
+        id: TransferId,
+        /// How it ended.
+        outcome: TransferOutcome,
+    },
     /// A secret typed again after a refusal was accepted by the server and
     /// saved in the OS credential store. For RDP without NLA, "accepted" only
     /// means "connected": the remote logon screen checks the password later.

@@ -1,4 +1,4 @@
-//! Engine factories: build SSH/RDP engines for a session, resolving
+//! Engine factories: build SSH/RDP/FTP engines for a session, resolving
 //! secrets at creation time.
 //!
 //! Secrets typed by the user for a session (not saved in the keychain) are
@@ -12,12 +12,16 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use credentials::{CredentialKey, CredentialStore};
-use domain::{FailureKind, ProfileId, RdpOptions, SecretString, SessionFailure, SshAuthMethod, SshOptions};
+use domain::{
+    FailureKind, FtpOptions, ProfileId, RdpOptions, SecretString, SessionFailure, SshAuthMethod, SshOptions,
+};
+use ftp_engine::{FtpConnectRequest, FtpEngine};
 use protocol_api::{
-    BoxFuture, EngineFactory, RenderSignal, SessionEngine, SharedFrame, SharedTerminal, TrustVerifier,
+    BoxFuture, EngineFactory, FileSlot, RenderSignal, SessionEngine, SharedFrame, SharedTerminal,
+    TrustVerifier,
 };
 use rdp_engine::{RdpChannelOptions, RdpConnectRequest, RdpEngine};
-use ssh_engine::{SshAuth, SshChannels, SshConnectRequest, SshEngine};
+use ssh_engine::{AgentConnector, SshAuth, SshChannels, SshConnectRequest, SshEngine};
 use tokio::runtime::Handle;
 
 /// Secrets typed by the user for one session.
@@ -38,6 +42,37 @@ async fn saved_secret(
         .map_err(|err| SessionFailure::new(FailureKind::Credentials, err.to_string()))
 }
 
+/// What an SSH session shows: a terminal, or a file explorer (ADR 0021).
+pub(crate) enum SshSurface {
+    /// PTY shell.
+    Terminal {
+        terminal: SharedTerminal,
+        signal: Arc<RenderSignal>,
+        channels: Arc<SshChannels>,
+    },
+    /// SFTP only, no shell.
+    Files { slot: Arc<FileSlot> },
+}
+
+impl SshSurface {
+    fn engine(&self, request: SshConnectRequest, verifier: Arc<dyn TrustVerifier>) -> SshEngine {
+        match self {
+            SshSurface::Terminal {
+                terminal,
+                signal,
+                channels,
+            } => SshEngine::new(
+                request,
+                Arc::clone(terminal),
+                Arc::clone(signal),
+                verifier,
+                Arc::clone(channels),
+            ),
+            SshSurface::Files { slot } => SshEngine::files(request, verifier, Arc::clone(slot)),
+        }
+    }
+}
+
 /// SSH engine factory.
 pub(crate) struct SshFactory {
     pub profile_id: ProfileId,
@@ -48,10 +83,10 @@ pub(crate) struct SshFactory {
     pub use_saved_secret: bool,
     pub typed: Arc<Mutex<TypedSecrets>>,
     pub credentials: Arc<dyn CredentialStore>,
-    pub terminal: SharedTerminal,
-    pub signal: Arc<RenderSignal>,
+    pub surface: Arc<SshSurface>,
     pub verifier: Arc<dyn TrustVerifier>,
-    pub channels: Arc<SshChannels>,
+    /// Agent used by agent profiles (the session's agent outside tests).
+    pub agent: Arc<dyn AgentConnector>,
 }
 
 impl EngineFactory for SshFactory {
@@ -67,10 +102,9 @@ impl EngineFactory for SshFactory {
         let profile_id = self.profile_id;
         let host = self.host.clone();
         let port = self.port;
-        let terminal = Arc::clone(&self.terminal);
-        let signal = Arc::clone(&self.signal);
+        let surface = Arc::clone(&self.surface);
         let verifier = Arc::clone(&self.verifier);
-        let channels = Arc::clone(&self.channels);
+        let agent = Arc::clone(&self.agent);
         Box::pin(async move {
             let auth = match &options.auth {
                 SshAuthMethod::Password => {
@@ -99,6 +133,8 @@ impl EngineFactory for SshFactory {
                         passphrase,
                     }
                 }
+                // The agent signs: no secret is read, typed or stored.
+                SshAuthMethod::Agent => SshAuth::Agent,
             };
             let keepalive = (options.keepalive_interval_secs > 0)
                 .then(|| Duration::from_secs(u64::from(options.keepalive_interval_secs)));
@@ -111,7 +147,7 @@ impl EngineFactory for SshFactory {
                 keepalive_interval: keepalive,
                 term: options.term.clone(),
             };
-            let engine = SshEngine::new(request, terminal, signal, verifier, channels);
+            let engine = surface.engine(request, verifier).with_agent_connector(agent);
             Ok(Box::new(engine) as Box<dyn SessionEngine>)
         })
     }
@@ -189,6 +225,64 @@ impl EngineFactory for RdpFactory {
             };
             let engine = RdpEngine::new(request, frame, signal, verifier, runtime);
             Ok(Box::new(engine) as Box<dyn SessionEngine>)
+        })
+    }
+}
+
+/// FTP engine factory (files sessions only, ADR 0022).
+pub(crate) struct FtpFactory {
+    pub profile_id: ProfileId,
+    pub host: String,
+    pub port: u16,
+    pub username: String,
+    pub options: FtpOptions,
+    pub use_saved_secret: bool,
+    pub typed: Arc<Mutex<TypedSecrets>>,
+    pub credentials: Arc<dyn CredentialStore>,
+    pub slot: Arc<FileSlot>,
+    pub verifier: Arc<dyn TrustVerifier>,
+}
+
+impl EngineFactory for FtpFactory {
+    fn create(&self) -> BoxFuture<'static, Result<Box<dyn SessionEngine>, SessionFailure>> {
+        let (typed_user, typed_secret) = {
+            let typed = self.typed.lock().unwrap_or_else(PoisonError::into_inner);
+            (typed.username.clone(), typed.secret.clone())
+        };
+        let username = typed_user.unwrap_or_else(|| self.username.clone());
+        let options = self.options.clone();
+        let use_saved = self.use_saved_secret;
+        let credentials = Arc::clone(&self.credentials);
+        let profile_id = self.profile_id;
+        let host = self.host.clone();
+        let port = self.port;
+        let slot = Arc::clone(&self.slot);
+        let verifier = Arc::clone(&self.verifier);
+        Box::pin(async move {
+            let password = match typed_secret {
+                Some(secret) => Some(secret),
+                None if use_saved => saved_secret(&credentials, CredentialKey::password(profile_id)).await?,
+                None => None,
+            };
+            let password = password
+                .ok_or_else(|| SessionFailure::new(FailureKind::Credentials, "a password is required"))?;
+            // A secret saved for another protocol may contain a line break.
+            if FtpOptions::validate_password(password.expose()).is_err() {
+                return Err(SessionFailure::new(
+                    FailureKind::Credentials,
+                    "the saved password contains a line break, which FTP cannot send",
+                ));
+            }
+            let request = FtpConnectRequest {
+                host,
+                port,
+                username,
+                password,
+                security: options.security,
+                connect_timeout: Duration::from_secs(u64::from(options.connect_timeout_secs)),
+                start_dir: options.start_dir.clone(),
+            };
+            Ok(Box::new(FtpEngine::new(request, verifier, slot)) as Box<dyn SessionEngine>)
         })
     }
 }

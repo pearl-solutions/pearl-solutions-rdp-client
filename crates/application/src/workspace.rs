@@ -336,6 +336,7 @@ mod tests {
                     profile_id: ProfileId::new(),
                     title: "s".into(),
                     protocol: Protocol::Ssh,
+                    kind: domain::SessionKind::Terminal,
                     surface: factory.surface(),
                     factory: Arc::clone(&factory) as Arc<dyn EngineFactory>,
                 })

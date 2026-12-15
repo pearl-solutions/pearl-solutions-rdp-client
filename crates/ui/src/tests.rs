@@ -4,6 +4,7 @@
 //! connection menu, shortcuts, remembered layout).
 
 mod credential_retry;
+mod file_explorer;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -15,7 +16,7 @@ use application::{
 use credentials::{CredentialKey, CredentialStore, MemoryStore};
 use domain::{
     ConnectionGroup, ConnectionOptions, ConnectionProfile, FailureKind, GroupId, ProfileDraft, Protocol,
-    SavedWorkspace, SecretString, SessionId, SessionStatus,
+    SavedWorkspace, SecretString, SessionId, SessionStatus, SshAuthMethod,
 };
 use gpui::{AppContext, Entity, Focusable, TestAppContext, VisualTestContext, px, size};
 use storage::Store;
@@ -1163,6 +1164,7 @@ fn rdp_view_offers_dropped_files_and_saves_remote_ones(cx: &mut TestAppContext) 
                 profile_id: domain::ProfileId::new(),
                 title: "desktop".into(),
                 protocol: Protocol::Rdp,
+                kind: domain::SessionKind::Desktop,
                 surface: SessionSurface::Frame {
                     frame: Arc::new(std::sync::Mutex::new(FrameBuffer::default())),
                     signal: Arc::new(RenderSignal::default()),
@@ -1376,6 +1378,166 @@ fn dropping_files_on_a_session_without_file_copy_explains_why(cx: &mut TestAppCo
 }
 
 #[gpui::test]
+fn ssh_agent_profile_shows_no_secret_field_and_saves_none(cx: &mut TestAppContext) {
+    let (h, cx) = Harness::new(cx, "agent-editor");
+    cx.simulate_resize(size(px(1200.0), px(1000.0)));
+    h.root
+        .update(cx, |root, cx| root.new_profile(Protocol::Ssh, None, cx));
+    cx.run_until_parked();
+    let editor = h
+        .root
+        .read_with(cx, |r, _| r.editor.clone())
+        .expect("editor open");
+    editor.update(cx, |editor, cx| {
+        editor.name.update(cx, |i, cx| i.set_text("Agent", cx));
+        editor.host.update(cx, |i, cx| i.set_text("127.0.0.1", cx));
+        editor.username.update(cx, |i, cx| i.set_text("tester", cx));
+        // Typed before choosing the agent: must not be saved.
+        editor.secret.update(cx, |i, cx| i.set_text("typed-before", cx));
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("profile-editor-agent-note").is_none());
+    click_inside(cx, "auth-agent");
+    assert!(
+        cx.debug_bounds("profile-editor-agent-note").is_some(),
+        "the agent note replaces the secret field"
+    );
+    editor.update(cx, |editor, cx| editor.save(cx));
+    let (state, root) = (&h.state, &h.root);
+    wait_until(cx, "profile saved", |cx| {
+        state.read_with(cx, |s, _| s.catalog.profiles.len() == 1)
+            && root.read_with(cx, |r, _| r.editor.is_none())
+    });
+    let profile = h.state.read_with(cx, |s, _| s.catalog.profiles[0].clone());
+    assert!(matches!(
+        &profile.options,
+        ConnectionOptions::Ssh(ssh) if ssh.auth == SshAuthMethod::Agent
+    ));
+    assert!(!profile.has_saved_secret);
+    assert_eq!(
+        h.credentials
+            .get(CredentialKey::password(profile.id))
+            .expect("get"),
+        None
+    );
+
+    // Reopened, the profile still shows the agent choice.
+    h.root.update(cx, |root, cx| root.edit_profile(profile, cx));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("profile-editor-agent-note").is_some());
+    h.shutdown();
+}
+
+#[gpui::test]
+fn ftp_profile_uses_ftps_by_default_and_warns_about_plain_ftp(cx: &mut TestAppContext) {
+    use domain::{FtpOptions, FtpSecurity};
+
+    let (h, cx) = Harness::new(cx, "ftp-editor");
+    cx.simulate_resize(size(px(1200.0), px(1000.0)));
+    h.root
+        .update(cx, |root, cx| root.new_profile(Protocol::Ssh, None, cx));
+    cx.run_until_parked();
+    let editor = h
+        .root
+        .read_with(cx, |r, _| r.editor.clone())
+        .expect("editor open");
+    click_inside(cx, "proto-ftp");
+    let (port, security) = editor.read_with(cx, |e, cx| (e.port.read(cx).text().to_owned(), e.ftp_security));
+    assert_eq!(port, "21");
+    assert_eq!(security, FtpSecurity::ExplicitTls, "FTPS by default");
+    assert!(cx.debug_bounds("ftp-tls").is_some());
+    assert!(cx.debug_bounds("profile-editor-plain-ftp-warning").is_none());
+
+    click_inside(cx, "ftp-plain");
+    assert!(
+        cx.debug_bounds("profile-editor-plain-ftp-warning").is_some(),
+        "plain FTP shows its warning"
+    );
+    // GPUI keeps the debug bounds of earlier frames, so only the choice can
+    // be checked when going back to FTPS.
+    click_inside(cx, "ftp-tls");
+    assert_eq!(
+        editor.read_with(cx, |e, _| e.ftp_security),
+        FtpSecurity::ExplicitTls
+    );
+    click_inside(cx, "ftp-plain");
+    assert_eq!(editor.read_with(cx, |e, _| e.ftp_security), FtpSecurity::Plain);
+
+    editor.update(cx, |editor, cx| {
+        editor.name.update(cx, |i, cx| i.set_text("Files", cx));
+        editor.host.update(cx, |i, cx| i.set_text("127.0.0.1", cx));
+        editor.username.update(cx, |i, cx| i.set_text("anonymous", cx));
+        editor.start_dir.update(cx, |i, cx| i.set_text("/pub", cx));
+        editor
+            .secret
+            .update(cx, |i, cx| i.set_text("saved-test-secret", cx));
+    });
+    editor.update(cx, |editor, cx| editor.save(cx));
+    let (state, root) = (&h.state, &h.root);
+    wait_until(cx, "profile saved", |cx| {
+        state.read_with(cx, |s, _| s.catalog.profiles.len() == 1)
+            && root.read_with(cx, |r, _| r.editor.is_none())
+    });
+    let profile = h.state.read_with(cx, |s, _| s.catalog.profiles[0].clone());
+    assert_eq!(profile.port, 21);
+    assert_eq!(
+        profile.options,
+        ConnectionOptions::Ftp(FtpOptions {
+            security: FtpSecurity::Plain,
+            connect_timeout_secs: FtpOptions::default().connect_timeout_secs,
+            start_dir: Some("/pub".into()),
+        })
+    );
+    assert!(profile.has_saved_secret);
+    assert!(
+        h.credentials
+            .get(CredentialKey::password(profile.id))
+            .expect("get")
+            .is_some(),
+        "the FTP password is saved like other passwords"
+    );
+
+    // Reopened, a plain FTP profile is still shown as plain (with the
+    // warning) and keeps its start folder.
+    h.root.update(cx, |root, cx| root.edit_profile(profile, cx));
+    cx.run_until_parked();
+    let editor = h
+        .root
+        .read_with(cx, |r, _| r.editor.clone())
+        .expect("editor open");
+    let (security, start_dir) = editor.read_with(cx, |e, cx| {
+        (e.ftp_security, e.start_dir.read(cx).text().to_owned())
+    });
+    assert_eq!(security, FtpSecurity::Plain);
+    assert_eq!(start_dir, "/pub");
+    h.shutdown();
+}
+
+#[gpui::test]
+fn ftp_start_folder_must_be_absolute(cx: &mut TestAppContext) {
+    let (h, cx) = Harness::new(cx, "ftp-start-dir");
+    h.root
+        .update(cx, |root, cx| root.new_profile(Protocol::Ftp, None, cx));
+    cx.run_until_parked();
+    let editor = h
+        .root
+        .read_with(cx, |r, _| r.editor.clone())
+        .expect("editor open");
+    editor.update(cx, |editor, cx| {
+        editor.name.update(cx, |i, cx| i.set_text("Files", cx));
+        editor.host.update(cx, |i, cx| i.set_text("127.0.0.1", cx));
+        editor.username.update(cx, |i, cx| i.set_text("anonymous", cx));
+        editor.start_dir.update(cx, |i, cx| i.set_text("pub", cx));
+        editor.save(cx);
+    });
+    cx.run_until_parked();
+    let error = editor.read_with(cx, |e, _| e.error.clone()).expect("refused");
+    assert!(error.contains("absolute"), "{error}");
+    assert!(h.state.read_with(cx, |s, _| s.catalog.profiles.is_empty()));
+    h.shutdown();
+}
+
+#[gpui::test]
 fn connection_form_keeps_its_buttons_inside_in_a_short_window(cx: &mut TestAppContext) {
     let (h, cx) = Harness::new(cx, "form-height");
     h.root
@@ -1476,12 +1638,21 @@ fn open_mock_session(
     use session_manager::testing::{MockBehavior, MockFactory};
 
     let factory = MockFactory::new(MockBehavior::Echo);
-    let surface = match protocol {
-        Protocol::Ssh => factory.surface(),
-        Protocol::Rdp => SessionSurface::Frame {
-            frame: Arc::new(std::sync::Mutex::new(FrameBuffer::default())),
-            signal: Arc::new(RenderSignal::default()),
-        },
+    let (kind, surface) = match protocol {
+        Protocol::Ssh => (domain::SessionKind::Terminal, factory.surface()),
+        Protocol::Rdp => (
+            domain::SessionKind::Desktop,
+            SessionSurface::Frame {
+                frame: Arc::new(std::sync::Mutex::new(FrameBuffer::default())),
+                signal: Arc::new(RenderSignal::default()),
+            },
+        ),
+        Protocol::Ftp => (
+            domain::SessionKind::Files,
+            SessionSurface::Files {
+                files: protocol_api::FileSlot::new(),
+            },
+        ),
     };
     let session = {
         let _guard = h.runtime.enter();
@@ -1491,6 +1662,7 @@ fn open_mock_session(
                 profile_id: domain::ProfileId::new(),
                 title: "A remote computer with a long name".into(),
                 protocol,
+                kind,
                 surface,
                 factory: Arc::clone(&factory) as Arc<dyn EngineFactory>,
             })
@@ -1851,5 +2023,79 @@ fn a_remote_drag_ends_when_released_over_a_notice(cx: &mut TestAppContext) {
     cx.simulate_mouse_up(notice, gpui::MouseButton::Left, none);
     wait_until(cx, "button released", |_| buttons(&stats).len() == 2);
     assert_eq!(buttons(&stats), [(Button::Left, true), (Button::Left, false)]);
+    h.shutdown();
+}
+
+#[gpui::test]
+fn ftps_certificate_prompt_shows_the_problem_and_lists_the_trusted_host(cx: &mut TestAppContext) {
+    use application::{TrustDecision, TrustReason, TrustSubject};
+    use protocol_api::{TlsCertificate, TlsCertificateProblem, TrustOutcome};
+
+    let (h, cx) = Harness::new(cx, "ftps-trust");
+    cx.simulate_resize(size(px(1000.0), px(700.0)));
+    let verifier = h.services.trust_verifier();
+    let certificate = |fingerprint: &str| TlsCertificate {
+        host: "ftp.example.test".into(),
+        port: 21,
+        protocol: Protocol::Ftp,
+        common_name: "ftp.example.test".into(),
+        subject: "CN=ftp.example.test".into(),
+        issuer: "CN=Example Test CA".into(),
+        fingerprint: fingerprint.into(),
+        problem: TlsCertificateProblem::UnknownIssuer,
+        name_mismatch: false,
+    };
+    let state = h.state.clone();
+    let ask = |fingerprint: &str, decision: TrustDecision, cx: &mut VisualTestContext| {
+        let task = h
+            .runtime
+            .spawn(verifier.verify_tls_certificate(SessionId::new(), certificate(fingerprint)));
+        wait_until(cx, "certificate prompt", |cx| {
+            state.read_with(cx, |s, _| !s.prompts.is_empty())
+        });
+        // The prompt is drawn while it waits for the answer.
+        cx.run_until_parked();
+        let prompt = state.read_with(cx, |s, _| s.prompts[0].clone());
+        assert!(matches!(prompt.subject, TrustSubject::TlsCertificate(_)));
+        let content = crate::root::prompt_content(&prompt);
+        state.update(cx, |s, cx| s.answer_prompt(decision, cx));
+        let outcome = h.runtime.block_on(task).expect("join");
+        (prompt.reason, content, outcome)
+    };
+
+    let (reason, (title, lines, changed), outcome) = ask("SHA256:aa", TrustDecision::AcceptAndRemember, cx);
+    assert!(matches!(reason, TrustReason::Unknown { .. }));
+    assert_eq!(title, "Untrusted FTPS certificate");
+    assert!(!changed);
+    assert!(lines.iter().any(|l| l == "Fingerprint: SHA256:aa"));
+    assert!(lines.iter().any(|l| l.contains("unknown or untrusted authority")));
+    assert_eq!(outcome, TrustOutcome::Trusted);
+
+    let (reason, (title, lines, changed), outcome) = ask("SHA256:bb", TrustDecision::Reject, cx);
+    assert!(matches!(reason, TrustReason::Changed { .. }));
+    assert_eq!(title, "FTPS certificate changed");
+    assert!(changed);
+    assert!(lines.iter().any(|l| l == "Previously trusted: SHA256:aa"));
+    assert_eq!(outcome, TrustOutcome::Changed);
+
+    // The remembered certificate is listed with the other known hosts.
+    h.root.update(cx, |root, cx| root.open_known_hosts(cx));
+    let root = h.root.clone();
+    wait_until(cx, "known hosts loaded", |cx| {
+        root.read_with(cx, |r, _| matches!(&r.dialog, Some(Dialog::KnownHosts(Some(_)))))
+    });
+    let hosts = root.read_with(cx, |r, _| match &r.dialog {
+        Some(Dialog::KnownHosts(Some(hosts))) => hosts.clone(),
+        _ => Vec::new(),
+    });
+    assert_eq!(hosts.len(), 1);
+    assert_eq!(
+        (
+            hosts[0].protocol,
+            hosts[0].key_type.as_str(),
+            hosts[0].fingerprint.as_str()
+        ),
+        (Protocol::Ftp, "x509", "SHA256:aa")
+    );
     h.shutdown();
 }

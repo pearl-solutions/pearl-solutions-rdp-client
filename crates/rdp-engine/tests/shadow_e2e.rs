@@ -14,7 +14,8 @@ use std::time::Duration;
 use domain::{FailureKind, RdpSecurityMode, SecretString, SessionId, SessionStatus};
 use protocol_api::{
     BoxFuture, ClipboardText, EngineCommand, EngineContext, EngineEvent, FileNotice, FrameBuffer,
-    RdpCertificate, RdpInput, RenderSignal, SessionEngine, SshHostKey, TrustOutcome, TrustVerifier,
+    RdpCertificate, RdpInput, RenderSignal, SessionEngine, SshHostKey, TlsCertificate, TrustOutcome,
+    TrustVerifier,
 };
 use rdp_engine::{RdpChannelOptions, RdpConnectRequest, RdpEngine};
 use tokio::sync::mpsc;
@@ -64,6 +65,10 @@ impl TrustVerifier for Verifier {
             TrustOutcome::Rejected
         };
         Box::pin(async move { outcome })
+    }
+
+    fn verify_tls_certificate(&self, _: SessionId, _: TlsCertificate) -> BoxFuture<'static, TrustOutcome> {
+        Box::pin(async { TrustOutcome::Rejected })
     }
 }
 
@@ -349,6 +354,13 @@ async fn cancel_during_connect_releases_resources() {
             &self,
             _: SessionId,
             _: RdpCertificate,
+        ) -> BoxFuture<'static, TrustOutcome> {
+            Box::pin(std::future::pending())
+        }
+        fn verify_tls_certificate(
+            &self,
+            _: SessionId,
+            _: TlsCertificate,
         ) -> BoxFuture<'static, TrustOutcome> {
             Box::pin(std::future::pending())
         }

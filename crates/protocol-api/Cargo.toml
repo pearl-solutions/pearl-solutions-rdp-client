@@ -13,5 +13,9 @@ name = "protocol_api"
 [dependencies]
 domain.workspace = true
 terminal-engine.workspace = true
-tokio = { workspace = true }
+tokio = { workspace = true, features = ["fs"] }
 tokio-util.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

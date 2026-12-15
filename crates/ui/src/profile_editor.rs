@@ -4,8 +4,8 @@ use std::path::PathBuf;
 
 use application::SecretUpdate;
 use domain::{
-    ConnectionGroup, ConnectionOptions, ConnectionProfile, GroupId, ProfileDraft, ProfileId, Protocol,
-    RdpOptions, RdpSecurityMode, SecretString, SshAuthMethod, SshOptions,
+    ConnectionGroup, ConnectionOptions, ConnectionProfile, FtpOptions, FtpSecurity, GroupId, ProfileDraft,
+    ProfileId, Protocol, RdpOptions, RdpSecurityMode, SecretString, SshAuthMethod, SshOptions,
 };
 use gpui::{
     App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, KeyDownEvent,
@@ -27,7 +27,21 @@ pub enum EditorEvent {
 enum AuthChoice {
     Password,
     Key,
+    /// Keys of the local SSH agent: no secret is asked or saved (ADR 0020).
+    Agent,
 }
+
+/// Shown instead of the secret field for SSH agent authentication.
+const AGENT_NOTE: &str = "Keys are offered by the running SSH agent (SSH_AUTH_SOCK, the Windows \
+     OpenSSH agent or Pageant); nothing is saved. Agent forwarding is never enabled.";
+
+/// Shown under the FTP security chips while plain FTP is selected (ADR 0022).
+pub(crate) const PLAIN_FTP_WARNING: &str = "Plain FTP is not encrypted: the user name, the password \
+     and the files travel in clear text. Anyone on the network path can read or change them. Use it \
+     only when the server offers no FTPS.";
+/// Shown under the FTP security chips while FTPS is selected.
+const FTPS_NOTE: &str = "The server's certificate is always verified. If the server refuses TLS, the \
+     connection fails: it never falls back to plain FTP.";
 
 /// Opt-in RDP channels shown as checkboxes (all off unless the user ticks
 /// them, ADR 0012).
@@ -79,9 +93,10 @@ pub struct ProfileEditor {
     auth: AuthChoice,
     security: RdpSecurityMode,
     rdp_channels: RdpChannelChoice,
+    pub(crate) ftp_security: FtpSecurity,
     forget_secret: bool,
     confirm_delete: bool,
-    error: Option<String>,
+    pub(crate) error: Option<String>,
     saving: bool,
     pub(crate) name: Entity<TextInput>,
     pub(crate) host: Entity<TextInput>,
@@ -98,6 +113,7 @@ pub struct ProfileEditor {
     width: Entity<TextInput>,
     height: Entity<TextInput>,
     domain: Entity<TextInput>,
+    pub(crate) start_dir: Entity<TextInput>,
     /// Receives Escape when no field has the focus.
     focus_handle: FocusHandle,
     /// The name field takes the focus at the first render.
@@ -145,13 +161,15 @@ impl ProfileEditor {
             .and_then(|id| state.read(cx).catalog.groups.iter().find(|g| g.id == id))
             .map(|g| g.name.clone())
             .unwrap_or_default();
-        let (ssh, rdp) = match &draft.options {
-            ConnectionOptions::Ssh(o) => (o.clone(), RdpOptions::default()),
-            ConnectionOptions::Rdp(o) => (SshOptions::default(), o.clone()),
+        let (ssh, rdp, ftp) = match &draft.options {
+            ConnectionOptions::Ssh(o) => (o.clone(), RdpOptions::default(), FtpOptions::default()),
+            ConnectionOptions::Rdp(o) => (SshOptions::default(), o.clone(), FtpOptions::default()),
+            ConnectionOptions::Ftp(o) => (SshOptions::default(), RdpOptions::default(), o.clone()),
         };
         let (auth, key_path) = match &ssh.auth {
             SshAuthMethod::Password => (AuthChoice::Password, String::new()),
             SshAuthMethod::PublicKey { key_path } => (AuthChoice::Key, key_path.display().to_string()),
+            SshAuthMethod::Agent => (AuthChoice::Agent, String::new()),
         };
         let mut editor = Self {
             name: input(cx, "Display name", draft.name.clone()),
@@ -170,18 +188,25 @@ impl ProfileEditor {
                 match protocol {
                     Protocol::Ssh => ssh.connect_timeout_secs.to_string(),
                     Protocol::Rdp => rdp.connect_timeout_secs.to_string(),
+                    Protocol::Ftp => ftp.connect_timeout_secs.to_string(),
                 },
             ),
             keepalive: input(cx, "Seconds (0 = off)", ssh.keepalive_interval_secs.to_string()),
             width: input(cx, "Width", rdp.width.to_string()),
             height: input(cx, "Height", rdp.height.to_string()),
             domain: input(cx, "Domain (optional)", rdp.domain.clone().unwrap_or_default()),
+            start_dir: input(
+                cx,
+                "/ (optional, the server's folder when empty)",
+                ftp.start_dir.clone().unwrap_or_default(),
+            ),
             state,
             editing,
             protocol,
             auth,
             security: rdp.security,
             rdp_channels: RdpChannelChoice::from_options(&rdp),
+            ftp_security: ftp.security,
             forget_secret: false,
             confirm_delete: false,
             error: None,
@@ -206,6 +231,7 @@ impl ProfileEditor {
             &editor.width,
             &editor.height,
             &editor.domain,
+            &editor.start_dir,
         ]
         .map(Entity::clone);
         editor._submits = fields
@@ -238,6 +264,7 @@ impl ProfileEditor {
                     AuthChoice::Key => SshAuthMethod::PublicKey {
                         key_path: PathBuf::from(self.text(&self.key_path, cx)),
                     },
+                    AuthChoice::Agent => SshAuthMethod::Agent,
                 },
                 connect_timeout_secs: self.number(&self.timeout, "The timeout", cx)?,
                 keepalive_interval_secs: self.number(&self.keepalive, "The keepalive interval", cx)?,
@@ -256,6 +283,11 @@ impl ProfileEditor {
                 self.rdp_channels.apply(&mut rdp);
                 ConnectionOptions::Rdp(rdp)
             }
+            Protocol::Ftp => ConnectionOptions::Ftp(FtpOptions {
+                security: self.ftp_security,
+                connect_timeout_secs: self.number(&self.timeout, "The timeout", cx)?,
+                start_dir: Some(self.text(&self.start_dir, cx)).filter(|d| !d.is_empty()),
+            }),
         };
         let draft = ProfileDraft {
             name: self.text(&self.name, cx),
@@ -310,7 +342,16 @@ impl ProfileEditor {
             }
         };
         let typed_secret = self.secret.read(cx).text().to_owned();
-        let secret = if !typed_secret.is_empty() {
+        let has_saved = self.editing.as_ref().is_some_and(|p| p.has_saved_secret);
+        let secret = if self.uses_agent() {
+            // The agent signs: a secret typed before switching to it is
+            // dropped, and one left from a former login is forgotten.
+            if has_saved {
+                SecretUpdate::Clear
+            } else {
+                SecretUpdate::Keep
+            }
+        } else if !typed_secret.is_empty() {
             SecretUpdate::Set(SecretString::new(typed_secret))
         } else if self.forget_secret {
             SecretUpdate::Clear
@@ -387,7 +428,7 @@ impl ProfileEditor {
         });
     }
 
-    fn set_protocol(&mut self, protocol: Protocol, cx: &mut Context<Self>) {
+    pub(crate) fn set_protocol(&mut self, protocol: Protocol, cx: &mut Context<Self>) {
         if self.protocol == protocol || self.editing.is_some() {
             return;
         }
@@ -397,10 +438,18 @@ impl ProfileEditor {
         let timeout = match protocol {
             Protocol::Ssh => SshOptions::default().connect_timeout_secs,
             Protocol::Rdp => RdpOptions::default().connect_timeout_secs,
+            Protocol::Ftp => FtpOptions::default().connect_timeout_secs,
         };
         self.timeout
             .update(cx, |i, cx| i.set_text(timeout.to_string(), cx));
         cx.notify();
+    }
+}
+
+impl ProfileEditor {
+    /// Whether the profile authenticates with the SSH agent (no secret).
+    fn uses_agent(&self) -> bool {
+        self.protocol == Protocol::Ssh && self.auth == AuthChoice::Agent
     }
 }
 
@@ -503,6 +552,11 @@ impl Render for ProfileEditor {
                     .child(
                         chip("proto-rdp", "RDP", self.protocol == Protocol::Rdp)
                             .on_click(cx.listener(|this, _, _, cx| this.set_protocol(Protocol::Rdp, cx))),
+                    )
+                    .child(
+                        chip("proto-ftp", "FTP", self.protocol == Protocol::Ftp)
+                            .debug_selector(|| "proto-ftp".into())
+                            .on_click(cx.listener(|this, _, _, cx| this.set_protocol(Protocol::Ftp, cx))),
                     ),
             );
         }
@@ -540,6 +594,14 @@ impl Render for ProfileEditor {
                                     cx.notify();
                                 }),
                             ),
+                        )
+                        .child(
+                            chip("auth-agent", "SSH agent", self.auth == AuthChoice::Agent)
+                                .debug_selector(|| "auth-agent".into())
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.auth = AuthChoice::Agent;
+                                    cx.notify();
+                                })),
                         ),
                 );
                 if self.auth == AuthChoice::Key {
@@ -672,12 +734,75 @@ impl Render for ProfileEditor {
                             .child("Drive, printer, smart-card and port redirection are not available."),
                     );
             }
+            Protocol::Ftp => {
+                let plain = self.ftp_security == FtpSecurity::Plain;
+                form = form.child(section("Security")).child(
+                    row()
+                        .child(
+                            chip("ftp-tls", "FTPS (explicit TLS)", !plain)
+                                .debug_selector(|| "ftp-tls".into())
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.ftp_security = FtpSecurity::ExplicitTls;
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            chip("ftp-plain", "Plain FTP (unencrypted)", plain)
+                                .debug_selector(|| "ftp-plain".into())
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.ftp_security = FtpSecurity::Plain;
+                                    cx.notify();
+                                })),
+                        ),
+                );
+                form = if plain {
+                    form.child(
+                        div()
+                            .debug_selector(|| "profile-editor-plain-ftp-warning".into())
+                            .px_3()
+                            .py_2()
+                            .rounded_md()
+                            .bg(theme::danger_soft())
+                            .border_1()
+                            .border_color(theme::danger())
+                            .text_sm()
+                            .text_color(theme::text())
+                            .child(PLAIN_FTP_WARNING),
+                    )
+                } else {
+                    form.child(div().text_xs().text_color(theme::muted()).child(FTPS_NOTE))
+                };
+                form = form.child(section("Folder and network")).child(
+                    row()
+                        .child(
+                            div()
+                                .flex_1()
+                                .child(field("Start folder", self.start_dir.clone())),
+                        )
+                        .child(
+                            div()
+                                .w(px(160.0))
+                                .child(field("Connect timeout (s)", self.timeout.clone())),
+                        ),
+                );
+            }
         }
 
-        form = form
-            .child(section("Secret"))
-            .child(field(secret_label, self.secret.clone()));
-        if has_saved {
+        if self.uses_agent() {
+            form = form.child(
+                div()
+                    .debug_selector(|| "profile-editor-agent-note".into())
+                    .text_xs()
+                    .text_center()
+                    .text_color(theme::muted())
+                    .child(AGENT_NOTE),
+            );
+        } else {
+            form = form
+                .child(section("Secret"))
+                .child(field(secret_label, self.secret.clone()));
+        }
+        if has_saved && !self.uses_agent() {
             form = form.child(
                 checkbox("forget-secret", "Forget the saved secret", self.forget_secret).on_click(
                     cx.listener(|this, _, _, cx| {
@@ -804,6 +929,7 @@ mod tests {
             RDP_AUDIO_NOTE,
             RDP_CLIPBOARD_NOTE,
             RDP_FILES_NOTE,
+            FTPS_NOTE,
         ] {
             assert!(!note.contains('\n'));
             assert!(note.len() < 200, "{note}");

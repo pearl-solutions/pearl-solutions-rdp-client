@@ -8,11 +8,12 @@
 
 ---
 
-## Implementation status (2026-12-01)
+## Implementation status (2026-12-15)
 
 The V1 scope below is implemented in the workspace described in `README.md`
 and `docs/ARCHITECTURE.md`. Decisions taken during implementation are recorded
-in `docs/decisions/` (ADR 0001–0014). Summary:
+in `docs/decisions/` (ADR 0001–0022, index in `docs/decisions/README.md`).
+Summary:
 
 - **Done and tested (Linux x86_64):** domain model and session state machine,
   Session Manager (one supervisor per session, bounded queues, explicit
@@ -35,6 +36,23 @@ in `docs/decisions/` (ADR 0001–0014). Summary:
   version builds the Windows, Linux and macOS portable archives and creates
   a draft GitHub release with SHA-256 sums; publishing stays a manual step.
   Not exercised yet (first run planned with the next feature).
+- **Later decisions (ADR 0017–0019):** RDP sharing options on for new
+  profiles, update check and one-click install from GitHub Releases, remote
+  mouse cursor.
+- **SSH agent (ADR 0020, phase 6):** SSH profiles can authenticate through
+  the local agent (Unix socket, Windows OpenSSH pipe, Pageant); the agent
+  signs, at most 5 keys are tried, and it is never forwarded. Tested against
+  an in-process agent; Pageant and the Windows pipe not yet tested on
+  Windows.
+- **File explorer (ADR 0021, phase 6 "gestion avancée SFTP"):** a two-pane
+  explorer in its own tab, as its own `Files` session (SFTP over SSH, or
+  FTP), with a bounded transfer queue, folder transfers with limits and no
+  overwrite. The SFTP side panel of SSH terminals is kept.
+- **FTP/FTPS (ADR 0022):** FTP is no longer out of the initial scope (§1.2)
+  by owner decision: a new `ftp-engine` crate, FTPS (explicit TLS) by
+  default with certificate trust decisions, plain FTP only behind a
+  warning, passive mode only. Storage schema 3 adds the `ftp` protocol.
+  Tested against an in-process test server only.
 - **Phase gates:** session survival across tab switch/move/detach/window close
   is covered by `application::workspace` tests; SSH integration tests run
   against an in-process server; RDP end-to-end tests run against a local
@@ -44,8 +62,8 @@ in `docs/decisions/` (ADR 0001–0014). Summary:
   (debug build verified, see `README.md`), installers and signing (§12), RDP
   device redirections (audio playback, GFX and file copy-paste exist since
   ADR 0012/0013, on for new profiles since ADR 0017, not yet verified on a
-  real server), RD Gateway, SSH agent
-  and tunnels (phase 6), RDP process isolation (ADR 0003), performance
+  real server), RD Gateway, jump hosts
+  and tunnels (phase 6), FTP/FTPS against real servers, RDP process isolation (ADR 0003), performance
   benchmarks on reference machines (§7.3), on-screen rendering on a physical
   Linux display.
 
@@ -79,7 +97,7 @@ Construire une application native qui permet de :
 - synchronisation cloud des identifiants ;
 - exécution de commandes à distance sans action explicite ;
 - prise de contrôle furtive ;
-- VNC, Telnet, FTP et protocoles propriétaires non spécifiés ;
+- VNC, Telnet et protocoles propriétaires non spécifiés (FTP/FTPS a été ajouté depuis, ADR 0022) ;
 - enregistrement vidéo des sessions ;
 - gestion multi-utilisateur ou collaboration en temps réel.
 

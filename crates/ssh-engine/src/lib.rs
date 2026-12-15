@@ -1,6 +1,12 @@
 //! SSH engine: transport, host key verification, authentication and an
 //! interactive PTY shell, built on `russh`.
 //!
+//! The engine has two modes. [`SshEngine::new`] opens a PTY shell (a
+//! terminal session). [`SshEngine::files`] opens no PTY and no shell: once
+//! authenticated it starts the `sftp` subsystem and publishes the SFTP
+//! client in a [`FileSlot`] (a files session, ADR 0021). Both verify the
+//! host key and authenticate the same way.
+//!
 //! Security properties:
 //! * The server host key is always submitted to a [`TrustVerifier`]; there
 //!   is no "accept everything" mode. Waiting for the user's answer does not
@@ -12,27 +18,37 @@
 //!   (Unix) or larger than [`MAX_KEY_FILE_BYTES`].
 //! * Secrets are held in [`SecretString`]s and never logged. Host names and
 //!   user names are not logged either; logs only carry the session id.
+//! * Agent authentication ([`SshAuth::Agent`]) lets the local agent sign;
+//!   the agent is never forwarded and agent-forward channels opened by the
+//!   server are rejected.
 
+mod agent;
 mod errors;
 
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, PoisonError};
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 use domain::{FailureKind, SecretString, SessionFailure, SessionId, SessionStatus};
 use protocol_api::{
-    BoxFuture, ByteStream, ChannelOpener, EngineCommand, EngineContext, EngineEvent, RenderSignal,
+    BoxFuture, ByteStream, ChannelOpener, EngineCommand, EngineContext, EngineEvent, FileSlot, RenderSignal,
     SessionEngine, SharedTerminal, SshHostKey, TrustOutcome, TrustVerifier,
 };
 use russh::client::{self, Handle};
 use russh::keys::{Algorithm, EcdsaCurve, HashAlg, PrivateKeyWithHashAlg, PublicKeyOrCertificate};
 use russh::{ChannelMsg, Disconnect, Preferred};
+use sftp_engine::SftpClient;
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpStream;
 use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
 
+pub use agent::{AGENT_MIN_BUDGET, AgentConnection, AgentConnector, MAX_AGENT_IDENTITIES, SystemAgent};
 pub use errors::map_russh_error;
 
 /// Maximum size of a private key file.
@@ -57,6 +73,9 @@ pub enum SshAuth {
         /// Passphrase, if the key is encrypted.
         passphrase: Option<SecretString>,
     },
+    /// Keys held by the local SSH agent (see [`AgentConnector`]). No agent
+    /// forwarding.
+    Agent,
 }
 
 impl std::fmt::Debug for SshAuth {
@@ -64,6 +83,7 @@ impl std::fmt::Debug for SshAuth {
         match self {
             SshAuth::Password(_) => f.write_str("SshAuth::Password([REDACTED])"),
             SshAuth::PrivateKey { .. } => f.write_str("SshAuth::PrivateKey([REDACTED])"),
+            SshAuth::Agent => f.write_str("SshAuth::Agent"),
         }
     }
 }
@@ -80,10 +100,11 @@ pub struct SshConnectRequest {
     /// Authentication.
     pub auth: SshAuth,
     /// Timeout for resolution, TCP connect, handshake and authentication.
+    /// Agent authentication gets at least [`AGENT_MIN_BUDGET`].
     pub connect_timeout: Duration,
     /// Keepalive interval (`None` disables keepalives).
     pub keepalive_interval: Option<Duration>,
-    /// `TERM` value for the PTY.
+    /// `TERM` value for the PTY (unused by files sessions).
     pub term: String,
 }
 
@@ -116,30 +137,84 @@ impl ChannelOpener for SshChannels {
         let handle = self.get();
         Box::pin(async move {
             let handle = handle.ok_or_else(|| "the session is not connected".to_owned())?;
-            let open = async move {
-                let mut channel = handle
-                    .channel_open_session()
-                    .await
-                    .map_err(|e| map_russh_error(&e).message)?;
-                channel
-                    .request_subsystem(true, name)
-                    .await
-                    .map_err(|e| map_russh_error(&e).message)?;
-                loop {
-                    match channel.wait().await {
-                        Some(ChannelMsg::Success) => break,
-                        Some(ChannelMsg::Failure) | None | Some(ChannelMsg::Close) => {
-                            return Err(format!("the server refused the {name} subsystem"));
-                        }
-                        Some(_) => {}
-                    }
-                }
-                Ok(Box::new(channel.into_stream()) as Box<dyn ByteStream>)
-            };
-            tokio::time::timeout(SUBSYSTEM_TIMEOUT, open)
-                .await
-                .map_err(|_| format!("the server did not answer the {name} subsystem request"))?
+            open_subsystem_on(&handle, name).await
         })
+    }
+}
+
+/// Opens a session channel on `handle` and starts the subsystem `name`
+/// (bounded by [`SUBSYSTEM_TIMEOUT`]).
+async fn open_subsystem_on(handle: &ClientHandle, name: &'static str) -> Result<Box<dyn ByteStream>, String> {
+    let open = async move {
+        let mut channel = handle
+            .channel_open_session()
+            .await
+            .map_err(|e| map_russh_error(&e).message)?;
+        channel
+            .request_subsystem(true, name)
+            .await
+            .map_err(|e| map_russh_error(&e).message)?;
+        loop {
+            match channel.wait().await {
+                Some(ChannelMsg::Success) => break,
+                Some(ChannelMsg::Failure) | None | Some(ChannelMsg::Close) => {
+                    return Err(format!("the server refused the {name} subsystem"));
+                }
+                Some(_) => {}
+            }
+        }
+        Ok(Box::new(channel.into_stream()) as Box<dyn ByteStream>)
+    };
+    tokio::time::timeout(SUBSYSTEM_TIMEOUT, open)
+        .await
+        .map_err(|_| format!("the server did not answer the {name} subsystem request"))?
+}
+
+/// A byte stream that cancels `closed` when it reaches its end or fails,
+/// so a files session notices that its SFTP channel is gone.
+struct WatchedStream {
+    inner: Box<dyn ByteStream>,
+    closed: CancellationToken,
+}
+
+impl AsyncRead for WatchedStream {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        let before = buf.filled().len();
+        let polled = Pin::new(&mut self.inner).poll_read(cx, buf);
+        match &polled {
+            Poll::Ready(Ok(())) if buf.filled().len() == before && buf.remaining() > 0 => {
+                self.closed.cancel()
+            }
+            Poll::Ready(Err(_)) => self.closed.cancel(),
+            _ => {}
+        }
+        polled
+    }
+}
+
+impl AsyncWrite for WatchedStream {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        let polled = Pin::new(&mut self.inner).poll_write(cx, buf);
+        if matches!(polled, Poll::Ready(Err(_))) {
+            self.closed.cancel();
+        }
+        polled
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.inner).poll_shutdown(cx)
     }
 }
 
@@ -151,6 +226,16 @@ pub struct ClientHandler {
     port: u16,
     outcome: Arc<StdMutex<Option<TrustOutcome>>>,
     prompting: Arc<AtomicBool>,
+    /// Cancelled when the connection task ends (the handler is dropped
+    /// with it), whatever the reason: remote disconnect, network error or
+    /// keepalive failure.
+    closed: CancellationToken,
+}
+
+impl Drop for ClientHandler {
+    fn drop(&mut self) {
+        self.closed.cancel();
+    }
 }
 
 impl client::Handler for ClientHandler {
@@ -177,6 +262,21 @@ impl client::Handler for ClientHandler {
         self.prompting.store(false, Ordering::SeqCst);
         *self.outcome.lock().unwrap_or_else(PoisonError::into_inner) = Some(outcome);
         Ok(outcome == TrustOutcome::Trusted)
+    }
+
+    /// The engine never requests agent forwarding: an agent channel opened
+    /// by the server is refused (russh's default would accept it).
+    async fn server_channel_open_agent_forward(
+        &mut self,
+        _channel: russh::Channel<client::Msg>,
+        reply: client::ChannelOpenHandle,
+        _session: &mut client::Session,
+    ) -> Result<(), Self::Error> {
+        warn!(session = %self.session_id, "the server opened an agent forwarding channel; refused");
+        reply
+            .reject(russh::ChannelOpenFailure::AdministrativelyProhibited)
+            .await;
+        Ok(())
     }
 }
 
@@ -205,17 +305,28 @@ fn preferred_algorithms() -> Preferred {
     }
 }
 
+/// What the engine opens once authenticated.
+enum Mode {
+    /// A PTY and a login shell (terminal session).
+    Shell {
+        terminal: SharedTerminal,
+        signal: Arc<RenderSignal>,
+        channels: Arc<SshChannels>,
+    },
+    /// The `sftp` subsystem only (files session).
+    Files { slot: Arc<FileSlot> },
+}
+
 /// The SSH engine for one connection attempt.
 pub struct SshEngine {
     request: SshConnectRequest,
-    terminal: SharedTerminal,
-    signal: Arc<RenderSignal>,
     verifier: Arc<dyn TrustVerifier>,
-    channels: Arc<SshChannels>,
+    agent: Arc<dyn AgentConnector>,
+    mode: Mode,
 }
 
 impl SshEngine {
-    /// Creates an engine.
+    /// Creates a terminal engine (PTY and login shell).
     pub fn new(
         request: SshConnectRequest,
         terminal: SharedTerminal,
@@ -225,24 +336,58 @@ impl SshEngine {
     ) -> Self {
         Self {
             request,
-            terminal,
-            signal,
             verifier,
-            channels,
+            agent: Arc::new(SystemAgent),
+            mode: Mode::Shell {
+                terminal,
+                signal,
+                channels,
+            },
         }
+    }
+
+    /// Creates a files engine: no PTY and no shell. Once authenticated it
+    /// opens the `sftp` subsystem, publishes the client in `slot` and
+    /// reports `Connected`; it reports `Disconnected` when the connection
+    /// or the SFTP channel ends (never reconnecting by itself) and clears
+    /// the slot whenever it stops.
+    pub fn files(request: SshConnectRequest, verifier: Arc<dyn TrustVerifier>, slot: Arc<FileSlot>) -> Self {
+        Self {
+            request,
+            verifier,
+            agent: Arc::new(SystemAgent),
+            mode: Mode::Files { slot },
+        }
+    }
+
+    /// Replaces the agent used by [`SshAuth::Agent`] (the user's session
+    /// agent, [`SystemAgent`], by default).
+    #[must_use]
+    pub fn with_agent_connector(mut self, agent: Arc<dyn AgentConnector>) -> Self {
+        self.agent = agent;
+        self
     }
 }
 
 impl SessionEngine for SshEngine {
     fn run(self: Box<Self>, mut ctx: EngineContext) -> BoxFuture<'static, ()> {
         Box::pin(async move {
-            let channels = Arc::clone(&self.channels);
+            let release: Box<dyn FnOnce() + Send> = match &self.mode {
+                Mode::Shell { channels, .. } => {
+                    let channels = Arc::clone(channels);
+                    Box::new(move || channels.set(None))
+                }
+                Mode::Files { slot } => {
+                    let slot = Arc::clone(slot);
+                    Box::new(move || slot.clear())
+                }
+            };
             let cancel = ctx.cancel.clone();
             tokio::select! {
                 () = cancel.cancelled() => debug!(session = %ctx.session_id, "ssh engine cancelled"),
                 () = run_session(*self, &mut ctx) => {}
             }
-            channels.set(None);
+            release();
         })
     }
 }
@@ -334,6 +479,7 @@ async fn run_session(engine: SshEngine, ctx: &mut EngineContext) {
     });
     let outcome = Arc::new(StdMutex::new(None));
     let prompting = Arc::new(AtomicBool::new(false));
+    let closed = CancellationToken::new();
     let handler = ClientHandler {
         verifier: Arc::clone(&engine.verifier),
         session_id: ctx.session_id,
@@ -341,6 +487,7 @@ async fn run_session(engine: SshEngine, ctx: &mut EngineContext) {
         port: request.port,
         outcome: Arc::clone(&outcome),
         prompting: Arc::clone(&prompting),
+        closed: closed.clone(),
     };
     let handshake = with_pausable_timeout(
         timeout,
@@ -374,7 +521,8 @@ async fn run_session(engine: SshEngine, ctx: &mut EngineContext) {
     if !ctx.status(SessionStatus::Authenticating).await {
         return;
     }
-    match tokio::time::timeout(timeout, authenticate(&mut handle, request)).await {
+    let auth = authenticate(&mut handle, request, engine.agent.as_ref());
+    match tokio::time::timeout(auth_budget(request), auth).await {
         Ok(Ok(())) => {}
         Ok(Err(status)) => {
             ctx.status(status).await;
@@ -382,20 +530,42 @@ async fn run_session(engine: SshEngine, ctx: &mut EngineContext) {
             return;
         }
         Err(_) => {
-            ctx.status(failure(FailureKind::Timeout, "authentication timed out"))
-                .await;
+            let message = match request.auth {
+                SshAuth::Agent => {
+                    "authentication timed out (the SSH agent may be waiting for a confirmation)"
+                }
+                SshAuth::Password(_) | SshAuth::PrivateKey { .. } => "authentication timed out",
+            };
+            ctx.status(failure(FailureKind::Timeout, message)).await;
             disconnect(&handle).await;
             return;
         }
     }
 
-    // 5. PTY and shell.
+    // 5. PTY and shell, or the SFTP subsystem.
     let handle = Arc::new(handle);
-    let (cols, rows) = engine
-        .terminal
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .size();
+    match &engine.mode {
+        Mode::Shell {
+            terminal,
+            signal,
+            channels,
+        } => run_shell(request, terminal, signal, channels, ctx, handle).await,
+        Mode::Files { slot } => run_files(timeout, slot, ctx, handle, closed).await,
+    }
+}
+
+/// Terminal session: opens the PTY and the shell, then relays input and
+/// output until the session ends.
+async fn run_shell(
+    request: &SshConnectRequest,
+    terminal: &SharedTerminal,
+    signal: &RenderSignal,
+    channels: &SshChannels,
+    ctx: &mut EngineContext,
+    handle: Arc<ClientHandle>,
+) {
+    let timeout = request.connect_timeout;
+    let (cols, rows) = terminal.lock().unwrap_or_else(PoisonError::into_inner).size();
     let channel = match tokio::time::timeout(timeout, open_shell(&handle, &request.term, cols, rows)).await {
         Ok(Ok(channel)) => channel,
         Ok(Err(status)) => {
@@ -410,23 +580,99 @@ async fn run_session(engine: SshEngine, ctx: &mut EngineContext) {
             return;
         }
     };
-    engine.channels.set(Some(Arc::clone(&handle)));
+    channels.set(Some(Arc::clone(&handle)));
     if !ctx.status(SessionStatus::Connected).await {
+        channels.set(None);
         disconnect(&handle).await;
         return;
     }
     info!(session = %ctx.session_id, "ssh session connected");
 
     // 6. Interactive loop.
-    let ended_by_remote = interactive_loop(&engine, ctx, channel).await;
-    engine.channels.set(None);
+    let ended_by_remote = interactive_loop(terminal, signal, ctx, channel).await;
+    channels.set(None);
     disconnect(&handle).await;
     if ended_by_remote {
         ctx.status(SessionStatus::Disconnected).await;
     }
 }
 
-async fn authenticate(handle: &mut ClientHandle, request: &SshConnectRequest) -> Result<(), SessionStatus> {
+/// Files session: opens the `sftp` subsystem (no PTY, no shell), publishes
+/// the client, then waits until the connection or the SFTP channel ends.
+/// `closed` is cancelled when the SSH connection task ends.
+async fn run_files(
+    timeout: Duration,
+    slot: &FileSlot,
+    ctx: &mut EngineContext,
+    handle: Arc<ClientHandle>,
+    closed: CancellationToken,
+) {
+    let open = async {
+        let stream = open_subsystem_on(&handle, "sftp")
+            .await
+            .map_err(|message| failure(FailureKind::Protocol, &message))?;
+        let watched = WatchedStream {
+            inner: stream,
+            closed: closed.clone(),
+        };
+        SftpClient::connect(Box::new(watched))
+            .await
+            .map_err(|err| failure(FailureKind::Protocol, &err.to_string()))
+    };
+    let client = match tokio::time::timeout(timeout.max(SUBSYSTEM_TIMEOUT), open).await {
+        Ok(Ok(client)) => client,
+        Ok(Err(status)) => {
+            ctx.status(status).await;
+            disconnect(&handle).await;
+            return;
+        }
+        Err(_) => {
+            ctx.status(failure(FailureKind::Timeout, "starting SFTP timed out"))
+                .await;
+            disconnect(&handle).await;
+            return;
+        }
+    };
+    slot.set(Arc::new(client));
+    if !ctx.status(SessionStatus::Connected).await {
+        slot.clear();
+        disconnect(&handle).await;
+        return;
+    }
+    info!(session = %ctx.session_id, "ssh files session connected");
+
+    // Files sessions take no engine command: views use the slot. Commands
+    // are drained so that senders never wait.
+    let mut commands_open = true;
+    loop {
+        tokio::select! {
+            () = closed.cancelled() => break,
+            command = ctx.commands.recv(), if commands_open => {
+                if command.is_none() {
+                    commands_open = false;
+                }
+            }
+        }
+    }
+    slot.clear();
+    disconnect(&handle).await;
+    debug!(session = %ctx.session_id, "ssh files session ended by the remote side");
+    ctx.status(SessionStatus::Disconnected).await;
+}
+
+/// Time allowed for the authentication step.
+fn auth_budget(request: &SshConnectRequest) -> Duration {
+    match request.auth {
+        SshAuth::Agent => request.connect_timeout.max(AGENT_MIN_BUDGET),
+        SshAuth::Password(_) | SshAuth::PrivateKey { .. } => request.connect_timeout,
+    }
+}
+
+async fn authenticate(
+    handle: &mut ClientHandle,
+    request: &SshConnectRequest,
+    agent: &dyn AgentConnector,
+) -> Result<(), SessionStatus> {
     let result = match &request.auth {
         SshAuth::Password(password) => handle
             .authenticate_password(request.username.as_str(), password.expose())
@@ -446,6 +692,9 @@ async fn authenticate(handle: &mut ClientHandle, request: &SshConnectRequest) ->
                 )
                 .await
                 .map_err(|e| SessionStatus::Failed(map_russh_error(&e)))?
+        }
+        SshAuth::Agent => {
+            return agent::authenticate_with_connector(handle, request.username.as_str(), agent).await;
         }
     };
     if result.success() {
@@ -571,7 +820,8 @@ async fn disconnect(handle: &ClientHandle) {
 
 /// Returns `true` when the remote side ended the session.
 async fn interactive_loop(
-    engine: &SshEngine,
+    terminal: &SharedTerminal,
+    signal: &RenderSignal,
     ctx: &mut EngineContext,
     channel: russh::Channel<client::Msg>,
 ) -> bool {
@@ -600,14 +850,13 @@ async fn interactive_loop(
                         continue;
                     }
                     // Typing scrolls the view back to live output.
-                    engine.terminal.lock().unwrap_or_else(PoisonError::into_inner).scroll_to_bottom();
+                    terminal.lock().unwrap_or_else(PoisonError::into_inner).scroll_to_bottom();
                     if write_tx.try_send(bytes).is_err() {
                         warn!(session = %ctx.session_id, "ssh write queue full; input dropped");
                     }
                 }
                 Some(EngineCommand::TerminalResize { cols, rows }) => {
-                    let applied = engine
-                        .terminal
+                    let applied = terminal
                         .lock()
                         .unwrap_or_else(PoisonError::into_inner)
                         .resize(cols, rows);
@@ -615,7 +864,7 @@ async fn interactive_loop(
                         if writer.window_change(u32::from(cols), u32::from(rows), 0, 0).await.is_err() {
                             break true;
                         }
-                        if engine.signal.mark() {
+                        if signal.mark() {
                             let _ = ctx.events.send(EngineEvent::OutputReady).await;
                         }
                     }
@@ -624,8 +873,7 @@ async fn interactive_loop(
             },
             message = reader.wait() => match message {
                 Some(ChannelMsg::Data { data }) | Some(ChannelMsg::ExtendedData { data, .. }) => {
-                    let effects = engine
-                        .terminal
+                    let effects = terminal
                         .lock()
                         .unwrap_or_else(PoisonError::into_inner)
                         .feed(&data);
@@ -638,7 +886,7 @@ async fn interactive_loop(
                     if effects.bell {
                         let _ = ctx.events.send(EngineEvent::Bell).await;
                     }
-                    if engine.signal.mark() {
+                    if signal.mark() {
                         let _ = ctx.events.send(EngineEvent::OutputReady).await;
                     }
                 }
@@ -689,6 +937,34 @@ mod tests {
         let preferred = preferred_algorithms();
         assert!(!preferred.key.contains(&Algorithm::Rsa { hash: None }));
         assert!(preferred.key.contains(&Algorithm::Ed25519));
+    }
+
+    fn request(auth: SshAuth, connect_timeout: Duration) -> SshConnectRequest {
+        SshConnectRequest {
+            host: "localhost".into(),
+            port: 22,
+            username: "user".into(),
+            auth,
+            connect_timeout,
+            keepalive_interval: None,
+            term: "xterm".into(),
+        }
+    }
+
+    #[test]
+    fn agent_authentication_has_its_own_budget() {
+        let short = Duration::from_secs(15);
+        let long = Duration::from_secs(90);
+        assert_eq!(auth_budget(&request(SshAuth::Agent, short)), AGENT_MIN_BUDGET);
+        assert_eq!(auth_budget(&request(SshAuth::Agent, long)), long);
+        let password = SshAuth::Password(SecretString::from("pw"));
+        assert_eq!(auth_budget(&request(password, short)), short);
+        let key = SshAuth::PrivateKey {
+            path: PathBuf::from("id"),
+            passphrase: None,
+        };
+        assert_eq!(auth_budget(&request(key, short)), short);
+        assert_eq!(format!("{:?}", SshAuth::Agent), "SshAuth::Agent");
     }
 
     #[test]

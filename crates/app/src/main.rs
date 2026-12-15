@@ -26,6 +26,10 @@ const LOG_ENV: &str = "PEARL_REMOTE_CLIENT_LOG";
 const LEGACY_LOG_ENV: &str = "REMOTE_MANAGER_LOG";
 /// Prefix of the daily log files.
 const LOG_PREFIX: &str = "pearl-solutions-remote-client";
+/// Log directives applied after the configured filter, whatever its level:
+/// suppaftp logs commands, paths and server replies (ADR 0022), and russh's
+/// agent client dumps agent frames, key comments included (ADR 0020).
+const QUIET_DIRECTIVES: [&str; 2] = ["suppaftp=error", "russh::keys::agent=info"];
 
 struct Dirs {
     config: PathBuf,
@@ -114,6 +118,10 @@ fn init_logging(dirs: &Dirs, config: &AppConfig) -> Result<tracing_appender::non
         .and_then(|v| EnvFilter::try_new(v).ok())
         .or_else(|| EnvFilter::try_new(&config.logging.level).ok())
         .unwrap_or_else(|| EnvFilter::new("info"));
+    let filter = QUIET_DIRECTIVES
+        .iter()
+        .filter_map(|d| d.parse().ok())
+        .fold(filter, EnvFilter::add_directive);
     tracing_subscriber::registry()
         .with(filter)
         .with(
@@ -235,4 +243,20 @@ fn main() -> Result<()> {
     // "Restart now" after an update: start the new version last.
     services.restart_if_requested();
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn noisy_targets_stay_quiet_at_debug() {
+        let filter = QUIET_DIRECTIVES.iter().fold(EnvFilter::new("debug"), |f, d| {
+            f.add_directive(d.parse().expect("valid directive"))
+        });
+        let text = filter.to_string();
+        for directive in QUIET_DIRECTIVES {
+            assert!(text.contains(directive), "{text}");
+        }
+    }
 }

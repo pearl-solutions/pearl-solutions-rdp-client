@@ -206,6 +206,17 @@ impl RootView {
                 )
             }
         };
+        if profile.protocol() == domain::Protocol::Ssh {
+            let explore = profile.clone();
+            items = items.child(
+                menu_item("profile-menu-file-explorer", "Open file explorer", false).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        this.close_profile_menu(cx);
+                        this.open_file_explorer(explore.clone(), cx);
+                    },
+                )),
+            );
+        }
         if let Some(sid) = session {
             items = items.child(
                 menu_item("profile-menu-session", "Session actions…", false).on_click(cx.listener(

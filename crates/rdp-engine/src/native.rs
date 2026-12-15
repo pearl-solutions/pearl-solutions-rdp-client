@@ -844,6 +844,14 @@ mod tests {
         ) -> protocol_api::BoxFuture<'static, TrustOutcome> {
             Box::pin(async { TrustOutcome::Rejected })
         }
+
+        fn verify_tls_certificate(
+            &self,
+            _: SessionId,
+            _: protocol_api::TlsCertificate,
+        ) -> protocol_api::BoxFuture<'static, TrustOutcome> {
+            Box::pin(async { TrustOutcome::Rejected })
+        }
     }
 
     #[test]

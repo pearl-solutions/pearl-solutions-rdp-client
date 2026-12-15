@@ -28,7 +28,7 @@ runs in it.
   <tr>
     <td align="center" valign="top" width="33%"><h3>🖥️ Windows desktops</h3>RDP that follows the size of your window, with sound and a shared clipboard.</td>
     <td align="center" valign="top" width="33%"><h3>⌨️ SSH terminals</h3>True colours, scrollback and encrypted keys, next to your remote desktops.</td>
-    <td align="center" valign="top" width="33%"><h3>📁 Files both ways</h3>Drop files on a session to send them. SFTP panel for SSH, clipboard for RDP.</td>
+    <td align="center" valign="top" width="33%"><h3>📁 Files both ways</h3>A two-pane file explorer for SFTP and FTPS, and the clipboard for RDP.</td>
   </tr>
   <tr>
     <td align="center" valign="top"><h3>🗂️ Workspaces</h3>Save the tabs you open every morning and bring them all back with one click.</td>
@@ -56,7 +56,7 @@ Download the file for your system from the [latest release](https://github.com/p
 > (**More info** → **Run anyway**). Check the file against `SHA256SUMS.txt` if
 > you want to be sure.
 
-Then press **+ New connection**, choose SSH or RDP, and connect:
+Then press **+ New connection**, choose SSH, RDP or FTP, and connect:
 
 <p align="center">
   <img src="docs/images/new-connection.png" width="720" alt="The New connection form, with the RDP options">
@@ -65,7 +65,8 @@ Then press **+ New connection**, choose SSH or RDP, and connect:
 ## How it is built
 
 Written in Rust with [GPUI](https://www.gpui.rs/) for the interface,
-[russh](https://crates.io/crates/russh) for SSH/SFTP and
+[russh](https://crates.io/crates/russh) for SSH/SFTP,
+[suppaftp](https://crates.io/crates/suppaftp) for FTP/FTPS and
 [FreeRDP 3](https://www.freerdp.com/) for RDP.
 
 Sessions are owned by a session manager, not by tabs: switching tabs, sending
@@ -83,11 +84,13 @@ never disconnects it. Closing a session is always an explicit action.
 
 | Area | Implemented |
 |---|---|
-| Profiles | SSH and RDP profiles, collapsible groups in the sidebar (create, rename, delete, drag a connection onto a group), tags, validation, SQLite storage with versioned migrations |
+| Profiles | SSH, RDP and FTP profiles, collapsible groups in the sidebar (create, rename, delete, drag a connection onto a group), tags, validation, SQLite storage with versioned migrations |
 | Secrets | OS credential store only (Secret Service / Keychain / Credential Manager via `keyring`); never in SQLite, exports or logs |
-| SSH | Password and private-key authentication, encrypted keys (passphrase), strict host-key verification (unknown → explicit decision, changed → blocked unless explicitly replaced), keepalive, timeouts, PTY resize |
+| SSH | Password, private-key and SSH agent authentication (`ssh-agent`, Windows OpenSSH agent, Pageant; the agent signs, at most 5 keys tried, never forwarded, ADR 0020), encrypted keys (passphrase), strict host-key verification (unknown → explicit decision, changed → blocked unless explicitly replaced), keepalive, timeouts, PTY resize |
 | Terminal | `alacritty_terminal` VT engine: UTF-8, 16/256/true colour, wide characters, bounded scrollback, selection/copy, bracketed paste, OSC 52 disabled |
 | SFTP | Browse, download (never overwrites, `.part` + rename), upload (never overwrites, also by drag and drop from the file explorer), create folder, rename, delete files and empty folders, hostile remote names filtered |
+| File explorer (ADR 0021) | Its own tab and session, for SSH (SFTP) and FTP profiles: local and remote panes, sorting, multi-select, drag and drop between the panes and from the system onto the remote pane, folder upload and download (depth 32, 10,000 entries, symbolic links skipped), a transfer queue with progress and Cancel, never overwrites, rename, new folder, delete files and empty folders |
+| FTP/FTPS (ADR 0022) | FTPS (explicit TLS) by default, with certificate trust decisions like RDP; plain FTP only when chosen, behind a warning; passive mode only; `MLSD` or Unix/DOS `LIST` listings. Tested against an in-process test server only, not yet against real FTP servers |
 | RDP | FreeRDP 3 on a dedicated thread per session, NLA/TLS (legacy RDP security disabled), certificate verification with explicit trust decisions, frame rendering, keyboard (scancodes + Unicode), mouse and wheel, the remote computer's own mouse cursor (native on Windows, painted on Linux, not on macOS yet, ADR 0019), server-side desktop resize, dynamic resolution following the window size (Display Control channel; servers without it keep the profile size, scaled to fit) |
 | RDP options (per profile, on for new profiles, ADR 0017) | Graphics pipeline (RDP 8 GFX, software codecs, no H.264), playback of remote audio, text clipboard in both directions (1 MiB limit), file copy-paste through the clipboard in both directions (ADR 0013). Drives, printers, smart cards, ports and microphone are never redirected. Graphics, audio and files not yet verified against a real Windows server |
 | Sessions | Explicit connect / disconnect / reconnect / close, typed failures, bounded queues, background sessions, multiple windows, tabs reordered by drag and drop |
@@ -96,8 +99,10 @@ never disconnects it. Closing a session is always an explicit action.
 | Updates | Checks GitHub Releases at startup (can be turned off); one click downloads the new version, verifies its SHA-256, installs it and restarts (ADR 0018). Install verified on Windows only |
 
 Not implemented in V1 (by design, see `PLAN.md`): RDP drive/printer/smart-card/port
-and microphone redirection, clipboard images, RD Gateway, SSH agent,
-tunnels, jump hosts, automatic reconnection.
+and microphone redirection, clipboard images, RD Gateway, SSH agent
+forwarding, tunnels, jump hosts, automatic reconnection, implicit FTPS (port
+990) and active FTP, dragging files from the explorer to the system's file
+manager.
 
 ## Build from source (Linux)
 
@@ -114,7 +119,7 @@ test procedure.
 ## Usage
 
 - **+ New connection** opens the connection form in front of the window;
-  choose SSH or RDP at the top. `Enter` in a field saves, `Esc` closes it.
+  choose SSH, RDP or FTP at the top. `Enter` in a field saves, `Esc` closes it.
   Passwords typed in the form are saved in the system keychain; leave the
   field empty to be asked at connection time.
 - **+ Group** creates a group; drag a connection onto a group to move it.
@@ -188,7 +193,32 @@ test procedure.
   explorer onto the panel (folders are skipped; existing remote names are
   never overwritten). **New folder** creates a folder; **…** on an entry
   offers **Rename** and **Delete** (with confirmation; only empty folders).
-- **Trusted hosts** lists and forgets trusted SSH keys and RDP certificates.
+- **SSH agent**: choose **SSH agent** as the authentication of an SSH
+  connection to use the keys of your running agent (`ssh-agent` with
+  `SSH_AUTH_SOCK`, the Windows OpenSSH agent or Pageant). Nothing is saved
+  and the agent is never forwarded. An application started from a desktop
+  launcher on Linux may not see `SSH_AUTH_SOCK`.
+- **FTP** connections use FTPS (explicit TLS) unless you choose **Plain FTP
+  (unencrypted)**, which sends the password and the files in clear text;
+  use it only for servers without FTPS. **Connect** on an FTP connection
+  opens the file explorer.
+- **File explorer**: **Open file explorer** in the menu of an SSH
+  connection, or of a running SSH terminal, opens a separate files session
+  in its own tab (closing the terminal does not close it, and the other
+  way round). The local pane (left) starts in your Downloads folder, the
+  server pane on the right. Each pane has a clickable path, **Up**,
+  **Refresh** and sorting by name, size or date; select with Ctrl/Cmd and
+  Shift click. **Upload →** and **← Download** (or drag and drop between the
+  panes, or from your file manager onto the server pane) queue the
+  selection; the queue shows progress and **Cancel** for each transfer.
+  Existing files are never overwritten: downloads get a numbered name, and
+  an upload to a name that exists fails for that file. **New folder** works
+  on both panes; **Rename** and **Delete** act on the server only (Delete
+  asks first, and removes files and empty folders only). Folders are
+  transferred with limits (32 levels, 10,000 entries); symbolic links are
+  skipped. SFTP files sessions are not saved in workspaces; FTP ones are.
+- **Trusted hosts** lists and forgets trusted SSH keys and RDP and FTPS
+  certificates.
 - The version is shown at the top of the connections list. **About** next to
   it gives the details of the build: commit, build date, platform, FreeRDP
   and Rust versions, and the location of the running executable. **Copy
@@ -216,11 +246,12 @@ check_at_startup = true   # false: never contact GitHub
 | Crate | Role |
 |---|---|
 | `crates/domain` | Identifiers, profiles and validation, session state machine, secret type |
-| `crates/protocol-api` | Engine contracts: commands, events, surfaces, trust verification |
+| `crates/protocol-api` | Engine contracts: commands, events, surfaces, trust verification, protocol-neutral remote file system (`files`) |
 | `crates/session-manager` | Session ownership and supervision |
 | `crates/terminal-engine` | Terminal state (alacritty_terminal) and key encoding |
 | `crates/ssh-engine` | SSH engine (russh) |
 | `crates/sftp-engine` | SFTP client (russh-sftp) |
+| `crates/ftp-engine` | FTP and FTPS files sessions (suppaftp, rustls) |
 | `crates/rdp-ffi` | FreeRDP 3 bindings (bindgen) and RAII client |
 | `crates/rdp-engine` | RDP engine thread, frames and input |
 | `crates/storage` | SQLite storage and migrations |
@@ -235,7 +266,8 @@ Documentation: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md),
 [`docs/SECURITY.md`](docs/SECURITY.md), [`docs/BUILDING.md`](docs/BUILDING.md),
 [`docs/DEPENDENCIES.md`](docs/DEPENDENCIES.md),
 [`docs/RELEASING.md`](docs/RELEASING.md) (publishing a version), decisions in
-[`docs/decisions/`](docs/decisions/).
+[`docs/decisions/`](docs/decisions/). Contributing: [`CONTRIBUTING.md`](CONTRIBUTING.md);
+reporting a vulnerability: [`SECURITY.md`](SECURITY.md).
 
 ## Verification status
 
@@ -250,6 +282,11 @@ Verified in this repository's environment (Ubuntu 24.04, x86_64):
   during connect) with `scripts/rdp-shadow-test.sh`;
 - UI views on GPUI's headless test platform (profile creation, credential
   prompt, session tab, background, explicit close).
+
+SSH agent authentication, the file explorer and FTP/FTPS (ADR 0020–0022) come
+with automated tests against an in-process SSH agent, an in-process FTP/FTPS
+test server (TLS with a test certificate authority) and in-memory file
+systems; they have not been tried against real servers yet.
 
 macOS (Apple Silicon, Homebrew FreeRDP 3.34): release build, start-up and
 on-screen rendering of the main window and profile form; build notes in
@@ -268,7 +305,8 @@ only), Intel
 Macs, packaging and signing, on-screen rendering on a physical Linux display
 (GPUI did not present frames on the Xvfb/llvmpipe setup available here,
 including GPUI's own examples), Secret Service/Keychain integration on a
-desktop session.
+desktop session, FTP/FTPS against real servers (vsftpd, ProFTPD, FileZilla
+Server), Pageant and the Windows OpenSSH agent pipe.
 
 ## Licence
 
