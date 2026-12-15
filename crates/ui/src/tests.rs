@@ -446,6 +446,12 @@ fn groups_organize_connections_without_losing_them(cx: &mut TestAppContext) {
     wait_until(cx, "profile moved", |cx| {
         state.read_with(cx, |s, _| s.catalog.profiles[0].group_id == Some(group.id))
     });
+    // No connection left outside a group: no empty "Ungrouped" section.
+    let sections = root.read_with(cx, |r, cx| r.visible_sections(cx));
+    assert_eq!(
+        sections.iter().map(|s| s.group).collect::<Vec<_>>(),
+        vec![Some(group.id)]
+    );
 
     // Collapse and expand; the sidebar renders in both states.
     state.update(cx, |s, cx| s.toggle_group(Some(group.id), cx));
@@ -473,6 +479,110 @@ fn groups_organize_connections_without_losing_them(cx: &mut TestAppContext) {
     let profiles = state.read_with(cx, |s, _| s.catalog.profiles.clone());
     assert_eq!(profiles.len(), 1);
     assert_eq!(profiles[0].group_id, None);
+    h.shutdown();
+}
+
+#[gpui::test]
+fn a_click_on_a_connection_connects_it(cx: &mut TestAppContext) {
+    let (h, cx) = Harness::new(cx, "click-connects");
+    let profile = h.create_ssh_profile(cx, "saved-test-secret");
+    cx.run_until_parked();
+    let selector: &'static str = Box::leak(format!("profile-{}", profile.id).into_boxed_str());
+    let bounds = cx.debug_bounds(selector).expect("connection row drawn");
+    cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+    h.wait_refused_session(cx);
+    assert!(
+        h.state
+            .read_with(cx, |s, _| s.profile_session(profile.id).is_some())
+    );
+    // The click connects; it does not open the form.
+    assert!(h.root.read_with(cx, |r, _| r.editor.is_none()));
+    h.shutdown();
+}
+
+/// Sets the text of an input of the open export/import dialog.
+fn set_transfer_field(
+    root: &Entity<RootView>,
+    cx: &mut VisualTestContext,
+    field: fn(&crate::root::TransferDialog) -> &Entity<crate::text_input::TextInput>,
+    text: &str,
+) {
+    root.update(cx, |r, cx| {
+        let Some(Dialog::Transfer(dialog)) = &r.dialog else {
+            panic!("transfer dialog expected");
+        };
+        field(dialog).update(cx, |i, cx| i.set_text(text.to_owned(), cx));
+    });
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn connections_round_trip_through_an_encrypted_archive(cx: &mut TestAppContext) {
+    let (h, cx) = Harness::new(cx, "archive");
+    let profile = h.create_ssh_profile(cx, "saved-test-secret");
+    let click = |cx: &mut VisualTestContext, selector: &'static str| {
+        let bounds = cx.debug_bounds(selector).expect(selector);
+        cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+    };
+    std::fs::create_dir_all(&h.dir).expect("test dir");
+    let archive = h.dir.join("connections.psrc").display().to_string();
+
+    // Export, from the button at the bottom of the sidebar. A short or
+    // mistyped password keeps the dialog open.
+    click(cx, "export-button");
+    set_transfer_field(&h.root, cx, |d| &d.path, &archive);
+    set_transfer_field(&h.root, cx, |d| &d.password, "short");
+    click(cx, "transfer-run");
+    let error = |cx: &mut VisualTestContext| {
+        h.root.read_with(cx, |r, _| match &r.dialog {
+            Some(Dialog::Transfer(d)) => d.error.clone(),
+            _ => None,
+        })
+    };
+    assert!(error(cx).is_some_and(|e| e.contains("at least")));
+    set_transfer_field(&h.root, cx, |d| &d.password, "archive-password");
+    set_transfer_field(&h.root, cx, |d| &d.confirm, "archive-passw0rd");
+    click(cx, "transfer-run");
+    assert!(error(cx).is_some_and(|e| e.contains("differ")));
+    set_transfer_field(&h.root, cx, |d| &d.confirm, "archive-password");
+    click(cx, "transfer-secrets");
+    click(cx, "transfer-run");
+    assert!(h.root.read_with(cx, |r, _| r.dialog.is_none()));
+    let notices = |cx: &mut VisualTestContext| -> Vec<String> {
+        h.state
+            .read_with(cx, |s, _| s.notices.iter().map(|n| n.text.clone()).collect())
+    };
+    wait_until(cx, "archive written", |cx| {
+        notices(cx)
+            .iter()
+            .any(|n| n.contains("1 connection(s) exported with 1 saved password(s)"))
+    });
+
+    // Import into the same catalog: the copy gets a new identifier and the
+    // password is saved for it.
+    click(cx, "import-button");
+    set_transfer_field(&h.root, cx, |d| &d.path, &archive);
+    set_transfer_field(&h.root, cx, |d| &d.password, "archive-password");
+    click(cx, "transfer-run");
+    wait_until(cx, "archive imported", |cx| {
+        h.state.read_with(cx, |s, _| s.catalog.profiles.len() == 2)
+    });
+    let copy = h.state.read_with(cx, |s, _| {
+        s.catalog
+            .profiles
+            .iter()
+            .find(|p| p.id != profile.id)
+            .cloned()
+            .expect("imported copy")
+    });
+    assert!(copy.has_saved_secret);
+    let secret = h
+        .credentials
+        .get(CredentialKey::password(copy.id))
+        .expect("get")
+        .expect("saved");
+    assert_eq!(secret.expose(), "saved-test-secret");
     h.shutdown();
 }
 
@@ -1598,6 +1708,9 @@ fn about_shows_the_build_and_copies_it_without_the_path(cx: &mut TestAppContext)
         r.dialog,
         Some(Dialog::About { copied: false })
     )));
+    // Not clicked: it would ask GitHub.
+    let updates = cx.debug_bounds("about-updates").expect("check for updates");
+    assert!(updates.bottom() <= px(480.0), "{updates:?}");
     click(cx, "about-copy");
     assert!(h.root.read_with(cx, |r, _| matches!(
         r.dialog,

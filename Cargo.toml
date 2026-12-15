@@ -84,8 +84,20 @@ suppaftp = { version = "13.1", default-features = false, features = ["tokio-rust
 rustls-platform-verifier = "0.7"
 x509-cert = { version = "0.3", default-features = false }
 sha2 = "0.10"
+# Encrypted connection archives (ADR 0023); both already in the tree
+# through russh.
+argon2 = { version = "0.6", default-features = false, features = ["alloc", "zeroize"] }
+aes-gcm = { version = "0.11", default-features = false, features = ["aes", "alloc", "zeroize"] }
+getrandom = "0.4"
 
 # GPUI 0.2.2 pulls `xattr 0.2.3` (through `zed-async-tar`), which no longer
 # compiles against current `libc` on Linux. See third_party/README.md.
 [patch.crates-io]
 xattr = { path = "third_party/xattr" }
+
+# Archive key derivation (ADR 0023) is far too slow without optimisations.
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3

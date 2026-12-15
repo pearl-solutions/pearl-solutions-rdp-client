@@ -35,6 +35,7 @@ use tracing::{info, warn};
 use crate::config::AppConfig;
 use crate::events::{APP_EVENT_CAPACITY, AppEvent, TransferId};
 use crate::factories::{FtpFactory, RdpFactory, SshFactory, SshSurface, TypedSecrets};
+use crate::import_export::archive::{self, ArchiveError};
 use crate::import_export::{self, ImportError};
 use crate::local_fs::{self, LocalListing, MAX_LOCAL_ENTRIES};
 use crate::transfers::{MAX_QUEUED_TRANSFERS, NewTransfer, TransferInfo, TransferJob, TransferQueues};
@@ -81,6 +82,12 @@ pub enum AppError {
     /// Feature not available.
     #[error("{0}")]
     Unsupported(&'static str),
+    /// An encrypted archive could not be written.
+    #[error("{0}")]
+    Archive(#[from] ArchiveError),
+    /// The update check failed.
+    #[error("update check failed: {0}")]
+    Update(String),
     /// Internal error.
     #[error("internal error")]
     Internal,
@@ -188,6 +195,20 @@ pub struct ImportReport {
     pub renamed_ids: usize,
     /// Invalid entries skipped, with reasons.
     pub rejected: Vec<(usize, String)>,
+    /// Secrets of an archive saved in the credential store.
+    pub secrets: usize,
+    /// Secrets of an archive that could not be saved (credential store
+    /// unavailable, or a value refused for its profile).
+    pub secrets_not_saved: usize,
+}
+
+/// Result of an archive export.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ExportReport {
+    /// Profiles exported.
+    pub profiles: usize,
+    /// Saved secrets included.
+    pub secrets: usize,
 }
 
 /// Local directories used by the application.
@@ -364,6 +385,18 @@ impl Services {
                 .start(inner.app_events.clone(), inner.shutdown.clone())
                 .await;
         });
+    }
+
+    /// Checks GitHub now, at the user's request, even when the start-up
+    /// check is turned off. Returns whether a newer release exists; it is
+    /// announced with [`AppEvent::UpdateAvailable`].
+    pub async fn check_for_updates(&self) -> Result<bool, AppError> {
+        let inner = &self.inner;
+        inner
+            .updates
+            .check(&inner.app_events, &inner.shutdown)
+            .await
+            .map_err(|err| AppError::Update(err.to_string()))
     }
 
     /// Downloads, verifies and installs the available update in the
@@ -1023,36 +1056,128 @@ impl Services {
 
     // ----- import / export --------------------------------------------------
 
-    /// Exports every profile and group (never secrets) to `path`.
-    pub async fn export_to(&self, path: PathBuf) -> Result<usize, AppError> {
+    /// Writes every profile and group to `path` as an archive encrypted
+    /// with `password` (ADR 0023). With `include_secrets`, the saved
+    /// passwords and passphrases are read from the credential store and
+    /// included; otherwise the archive holds no secret.
+    pub async fn export_archive(
+        &self,
+        path: PathBuf,
+        password: SecretString,
+        include_secrets: bool,
+    ) -> Result<ExportReport, AppError> {
         let catalog = self.load().await?;
-        let json =
-            import_export::export(&catalog.profiles, &catalog.groups).map_err(|_| AppError::Internal)?;
-        tokio::fs::write(&path, json)
+        let mut secrets = Vec::new();
+        if include_secrets {
+            let keys: Vec<_> = catalog
+                .profiles
+                .iter()
+                .filter(|p| p.has_saved_secret)
+                .map(|p| (p.id, secret_key(p)))
+                .collect();
+            secrets = self
+                .credentials(move |c| {
+                    let mut found = Vec::new();
+                    for (id, key) in keys {
+                        if let Some(secret) = c.get(key)? {
+                            found.push((id, secret));
+                        }
+                    }
+                    Ok(found)
+                })
+                .await?;
+        }
+        let report = ExportReport {
+            profiles: catalog.profiles.len(),
+            secrets: secrets.len(),
+        };
+        // Key derivation takes a noticeable time and memory.
+        let bytes = tokio::task::spawn_blocking(move || {
+            archive::seal(&catalog.profiles, &catalog.groups, &secrets, &password)
+        })
+        .await
+        .map_err(|_| AppError::Internal)??;
+        tokio::fs::write(&path, bytes)
             .await
             .map_err(|e| AppError::Io(e.kind()))?;
-        Ok(catalog.profiles.len())
+        info!(
+            profiles = report.profiles,
+            secrets = report.secrets,
+            "connections exported"
+        );
+        Ok(report)
     }
 
-    /// Imports profiles from `path`.
-    pub async fn import_from(&self, path: PathBuf) -> Result<ImportReport, AppError> {
+    /// Imports profiles from `path`: an encrypted archive (opened with
+    /// `password`, its secrets saved in the credential store) or a JSON
+    /// export without secrets.
+    pub async fn import_from(
+        &self,
+        path: PathBuf,
+        password: Option<SecretString>,
+    ) -> Result<ImportReport, AppError> {
         let meta = tokio::fs::metadata(&path)
             .await
             .map_err(|e| AppError::Io(e.kind()))?;
-        if meta.len() > import_export::MAX_IMPORT_BYTES as u64 {
+        let limit = import_export::MAX_IMPORT_BYTES.max(archive::MAX_ARCHIVE_BYTES);
+        if meta.len() > limit as u64 {
             return Err(ImportError::TooLarge.into());
         }
         let bytes = tokio::fs::read(&path).await.map_err(|e| AppError::Io(e.kind()))?;
         let catalog = self.load().await?;
         let existing_profiles: HashSet<_> = catalog.profiles.iter().map(|p| p.id).collect();
         let existing_groups: HashSet<_> = catalog.groups.iter().map(|g| g.id).collect();
-        let plan = import_export::plan_import(
-            &bytes,
-            &existing_profiles,
-            &existing_groups,
-            OffsetDateTime::now_utc(),
-        )?;
+        let now = OffsetDateTime::now_utc();
+        let (mut plan, secrets) = if archive::is_archive(&bytes) {
+            let password = password.ok_or(ImportError::PasswordRequired)?;
+            tokio::task::spawn_blocking(move || {
+                import_export::plan_archive(&bytes, &password, &existing_profiles, &existing_groups, now)
+            })
+            .await
+            .map_err(|_| AppError::Internal)??
+        } else {
+            let plan = import_export::plan_import(&bytes, &existing_profiles, &existing_groups, now)?;
+            (plan, Vec::new())
+        };
+
+        // Secrets go to the credential store before the profiles are
+        // written, so that a profile is only marked as having one once it
+        // is stored. A secret whose profile was not imported is dropped.
+        let mut pending = Vec::new();
+        let mut secrets_not_saved = 0;
+        for (file_id, secret) in secrets {
+            let Some(index) = plan.file_ids.iter().position(|id| *id == file_id) else {
+                continue;
+            };
+            let profile = &plan.profiles[index];
+            if let ConnectionOptions::Ftp(_) = &profile.options
+                && FtpOptions::validate_password(secret.expose()).is_err()
+            {
+                secrets_not_saved += 1;
+                continue;
+            }
+            pending.push((index, secret_key(profile), secret));
+        }
+        let outcomes = self
+            .credentials(move |c| {
+                Ok(pending
+                    .into_iter()
+                    .map(|(index, key, secret)| (index, c.set(key, &secret).is_ok()))
+                    .collect::<Vec<_>>())
+            })
+            .await?;
+        let mut saved = 0;
+        for (index, ok) in outcomes {
+            if ok {
+                plan.profiles[index].has_saved_secret = true;
+                saved += 1;
+            } else {
+                secrets_not_saved += 1;
+            }
+        }
         let report = ImportReport {
+            secrets: saved,
+            secrets_not_saved,
             imported: plan.profiles.len(),
             groups: plan.groups.len(),
             renamed_ids: plan.renamed_ids,
@@ -1062,19 +1187,41 @@ impl Services {
                 .map(|r| (r.index, r.reason.clone()))
                 .collect(),
         };
-        self.blocking(move |store| {
-            for group in &plan.groups {
-                store.upsert_group(group)?;
+        let with_secret: Vec<ProfileId> = plan
+            .profiles
+            .iter()
+            .filter(|p| p.has_saved_secret)
+            .map(|p| p.id)
+            .collect();
+        let stored = self
+            .blocking(move |store| {
+                for group in &plan.groups {
+                    store.upsert_group(group)?;
+                }
+                for profile in &plan.profiles {
+                    store.upsert_profile(profile)?;
+                }
+                Ok(())
+            })
+            .await;
+        if let Err(err) = stored {
+            // No secret is left behind for a profile that was not stored;
+            // the profiles stored before the failure keep theirs.
+            let kept: HashSet<ProfileId> = match self.load().await {
+                Ok(catalog) => catalog.profiles.iter().map(|p| p.id).collect(),
+                Err(_) => HashSet::new(),
+            };
+            for id in with_secret.into_iter().filter(|id| !kept.contains(id)) {
+                if let Err(err) = self.forget_secrets(id).await {
+                    warn!(profile = %id, %err, "could not delete an imported secret");
+                }
             }
-            for profile in &plan.profiles {
-                store.upsert_profile(profile)?;
-            }
-            Ok(())
-        })
-        .await?;
+            return Err(err);
+        }
         info!(
             imported = report.imported,
             rejected = report.rejected.len(),
+            secrets = report.secrets,
             "profiles imported"
         );
         Ok(report)

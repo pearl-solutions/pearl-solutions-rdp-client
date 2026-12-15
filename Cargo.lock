@@ -184,6 +184,7 @@ dependencies = [
  "blake2",
  "cpufeatures 0.3.1",
  "password-hash",
+ "zeroize",
 ]
 
 [[package]]
@@ -4896,7 +4897,10 @@ dependencies = [
 name = "pearl-application"
 version = "1.2.0"
 dependencies = [
+ "aes-gcm",
+ "argon2",
  "futures",
+ "getrandom 0.4.3",
  "pearl-credentials",
  "pearl-domain",
  "pearl-ftp-engine",
@@ -4920,6 +4924,7 @@ dependencies = [
  "tokio-util",
  "toml 0.9.12+spec-1.1.0",
  "tracing",
+ "zeroize",
 ]
 
 [[package]]

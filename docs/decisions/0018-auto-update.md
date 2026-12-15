@@ -15,7 +15,9 @@ Users had to notice new versions themselves and replace the files by hand.
   and pre-releases are never returned). Only the tag is used: it must be
   `v` followed by a semantic version greater than the running version. The
   check can be turned off with `[updates] check_at_startup = false` in
-  `config.toml`. It sends no user or connection data: GitHub sees the IP
+  `config.toml`. **Check for updates** in the About dialog runs the same
+  check at once, even when the start-up check is off, and says when the
+  version is the latest or the check failed. It sends no user or connection data: GitHub sees the IP
   address and the User-Agent `pearl-solutions-remote-client/<version>`.
 - **Notify.** A card offers "Install and restart", "Release notes" (the
   release page) and "Later". Nothing is downloaded before the click.

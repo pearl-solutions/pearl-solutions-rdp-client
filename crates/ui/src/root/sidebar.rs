@@ -123,7 +123,9 @@ fn sidebar_sections(catalog: &Catalog, query: Option<&str>) -> (Vec<Section>, bo
         .cloned()
         .collect();
     let has_groups = !sections.is_empty();
-    if !ungrouped.is_empty() || has_groups {
+    // An empty "Ungrouped" section is hidden; the profile menu still moves
+    // a connection out of its group.
+    if !ungrouped.is_empty() {
         sections.push(Section {
             group: None,
             profiles: ungrouped,
@@ -389,25 +391,13 @@ impl RootView {
                             })),
                     )
                     .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .gap_1()
-                            .child(small_button("import", "Import").flex_1().on_click(cx.listener(
-                                |this, _, _, cx| {
-                                    this.open_transfer(false, cx);
-                                },
-                            )))
-                            .child(small_button("export", "Export").flex_1().on_click(cx.listener(
-                                |this, _, _, cx| {
-                                    this.open_transfer(true, cx);
-                                },
-                            )))
-                            .child(small_button("known-hosts", "Trusted hosts").flex_1().on_click(
-                                cx.listener(|this, _, _, cx| {
+                        div().flex().flex_row().gap_1().child(
+                            small_button("known-hosts", "Trusted hosts")
+                                .flex_1()
+                                .on_click(cx.listener(|this, _, _, cx| {
                                     this.open_known_hosts(cx);
-                                }),
-                            )),
+                                })),
+                        ),
                     ),
             )
             .child(self.render_workspaces(cx))
@@ -437,6 +427,30 @@ impl RootView {
             .child(self.render_search(searching, cx))
             .child(list)
             .child(background)
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_none()
+                    .gap_1()
+                    .p_2()
+                    .border_t_1()
+                    .border_color(theme::border())
+                    .child(
+                        small_button("export", "Export…")
+                            .flex_1()
+                            .tooltip(tooltip("Export the connections to an encrypted archive"))
+                            .debug_selector(|| "export-button".into())
+                            .on_click(cx.listener(|this, _, _, cx| this.open_transfer(true, cx))),
+                    )
+                    .child(
+                        small_button("import", "Import…")
+                            .flex_1()
+                            .tooltip(tooltip("Import connections from an archive"))
+                            .debug_selector(|| "import-button".into())
+                            .on_click(cx.listener(|this, _, _, cx| this.open_transfer(false, cx))),
+                    ),
+            )
             .into_any_element()
     }
 
@@ -627,33 +641,15 @@ impl RootView {
         let hover_group = SharedString::from(format!("profile-row-{id}"));
         let edit_profile = profile.clone();
         let click_profile = profile.clone();
-        let connect_profile = profile.clone();
         let dragged = DraggedProfile {
             id,
             name: profile.name.clone(),
             protocol: profile.protocol(),
         };
 
-        let action = match &session {
-            Some((sid, _)) => {
-                let sid = *sid;
-                small_button(SharedString::from(format!("open-{id}")), "Open").on_click(cx.listener(
-                    move |this, _, _, cx| {
-                        cx.stop_propagation();
-                        this.activate(sid, cx);
-                    },
-                ))
-            }
-            None => small_button(SharedString::from(format!("connect-{id}")), "Connect").on_click(
-                cx.listener(move |this, _, _, cx| {
-                    cx.stop_propagation();
-                    this.connect(connect_profile.clone(), cx);
-                }),
-            ),
-        };
-
         div()
             .id(SharedString::from(format!("profile-{id}")))
+            .debug_selector(move || format!("profile-{id}"))
             .group(hover_group.clone())
             .flex()
             .flex_row()
@@ -671,11 +667,11 @@ impl RootView {
                 cx.new(|_| dragged.clone())
             })
             .on_click(cx.listener(move |this, _, _, cx| {
-                // An open session is shown; otherwise the profile is edited.
+                // An open session is shown; otherwise the profile connects.
                 let session = this.state.read(cx).profile_session(id).map(|s| s.snapshot.id);
                 match session {
                     Some(sid) => this.activate(sid, cx),
-                    None => this.edit_profile(click_profile.clone(), cx),
+                    None => this.connect(click_profile.clone(), cx),
                 }
             }))
             .on_mouse_down(
@@ -730,7 +726,6 @@ impl RootView {
                             })),
                     ),
             )
-            .child(action)
             .into_any_element()
     }
 

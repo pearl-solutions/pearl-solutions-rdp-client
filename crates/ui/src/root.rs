@@ -12,6 +12,7 @@ mod profile_menu;
 mod send_keys;
 mod shortcuts;
 mod sidebar;
+mod transfer;
 mod workspaces;
 
 use application::{
@@ -36,7 +37,7 @@ pub use about::BuildInfo;
 use crate::brand;
 use crate::profile_editor::{EditorEvent, ProfileEditor};
 use crate::state::{AppState, NoticeLevel, ReconnectAction, SessionView, UpdatePhase};
-use crate::text_input::{Submitted, TextInput};
+use crate::text_input::TextInput;
 use crate::theme;
 use crate::widgets::{button, danger_button, small_button, tooltip};
 
@@ -54,11 +55,8 @@ pub(crate) enum Dialog {
         _submit: Vec<Subscription>,
     },
     CloseSession(SessionId),
-    Transfer {
-        export: bool,
-        path: Entity<TextInput>,
-        _submit: Subscription,
-    },
+    /// Export or import of the connections (archive).
+    Transfer(Box<transfer::TransferDialog>),
     KnownHosts(Option<Vec<KnownHost>>),
     /// Version and build details.
     About {
@@ -163,6 +161,8 @@ const MIN_VISIBLE_PART: Size<Pixels> = size(px(120.0), px(60.0));
 pub(crate) use credentials::RetryPrompt;
 pub use shortcuts::bind_keys;
 pub(crate) use shortcuts::{NextTab, PreviousTab, ToggleFullScreen, ToggleSidebar};
+#[cfg(test)]
+pub(crate) use transfer::TransferDialog;
 
 /// Root view of one window.
 pub struct RootView {
@@ -548,76 +548,6 @@ impl RootView {
                 cx.notify();
             });
         }
-    }
-
-    fn open_transfer(&mut self, export: bool, cx: &mut Context<Self>) {
-        let default = self
-            .state
-            .read(cx)
-            .services
-            .downloads_dir()
-            .join(format!("{}-profiles.json", brand::APP_ID))
-            .display()
-            .to_string();
-        let path = cx.new(|cx| TextInput::new(cx, "File path").with_text(default));
-        let submit = cx.subscribe(&path, |this: &mut Self, _, _: &Submitted, cx| {
-            this.run_transfer(cx)
-        });
-        self.dialog = Some(Dialog::Transfer {
-            export,
-            path,
-            _submit: submit,
-        });
-        cx.notify();
-    }
-
-    fn run_transfer(&mut self, cx: &mut Context<Self>) {
-        let Some(Dialog::Transfer { export, path, .. }) = self.dialog.take() else {
-            return;
-        };
-        let path = std::path::PathBuf::from(path.read(cx).text().trim());
-        self.state.update(cx, |state, cx| {
-            let services = state.services.clone();
-            if export {
-                state.run_async(
-                    cx,
-                    async move { services.export_to(path).await },
-                    |state, result, cx| match result {
-                        Ok(n) => state.notify_user(
-                            NoticeLevel::Info,
-                            format!("{n} profile(s) exported (without any password)."),
-                            cx,
-                        ),
-                        Err(err) => {
-                            state.notify_user(NoticeLevel::Error, format!("Export failed: {err}"), cx)
-                        }
-                    },
-                );
-            } else {
-                state.run_async(
-                    cx,
-                    async move { services.import_from(path).await },
-                    |state, result, cx| match result {
-                        Ok(report) => {
-                            let mut text = format!("{} profile(s) imported", report.imported);
-                            if !report.rejected.is_empty() {
-                                text.push_str(&format!(
-                                    ", {} invalid entr(y/ies) skipped",
-                                    report.rejected.len()
-                                ));
-                            }
-                            text.push('.');
-                            state.notify_user(NoticeLevel::Info, text, cx);
-                            state.reload_catalog(cx);
-                        }
-                        Err(err) => {
-                            state.notify_user(NoticeLevel::Error, format!("Import failed: {err}"), cx)
-                        }
-                    },
-                );
-            }
-        });
-        cx.notify();
     }
 
     pub(crate) fn open_known_hosts(&mut self, cx: &mut Context<Self>) {
@@ -1267,7 +1197,8 @@ impl RootView {
             .rounded_md()
             .bg(theme::background())
             .border_1()
-            .border_color(theme::border());
+            // A changed identity (possible interception) gets a red frame.
+            .border_color(if changed { theme::danger() } else { theme::border() });
         for line in lines {
             body = body.child(div().text_sm().child(line));
         }
@@ -1305,9 +1236,7 @@ impl RootView {
                     )),
                 );
         }
-        // Red strip only for a changed key (possible interception); a
-        // first-seen key gets a plain dialog.
-        modal_frame(
+        plain_modal(
             title,
             div()
                 .flex()
@@ -1316,7 +1245,6 @@ impl RootView {
                 .child(body)
                 .child(actions)
                 .into_any_element(),
-            changed.then(theme::danger),
         )
     }
 
@@ -1368,48 +1296,7 @@ impl RootView {
                     );
                 plain_modal("Close session", body.into_any_element())
             }
-            Dialog::Transfer { export, path, .. } => {
-                let (title, hint, action) = if *export {
-                    (
-                        "Export profiles",
-                        "Profiles and groups are written as JSON. Passwords and passphrases are never exported.",
-                        "Export",
-                    )
-                } else {
-                    (
-                        "Import profiles",
-                        "Only Pearl Solutions Remote Client JSON exports (including those of its former name, Remote Manager) are accepted. Invalid entries are skipped; existing profiles are never overwritten.",
-                        "Import",
-                    )
-                };
-                let body = div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_center()
-                            .text_color(theme::muted())
-                            .child(hint),
-                    )
-                    .child(path.clone())
-                    .child(
-                        actions_row()
-                            .child(button("transfer-run", action, true).on_click(cx.listener(
-                                |this, _, _, cx| {
-                                    this.run_transfer(cx);
-                                },
-                            )))
-                            .child(button("transfer-cancel", "Cancel", false).on_click(cx.listener(
-                                |this, _, _, cx| {
-                                    this.dialog = None;
-                                    cx.notify();
-                                },
-                            ))),
-                    );
-                modal(title, body.into_any_element(), theme::accent())
-            }
+            Dialog::Transfer(dialog) => self.render_transfer(dialog, cx),
             Dialog::About { copied } => self.render_about(*copied, cx),
             Dialog::KnownHosts(hosts) => {
                 let mut body = div()
@@ -1485,7 +1372,7 @@ impl RootView {
                             },
                         ))),
                     );
-                modal("Trusted servers", content.into_any_element(), theme::accent())
+                plain_modal("Trusted servers", content.into_any_element())
             }
             Dialog::GroupName {
                 group, name, error, ..
@@ -1522,7 +1409,7 @@ impl RootView {
                             },
                         ))),
                 );
-                modal(title, body.into_any_element(), theme::accent())
+                plain_modal(title, body.into_any_element())
             }
             Dialog::DeleteGroup { id, name, count } => {
                 let id = *id;
@@ -1619,7 +1506,7 @@ impl RootView {
                             },
                         ))),
                 );
-                modal(title, body.into_any_element(), theme::accent())
+                plain_modal(title, body.into_any_element())
             }
             Dialog::DeleteWorkspace { id, name } => {
                 let id = *id;
@@ -1932,18 +1819,8 @@ impl RootView {
     }
 }
 
-/// A dialog with a thin coloured strip at the top (accent colour, or
-/// danger for a changed SSH host key).
-fn modal(title: &str, body: AnyElement, accent: gpui::Rgba) -> AnyElement {
-    modal_frame(title, body, Some(accent))
-}
-
-/// A dialog without the coloured strip.
+/// A dialog. No coloured strip on top (owner rule, see AGENTS.md §6).
 fn plain_modal(title: &str, body: AnyElement) -> AnyElement {
-    modal_frame(title, body, None)
-}
-
-fn modal_frame(title: &str, body: AnyElement, accent: Option<gpui::Rgba>) -> AnyElement {
     div()
         .absolute()
         .top_0()
@@ -1969,11 +1846,6 @@ fn modal_frame(title: &str, body: AnyElement, accent: Option<gpui::Rgba>) -> Any
                 .border_color(theme::border())
                 .shadow_lg()
                 .text_color(theme::text())
-                // Thin strip: accent for regular dialogs, red for a changed
-                // SSH host key; confirmations have none.
-                .when_some(accent, |frame, accent| {
-                    frame.child(div().h(px(3.0)).w_full().bg(accent))
-                })
                 .child(
                     div()
                         .flex()

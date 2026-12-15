@@ -226,6 +226,8 @@ pub struct AppState {
     pub pending_quit_request: Option<WindowId>,
     /// Newer version offered, if any.
     pub update: Option<UpdateOffer>,
+    /// A check asked from the About dialog is running.
+    pub checking_updates: bool,
     /// Set when an update is installed and the window should restart the
     /// application (after confirmation if sessions are open).
     pub pending_restart_request: Option<WindowId>,
@@ -256,6 +258,7 @@ impl AppState {
             pending_credentials: None,
             pending_quit_request: None,
             update: None,
+            checking_updates: false,
             pending_restart_request: None,
             collapsed_groups: HashSet::new(),
             prefs: PrefsStore {
@@ -756,6 +759,35 @@ impl AppState {
         offer.restart_window = Some(window);
         self.services.install_update();
         cx.notify();
+    }
+
+    /// Checks for a newer version now (About dialog). A newer one shows the
+    /// update card; otherwise the outcome is a notice.
+    pub fn check_for_updates(&mut self, cx: &mut Context<Self>) {
+        if self.checking_updates {
+            return;
+        }
+        self.checking_updates = true;
+        cx.notify();
+        let services = self.services.clone();
+        self.run_async(
+            cx,
+            async move { services.check_for_updates().await },
+            |state, result, cx| {
+                state.checking_updates = false;
+                match result {
+                    // The update card announces it.
+                    Ok(true) => {}
+                    Ok(false) => state.notify_user(
+                        NoticeLevel::Info,
+                        format!("You have the latest version ({}).", state.build.version),
+                        cx,
+                    ),
+                    Err(err) => state.notify_user(NoticeLevel::Error, err.to_string(), cx),
+                }
+                cx.notify();
+            },
+        );
     }
 
     /// Hides the update card ("Later"). An installed update still runs at

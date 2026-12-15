@@ -24,7 +24,7 @@ pub use events::{AppEvent, TransferId};
 pub use local_fs::{LocalEntry, LocalListing};
 pub use services::{
     AppError, AppPaths, Catalog, ConnectCredentials, CredentialNeed, CredentialRetry, EventStreams,
-    ImportReport, SecretUpdate, Services,
+    ExportReport, ImportReport, SecretUpdate, Services,
 };
 pub use transfers::{MAX_QUEUED_TRANSFERS, TransferDirection, TransferInfo, TransferOutcome, TransferState};
 pub use trust::{PromptId, TrustDecision, TrustPrompt, TrustReason, TrustSubject};

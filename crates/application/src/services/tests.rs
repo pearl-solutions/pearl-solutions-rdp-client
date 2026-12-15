@@ -154,15 +154,103 @@ async fn export_import_round_trip() {
         )
         .await
         .expect("save");
+    // A JSON export (former format) is still imported, without secrets.
+    let catalog = services.load().await.expect("load");
     let path = dir.path().join("export.json");
-    assert_eq!(services.export_to(path.clone()).await.expect("export"), 1);
-    let text = std::fs::read_to_string(&path).expect("read");
-    assert!(!text.contains("s3cret-value"));
-
-    let report = services.import_from(path).await.expect("import");
+    std::fs::write(
+        &path,
+        import_export::export(&catalog.profiles, &catalog.groups).expect("json"),
+    )
+    .expect("write");
+    let report = services.import_from(path, None).await.expect("import");
     assert_eq!(report.imported, 1);
     assert_eq!(report.renamed_ids, 1);
+    assert_eq!(report.secrets, 0);
     assert_eq!(services.load().await.expect("load").profiles.len(), 2);
+}
+
+#[tokio::test]
+async fn encrypted_archive_carries_secrets_only_when_asked() {
+    let (source, _events, _creds, dir) = services();
+    let saved = source
+        .save_profile(
+            None,
+            ssh_draft(22),
+            SecretUpdate::Set(SecretString::from("s3cret-value")),
+        )
+        .await
+        .expect("save");
+    let password = || SecretString::from("archive-password");
+
+    // With the secrets.
+    let path = dir.path().join("with.psrc");
+    let report = source
+        .export_archive(path.clone(), password(), true)
+        .await
+        .expect("export");
+    assert_eq!(
+        report,
+        ExportReport {
+            profiles: 1,
+            secrets: 1
+        }
+    );
+    let bytes = std::fs::read(&path).expect("read");
+    assert!(!String::from_utf8_lossy(&bytes).contains("s3cret-value"));
+
+    let (target, _events, target_creds, _dir) = services();
+    assert!(matches!(
+        target.import_from(path.clone(), None).await,
+        Err(AppError::Import(ImportError::PasswordRequired))
+    ));
+    assert!(matches!(
+        target
+            .import_from(path.clone(), Some(SecretString::from("wrong-password")))
+            .await,
+        Err(AppError::Import(ImportError::WrongPassword))
+    ));
+    assert!(target.load().await.expect("load").profiles.is_empty());
+    let report = target.import_from(path, Some(password())).await.expect("import");
+    assert_eq!(
+        (report.imported, report.secrets, report.secrets_not_saved),
+        (1, 1, 0)
+    );
+    let imported = target.load().await.expect("load").profiles;
+    assert_eq!(imported[0].id, saved.id);
+    assert!(imported[0].has_saved_secret);
+    let secret = target_creds
+        .get(CredentialKey::password(saved.id))
+        .expect("get")
+        .expect("secret saved");
+    assert_eq!(secret.expose(), "s3cret-value");
+
+    // Without the secrets.
+    let path = dir.path().join("without.psrc");
+    let report = source
+        .export_archive(path.clone(), password(), false)
+        .await
+        .expect("export");
+    assert_eq!(report.secrets, 0);
+    let (target, _events, target_creds, _dir) = services();
+    let report = target.import_from(path, Some(password())).await.expect("import");
+    assert_eq!((report.imported, report.secrets), (1, 0));
+    assert!(!target.load().await.expect("load").profiles[0].has_saved_secret);
+    assert!(
+        target_creds
+            .get(CredentialKey::password(saved.id))
+            .expect("get")
+            .is_none()
+    );
+
+    // A short archive password is refused before anything is written.
+    let path = dir.path().join("short.psrc");
+    assert!(matches!(
+        source
+            .export_archive(path.clone(), SecretString::from("short"), true)
+            .await,
+        Err(AppError::Archive(ArchiveError::PasswordTooShort))
+    ));
+    assert!(!path.exists());
 }
 
 async fn next_status(
@@ -2006,7 +2094,12 @@ async fn imported_ftp_profiles_always_use_tls() {
         .await
         .expect("save");
     let path = dir.path().join("export.json");
-    source.export_to(path.clone()).await.expect("export");
+    let catalog = source.load().await.expect("load");
+    std::fs::write(
+        &path,
+        import_export::export(&catalog.profiles, &catalog.groups).expect("json"),
+    )
+    .expect("write");
     let exported: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&path).expect("read")).expect("json");
     assert_eq!(
@@ -2015,7 +2108,7 @@ async fn imported_ftp_profiles_always_use_tls() {
     );
 
     let (target, _events, _creds, _dir) = services();
-    let report = target.import_from(path).await.expect("import");
+    let report = target.import_from(path, None).await.expect("import");
     assert_eq!(report.imported, 1);
     let imported = target.load().await.expect("load").profiles;
     assert_eq!(

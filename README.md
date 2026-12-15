@@ -36,7 +36,7 @@ runs in it.
     <td align="center" valign="top"><h3>🎛️ Keys that get through</h3>Send Ctrl+Alt+Del, the Windows key or Alt+Tab to the remote computer.</td>
   </tr>
   <tr>
-    <td align="center" valign="top"><h3>🔐 Passwords kept safe</h3>Stored in your system keychain only, never in a file, an export or a log.</td>
+    <td align="center" valign="top"><h3>🔐 Passwords kept safe</h3>Stored in your system keychain only, never in a log; they leave it only in an archive encrypted with your password, if you ask.</td>
     <td align="center" valign="top"><h3>🛡️ No silent trust</h3>Unknown servers need your approval, and a changed SSH key is blocked.</td>
     <td align="center" valign="top"><h3>⬆️ One-click updates</h3>New versions are checked against their SHA-256 before they are installed.</td>
   </tr>
@@ -85,7 +85,7 @@ never disconnects it. Closing a session is always an explicit action.
 | Area | Implemented |
 |---|---|
 | Profiles | SSH, RDP and FTP profiles, collapsible groups in the sidebar (create, rename, delete, drag a connection onto a group), tags, validation, SQLite storage with versioned migrations |
-| Secrets | OS credential store only (Secret Service / Keychain / Credential Manager via `keyring`); never in SQLite, exports or logs |
+| Secrets | OS credential store only (Secret Service / Keychain / Credential Manager via `keyring`); never in SQLite or logs; in an export only when ticked, inside the encrypted archive |
 | SSH | Password, private-key and SSH agent authentication (`ssh-agent`, Windows OpenSSH agent, Pageant; the agent signs, at most 5 keys tried, never forwarded, ADR 0020), encrypted keys (passphrase), strict host-key verification (unknown → explicit decision, changed → blocked unless explicitly replaced), keepalive, timeouts, PTY resize |
 | Terminal | `alacritty_terminal` VT engine: UTF-8, 16/256/true colour, wide characters, bounded scrollback, selection/copy, bracketed paste, OSC 52 disabled |
 | SFTP | Browse, download (never overwrites, `.part` + rename), upload (never overwrites, also by drag and drop from the file explorer), create folder, rename, delete files and empty folders, hostile remote names filtered |
@@ -95,8 +95,8 @@ never disconnects it. Closing a session is always an explicit action.
 | RDP options (per profile, on for new profiles, ADR 0017) | Graphics pipeline (RDP 8 GFX, software codecs, no H.264), playback of remote audio, text clipboard in both directions (1 MiB limit), file copy-paste through the clipboard in both directions (ADR 0013). Drives, printers, smart cards, ports and microphone are never redirected. Graphics, audio and files not yet verified against a real Windows server |
 | Sessions | Explicit connect / disconnect / reconnect / close, typed failures, bounded queues, background sessions, multiple windows, tabs reordered by drag and drop |
 | Workspaces | Save the tabs of a window under a name; open a workspace to show its open sessions and connect the others in order, one credential prompt at a time (ADR 0014) |
-| Import/export | Versioned JSON, strict validation, size limits, no secrets |
-| Updates | Checks GitHub Releases at startup (can be turned off); one click downloads the new version, verifies its SHA-256, installs it and restarts (ADR 0018). Install verified on Windows only |
+| Import/export | **Export…** / **Import…** at the bottom of the connection list: archive encrypted with a password (Argon2id, AES-256-GCM), saved passwords included only when ticked (ADR 0023); JSON exports of earlier versions still import. Strict validation, size limits |
+| Updates | Checks GitHub Releases at startup (can be turned off) and on **Check for updates** in **About**; one click downloads the new version, verifies its SHA-256, installs it and restarts (ADR 0018). Install verified on Windows only |
 
 Not implemented in V1 (by design, see `PLAN.md`): RDP drive/printer/smart-card/port
 and microphone redirection, clipboard images, RD Gateway, SSH agent
@@ -127,7 +127,8 @@ test procedure.
   ignoring case. Groups without a match are hidden and matching groups are
   shown expanded while the search is active (their saved state is kept).
   **×** or `Esc` in the field clears the search.
-- **Connect** opens a session in a tab. Unknown host keys and untrusted
+- A click on a connection opens a session in a tab (or shows its open
+  session); **✎** on hover edits it. Unknown host keys and untrusted
   certificates require an explicit decision.
 - When the server refuses the user name or password (or the passphrase of a
   key is wrong), they are asked again for the same session. The question

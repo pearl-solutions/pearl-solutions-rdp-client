@@ -35,6 +35,10 @@ serde_json.workspace = true
 toml.workspace = true
 thiserror.workspace = true
 time.workspace = true
+zeroize.workspace = true
+argon2.workspace = true
+aes-gcm.workspace = true
+getrandom.workspace = true
 
 [dev-dependencies]
 session-manager = { workspace = true, features = ["testing"] }

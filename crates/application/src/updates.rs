@@ -59,35 +59,50 @@ impl UpdateService {
         if !self.check_at_startup {
             return;
         }
-        let Some(current) = self.current.clone() else {
-            return;
-        };
         tokio::select! {
             () = shutdown.cancelled() => return,
             () = tokio::time::sleep(CHECK_DELAY) => {}
         }
-        let release = match Updater::new(current, Endpoints::github()) {
-            Ok(updater) => tokio::select! {
-                () = shutdown.cancelled() => return,
-                result = updater.latest_release() => result,
-            },
-            Err(err) => Err(err),
-        };
-        match release {
-            Ok(Some(release)) => {
-                tracing::info!(version = %release.version, "a newer version is available");
-                let event = AppEvent::UpdateAvailable {
-                    version: release.version.to_string(),
-                    page_url: release.page_url.clone(),
-                    installable: self.installable(),
-                };
-                *self.state() = State::Available(release);
-                let _ = events.send(event).await;
-            }
-            Ok(None) => tracing::debug!("the application is up to date"),
+        match self.check(&events, &shutdown).await {
+            Ok(true) => {}
+            Ok(false) => tracing::debug!("the application is up to date"),
             // Not shown: being offline is not an error worth a notice.
             Err(err) => tracing::info!(%err, "update check failed"),
         }
+    }
+
+    /// Asks GitHub for a newer release and announces it with
+    /// [`AppEvent::UpdateAvailable`]. Returns whether one exists. An update
+    /// already being installed or installed is left as it is.
+    pub(crate) async fn check(
+        &self,
+        events: &mpsc::Sender<AppEvent>,
+        shutdown: &CancellationToken,
+    ) -> Result<bool, UpdateError> {
+        let current = self.current.clone().ok_or(UpdateError::Unsupported)?;
+        let updater = Updater::new(current, Endpoints::github())?;
+        let release = tokio::select! {
+            () = shutdown.cancelled() => return Ok(false),
+            result = updater.latest_release() => result?,
+        };
+        let Some(release) = release else {
+            return Ok(false);
+        };
+        tracing::info!(version = %release.version, "a newer version is available");
+        let event = AppEvent::UpdateAvailable {
+            version: release.version.to_string(),
+            page_url: release.page_url.clone(),
+            installable: self.installable(),
+        };
+        {
+            let mut state = self.state();
+            if matches!(*state, State::Installing | State::Installed) {
+                return Ok(true);
+            }
+            *state = State::Available(release);
+        }
+        let _ = events.send(event).await;
+        Ok(true)
     }
 
     /// Whether this copy can replace itself.

@@ -26,3 +26,4 @@ Each record states context, options, decision, consequences, risks and date.
 | [0020](0020-ssh-agent-authentication.md) | SSH agent authentication (Unix socket, Windows OpenSSH pipe, Pageant): the agent signs, at most 5 keys tried, never forwarded |
 | [0021](0021-file-explorer-sessions.md) | Two-pane file explorer as its own `Files` session (SFTP or FTP), neutral `RemoteFs` contract, bounded transfer queue, folders with limits, never overwrite |
 | [0022](0022-ftp-ftps-engine.md) | FTP/FTPS engine (`suppaftp`, rustls): FTPS by default with certificate trust like RDP, plain FTP behind a warning, passive mode only, storage schema 3 |
+| [0023](0023-encrypted-connection-archive.md) | Export/import through an archive encrypted with a password (Argon2id, AES-256-GCM); saved passwords only when ticked; replaces the plain JSON export |

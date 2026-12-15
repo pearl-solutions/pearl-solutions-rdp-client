@@ -85,6 +85,7 @@ Instructions for AI coding agents and contributors working on this repository.
 - Add tests for changed logic, especially session lifecycle, security decisions, parsing, storage migrations, and error handling.
 - Run `cargo fmt` and Clippy on changed Rust code.
 - Do not silence lints broadly. Explain and scope any necessary allowance.
+- UI: dialogs (modals) have no coloured strip or band at the top. Build every dialog with `plain_modal` in `crates/ui/src/root.rs`; show danger or emphasis inside the body (red frame, danger button) instead.
 
 ## 7. Testing and verification
 

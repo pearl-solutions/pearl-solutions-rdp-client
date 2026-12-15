@@ -1,6 +1,8 @@
-//! Versioned JSON import/export of profiles and groups.
+//! Versioned JSON import/export of profiles and groups, and the
+//! password-encrypted archive built on it ([`archive`], ADR 0023).
 //!
-//! * Exports never contain secrets (there is no option to include them).
+//! * JSON exports never contain secrets. Only an encrypted archive can
+//!   carry saved secrets, when the user asks for it.
 //! * Imports are size-limited, strictly validated (unknown fields are
 //!   rejected) and never overwrite existing profiles: a conflicting
 //!   identifier is replaced by a fresh one.
@@ -15,7 +17,11 @@
 
 use std::collections::HashSet;
 
-use domain::{ConnectionGroup, ConnectionOptions, ConnectionProfile, GroupId, ProfileDraft, ProfileId};
+pub mod archive;
+
+use domain::{
+    ConnectionGroup, ConnectionOptions, ConnectionProfile, GroupId, ProfileDraft, ProfileId, SecretString,
+};
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 
@@ -71,7 +77,11 @@ pub fn export(
     profiles: &[ConnectionProfile],
     groups: &[ConnectionGroup],
 ) -> Result<String, serde_json::Error> {
-    let file = ExportFile {
+    serde_json::to_string_pretty(&export_file(profiles, groups))
+}
+
+fn export_file(profiles: &[ConnectionProfile], groups: &[ConnectionGroup]) -> ExportFile {
+    ExportFile {
         format: FORMAT.to_owned(),
         version: VERSION,
         groups: groups
@@ -94,8 +104,7 @@ pub fn export(
                 options: p.options.clone(),
             })
             .collect(),
-    };
-    serde_json::to_string_pretty(&file)
+    }
 }
 
 /// Import errors that reject the whole file.
@@ -116,6 +125,12 @@ pub enum ImportError {
     /// Too many entries.
     #[error("the file contains too many profiles or groups")]
     TooManyEntries,
+    /// The file is an encrypted archive and no password was given.
+    #[error("this archive is encrypted: enter its password")]
+    PasswordRequired,
+    /// Wrong archive password, or a damaged archive.
+    #[error("wrong password, or the archive is damaged")]
+    WrongPassword,
 }
 
 /// A rejected entry.
@@ -136,6 +151,8 @@ pub struct ImportPlan {
     pub profiles: Vec<ConnectionProfile>,
     /// Profiles whose identifier conflicted and was replaced.
     pub renamed_ids: usize,
+    /// Identifier in the file of each entry of `profiles`.
+    pub file_ids: Vec<ProfileId>,
     /// Invalid profiles.
     pub rejected: Vec<RejectedEntry>,
 }
@@ -165,6 +182,31 @@ pub fn plan_import(
         // serde_json messages contain positions, not file contents.
         ImportError::Malformed(e.to_string().chars().take(200).collect())
     })?;
+    plan_file(file, existing_profiles, existing_groups, now)
+}
+
+/// Opens an encrypted archive with `password` and validates its content
+/// like [`plan_import`]. Also returns the secrets it carries, by profile
+/// identifier in the file (see [`ImportPlan::file_ids`]).
+pub fn plan_archive(
+    bytes: &[u8],
+    password: &SecretString,
+    existing_profiles: &HashSet<ProfileId>,
+    existing_groups: &HashSet<GroupId>,
+    now: OffsetDateTime,
+) -> Result<(ImportPlan, Vec<(ProfileId, SecretString)>), ImportError> {
+    let opened = archive::open(bytes, password)?;
+    let plan = plan_file(opened.export, existing_profiles, existing_groups, now)?;
+    Ok((plan, opened.secrets))
+}
+
+/// Validates a parsed export against existing identifiers.
+fn plan_file(
+    file: ExportFile,
+    existing_profiles: &HashSet<ProfileId>,
+    existing_groups: &HashSet<GroupId>,
+    now: OffsetDateTime,
+) -> Result<ImportPlan, ImportError> {
     if file.format != FORMAT && file.format != LEGACY_FORMAT {
         return Err(ImportError::WrongFormat);
     }
@@ -207,6 +249,7 @@ pub fn plan_import(
                     profile.id = entry.id;
                 }
                 used_ids.insert(profile.id);
+                plan.file_ids.push(entry.id);
                 plan.profiles.push(profile);
             }
             Err(err) => plan.rejected.push(RejectedEntry {

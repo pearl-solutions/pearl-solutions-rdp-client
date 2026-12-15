@@ -22,8 +22,13 @@ machine or a malicious local administrator.
   that removal can need its own Keychain confirmation; if it is denied, the
   former item stays until the password is forgotten or the profile
   deleted.
-- SQLite only stores a `has_saved_secret` flag. Exports never contain secrets
-  and unknown fields (e.g. a smuggled `password`) are rejected on import.
+- SQLite only stores a `has_saved_secret` flag. Saved secrets leave the
+  credential store only in an encrypted archive, when the user ticks
+  **Include the saved passwords** (ADR 0023): Argon2id (64 MiB, 3 passes)
+  derives the key from the archive password, AES-256-GCM encrypts the
+  content and authenticates the header. Imports bound the key costs and
+  sizes, and reject unknown fields (e.g. a `password` smuggled into a JSON
+  export of an earlier version).
 - `SecretString` zeroizes on drop and never prints its content. Secrets typed
   for a session are kept in memory for that session only (for explicit
   reconnects); a secret typed again after a refusal replaces the previous

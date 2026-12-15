@@ -36,6 +36,7 @@ licence list (`deny.toml`) and the RustSec advisories in CI.
 | x509-cert (`pearl-ftp-engine`) | 0.3 | Apache-2.0 OR MIT | Names (common name, subject, issuer) of an FTPS certificate shown in the trust prompt; default features off. New transitive crates: `der_derive` (Apache-2.0 OR MIT), `flagset` (Apache-2.0); `der`, `spki` and `const-oid` were already in the graph |
 | sha2 (`pearl-ftp-engine`) | 0.10 | MIT OR Apache-2.0 | SHA-256 fingerprint of FTPS certificates (known-hosts format); already in the graph |
 | rcgen (dev, `pearl-ftp-engine` tests) | 0.14 | MIT OR Apache-2.0 | Test certificate authority and server certificates for the in-process FTPS test server; never shipped. Pulls `x509-parser`, `asn1-rs`, `der-parser`, `oid-registry`, `rusticata-macros`, `yasna` (MIT OR Apache-2.0) and `synstructure` (MIT) for tests only |
+| argon2 / aes-gcm / getrandom (`pearl-application`) | 0.6 / 0.11 / 0.4 | MIT OR Apache-2.0 | Encrypted connection archives (ADR 0023): Argon2id key derivation, AES-256-GCM, random salt and nonce; all already in the graph through `russh` |
 | futures (dev, `pearl-application`, `pearl-ssh-engine` tests) | 0.3 | MIT OR Apache-2.0 | Test helpers; already in the graph |
 
 `Cargo.lock` is committed and pins every transitive version.

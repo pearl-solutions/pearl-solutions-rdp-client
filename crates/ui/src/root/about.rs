@@ -104,7 +104,9 @@ impl RootView {
     }
 
     pub(super) fn render_about(&self, copied: bool, cx: &mut Context<Self>) -> AnyElement {
-        let build = &self.state.read(cx).build;
+        let state = self.state.read(cx);
+        let build = &state.build;
+        let checking = state.checking_updates;
         let mut rows = build.details();
         if let Some(path) = &build.executable {
             rows.push(("Location", path.display().to_string()));
@@ -161,6 +163,21 @@ impl RootView {
                         button("about-copy", if copied { "Copied" } else { "Copy details" }, true)
                             .debug_selector(|| "about-copy".into())
                             .on_click(cx.listener(|this, _, _, cx| this.copy_build_details(cx))),
+                    )
+                    .child(
+                        button(
+                            "about-updates",
+                            if checking {
+                                "Checking…"
+                            } else {
+                                "Check for updates"
+                            },
+                            false,
+                        )
+                        .debug_selector(|| "about-updates".into())
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.state.update(cx, |s, cx| s.check_for_updates(cx));
+                        })),
                     )
                     .child(
                         button("about-close", "Close", false)
