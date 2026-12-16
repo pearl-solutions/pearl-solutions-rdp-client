@@ -1,0 +1,226 @@
+//! Prompts and cards: the update card, the About dialog and the FTPS
+//! certificate prompt.
+
+use super::*;
+
+#[gpui::test]
+fn update_card_follows_the_install_and_asks_before_closing_sessions(cx: &mut TestAppContext) {
+    use crate::state::UpdatePhase;
+    use application::AppEvent;
+
+    let (h, cx) = Harness::new(cx, "update-card");
+    let (state, root, window_id) = (h.state.clone(), h.root.clone(), h.window_id);
+    let event = |cx: &mut VisualTestContext, event: AppEvent| {
+        state.update(cx, |s, cx| s.on_app_event(event, cx));
+        cx.run_until_parked();
+    };
+    let phase = |cx: &mut VisualTestContext| state.read_with(cx, |s, _| s.update.clone().map(|u| u.phase));
+
+    event(
+        cx,
+        AppEvent::UpdateAvailable {
+            version: "9.0.0".into(),
+            page_url: "https://github.com/pearl-solutions/pearl-solutions-rdp-client/releases/tag/v9.0.0"
+                .into(),
+            installable: true,
+        },
+    );
+    assert_eq!(phase(cx), Some(UpdatePhase::Offered));
+
+    // "Install and restart": progress, then a failure keeps the offer with
+    // the reason, and "Later" is refused while installing.
+    state.update(cx, |s, cx| s.install_update(window_id, cx));
+    event(
+        cx,
+        AppEvent::UpdateProgress {
+            done: 512,
+            total: Some(1024),
+        },
+    );
+    assert_eq!(
+        phase(cx),
+        Some(UpdatePhase::Installing {
+            done: 512,
+            total: Some(1024)
+        })
+    );
+    state.update(cx, |s, cx| s.dismiss_update(cx));
+    assert!(phase(cx).is_some());
+    event(
+        cx,
+        AppEvent::UpdateFailed {
+            message: "the downloaded archive does not match its SHA-256 checksum".into(),
+        },
+    );
+    let offer = state.read_with(cx, |s, _| s.update.clone()).expect("offer kept");
+    assert_eq!(offer.phase, UpdatePhase::Offered);
+    assert!(offer.error.is_some_and(|e| e.contains("SHA-256")));
+
+    // With a session open, the installed update asks before restarting
+    // (restarting closes sessions); nothing quits on its own.
+    let profile = h.create_ssh_profile(cx, "saved-test-secret");
+    root.update(cx, |r, cx| r.connect(profile, cx));
+    let _session = h.wait_refused_session(cx);
+    state.update(cx, |s, cx| s.install_update(window_id, cx));
+    event(
+        cx,
+        AppEvent::UpdateInstalled {
+            version: "9.0.0".into(),
+        },
+    );
+    assert_eq!(phase(cx), Some(UpdatePhase::Installed));
+    assert!(root.read_with(cx, |r, _| matches!(r.dialog, Some(Dialog::RestartForUpdate))));
+    assert_eq!(state.read_with(cx, |s, _| s.sessions.len()), 1);
+
+    // "Later" closes the dialog and the card; the session stays.
+    root.update(cx, |r, cx| {
+        r.dialog = None;
+        cx.notify();
+    });
+    state.update(cx, |s, cx| s.dismiss_update(cx));
+    assert_eq!(phase(cx), None);
+    assert_eq!(state.read_with(cx, |s, _| s.sessions.len()), 1);
+    h.shutdown();
+}
+
+#[gpui::test]
+fn about_shows_the_build_and_copies_it_without_the_path(cx: &mut TestAppContext) {
+    let (h, cx) = Harness::new(cx, "about");
+    let path = format!("/home/someone/{}/app", "long-folder-name/".repeat(20));
+    h.state.update(cx, |state, _| {
+        state.build = BuildInfo {
+            version: "1.2.3",
+            commit: "0123456789ab",
+            commit_date: "2026-01-02",
+            modified: true,
+            built_at: "2026-01-03 04:05 UTC",
+            profile: "release",
+            target: "x86_64-unknown-linux-gnu",
+            rustc: "1.90.0",
+            freerdp: Some("3.1.0".to_owned()),
+            executable: Some(PathBuf::from(path)),
+        };
+    });
+    // The smallest window: the buttons stay inside whatever the path.
+    cx.simulate_resize(size(px(720.0), px(480.0)));
+    cx.run_until_parked();
+    let click = |cx: &mut VisualTestContext, selector: &'static str| {
+        let bounds = cx.debug_bounds(selector).expect(selector);
+        assert!(
+            bounds.top() >= px(0.0) && bounds.bottom() <= px(480.0),
+            "{selector} outside the window: {bounds:?}"
+        );
+        cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+    };
+
+    click(cx, "about-button");
+    assert!(h.root.read_with(cx, |r, _| matches!(
+        r.dialog,
+        Some(Dialog::About { copied: false })
+    )));
+    // Not clicked: it would ask GitHub.
+    let updates = cx.debug_bounds("about-updates").expect("check for updates");
+    assert!(updates.bottom() <= px(480.0), "{updates:?}");
+    click(cx, "about-copy");
+    assert!(h.root.read_with(cx, |r, _| matches!(
+        r.dialog,
+        Some(Dialog::About { copied: true })
+    )));
+    let copied = cx
+        .read_from_clipboard()
+        .and_then(|item| item.text())
+        .expect("text copied");
+    assert!(copied.contains("Version: 1.2.3"), "{copied}");
+    assert!(copied.contains("Commit: 0123456789ab"), "{copied}");
+    assert!(!copied.contains("someone"), "{copied}");
+    click(cx, "about-close");
+    assert!(h.root.read_with(cx, |r, _| r.dialog.is_none()));
+
+    // The button is reachable behind a dialog: it must not replace it.
+    h.root.update(cx, |root, cx| {
+        root.dialog = Some(Dialog::Quit);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    click(cx, "about-button");
+    assert!(
+        h.root
+            .read_with(cx, |r, _| matches!(r.dialog, Some(Dialog::Quit)))
+    );
+    h.shutdown();
+}
+
+#[gpui::test]
+fn ftps_certificate_prompt_shows_the_problem_and_lists_the_trusted_host(cx: &mut TestAppContext) {
+    use application::{TrustDecision, TrustReason, TrustSubject};
+    use protocol_api::{TlsCertificate, TlsCertificateProblem, TrustOutcome};
+
+    let (h, cx) = Harness::new(cx, "ftps-trust");
+    cx.simulate_resize(size(px(1000.0), px(700.0)));
+    let verifier = h.services.trust_verifier();
+    let certificate = |fingerprint: &str| TlsCertificate {
+        host: "ftp.example.test".into(),
+        port: 21,
+        protocol: Protocol::Ftp,
+        common_name: "ftp.example.test".into(),
+        subject: "CN=ftp.example.test".into(),
+        issuer: "CN=Example Test CA".into(),
+        fingerprint: fingerprint.into(),
+        problem: TlsCertificateProblem::UnknownIssuer,
+        name_mismatch: false,
+    };
+    let state = h.state.clone();
+    let ask = |fingerprint: &str, decision: TrustDecision, cx: &mut VisualTestContext| {
+        let task = h
+            .runtime
+            .spawn(verifier.verify_tls_certificate(SessionId::new(), certificate(fingerprint)));
+        wait_until(cx, "certificate prompt", |cx| {
+            state.read_with(cx, |s, _| !s.prompts.is_empty())
+        });
+        // The prompt is drawn while it waits for the answer.
+        cx.run_until_parked();
+        let prompt = state.read_with(cx, |s, _| s.prompts[0].clone());
+        assert!(matches!(prompt.subject, TrustSubject::TlsCertificate(_)));
+        let content = crate::root::prompt_content(&prompt);
+        state.update(cx, |s, cx| s.answer_prompt(decision, cx));
+        let outcome = h.runtime.block_on(task).expect("join");
+        (prompt.reason, content, outcome)
+    };
+
+    let (reason, (title, lines, changed), outcome) = ask("SHA256:aa", TrustDecision::AcceptAndRemember, cx);
+    assert!(matches!(reason, TrustReason::Unknown { .. }));
+    assert_eq!(title, "Untrusted FTPS certificate");
+    assert!(!changed);
+    assert!(lines.iter().any(|l| l == "Fingerprint: SHA256:aa"));
+    assert!(lines.iter().any(|l| l.contains("unknown or untrusted authority")));
+    assert_eq!(outcome, TrustOutcome::Trusted);
+
+    let (reason, (title, lines, changed), outcome) = ask("SHA256:bb", TrustDecision::Reject, cx);
+    assert!(matches!(reason, TrustReason::Changed { .. }));
+    assert_eq!(title, "FTPS certificate changed");
+    assert!(changed);
+    assert!(lines.iter().any(|l| l == "Previously trusted: SHA256:aa"));
+    assert_eq!(outcome, TrustOutcome::Changed);
+
+    // The remembered certificate is listed with the other known hosts.
+    h.root.update(cx, |root, cx| root.open_known_hosts(cx));
+    let root = h.root.clone();
+    wait_until(cx, "known hosts loaded", |cx| {
+        root.read_with(cx, |r, _| matches!(&r.dialog, Some(Dialog::KnownHosts(Some(_)))))
+    });
+    let hosts = root.read_with(cx, |r, _| match &r.dialog {
+        Some(Dialog::KnownHosts(Some(hosts))) => hosts.clone(),
+        _ => Vec::new(),
+    });
+    assert_eq!(hosts.len(), 1);
+    assert_eq!(
+        (
+            hosts[0].protocol,
+            hosts[0].key_type.as_str(),
+            hosts[0].fingerprint.as_str()
+        ),
+        (Protocol::Ftp, "x509", "SHA256:aa")
+    );
+    h.shutdown();
+}
