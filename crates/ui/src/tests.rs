@@ -1000,6 +1000,7 @@ fn layout_is_restored_and_saved_after_changes(cx: &mut TestAppContext) {
         collapsed_groups: vec![kept, gone],
         ungrouped_collapsed: true,
         window: None,
+        ..UiPrefs::default()
     };
     let (h, cx) = Harness::with_layout(
         cx,

@@ -172,7 +172,10 @@ test procedure.
 - Session actions are in the tab menu (**⋯** or right click): **Disconnect** /
   **Reconnect**, **Full screen**, **Send to background**, **Move to a new
   window**, **Close session**. Terminal copy/paste: `Ctrl+Shift+C` /
-  `Ctrl+Shift+V`; scrollback: mouse wheel or `Shift+PageUp/PageDown`.
+  `Ctrl+Shift+V`; scrollback: mouse wheel or `Shift+PageUp/PageDown`;
+  font size: `Ctrl+=` / `Ctrl+-` / `Ctrl+0` (`Cmd` on macOS), for every
+  terminal (these keystrokes are not sent to the remote side; `Ctrl+Shift+-`
+  still sends `Ctrl+_`).
 - Keyboard shortcuts:
 
   | Action | Outside a session | Everywhere, including inside a session |
@@ -185,10 +188,12 @@ test procedure.
   remote desktop (remote applications use them); the `Ctrl+Alt` shortcuts are
   handled by Pearl Solutions Remote Client and are not sent to the remote side.
 - The layout is remembered across restarts: connections list shown or hidden,
-  collapsed groups, and the main window size, position and maximized / full
-  screen state (`ui-prefs.json` in the application data directory; it holds no
-  host, user name or password). A saved position that is no longer on a
-  connected display is ignored.
+  collapsed groups, the main window size, position and maximized / full
+  screen state, and the terminal font size (`ui-prefs.json` in the application
+  data directory; it holds no host, user name or password). A saved position
+  that is no longer on a connected display is ignored. The terminal font is
+  the platform's monospace font; set `"terminal_font_family": "Fira Code"`
+  in that file (application closed) to use another installed font.
 - **Files** (SSH) opens the SFTP panel. Downloads go to the user's Downloads
   directory. Upload by typing a local path or by dropping files from the file
   explorer onto the panel (folders are skipped; existing remote names are

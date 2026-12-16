@@ -39,6 +39,14 @@ pub fn run(services: Services, streams: EventStreams, layout: LayoutPrefs, build
     Application::new().run(move |cx| {
         text_input::bind_keys(cx);
         root::bind_keys(cx);
+        let mut font = terminal_view::TerminalFont {
+            size: layout.prefs.terminal_font_size,
+            ..Default::default()
+        };
+        if let Some(family) = &layout.prefs.terminal_font_family {
+            font.family = family.clone().into();
+        }
+        cx.set_global(font);
         let state = cx.new(|cx| {
             let mut state = AppState::new(services.clone())
                 .with_layout(layout)
@@ -46,6 +54,13 @@ pub fn run(services: Services, streams: EventStreams, layout: LayoutPrefs, build
             state.reload_catalog(cx);
             state
         });
+
+        let font_state = state.clone();
+        cx.observe_global::<terminal_view::TerminalFont>(move |cx| {
+            let size = cx.global::<terminal_view::TerminalFont>().size;
+            font_state.update(cx, |s, cx| s.remember_terminal_font_size(size, cx));
+        })
+        .detach();
 
         // Pump session and application events into the UI state. Tokio
         // channels can be awaited from GPUI's executor.

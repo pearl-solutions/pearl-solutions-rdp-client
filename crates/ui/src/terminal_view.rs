@@ -9,12 +9,13 @@ use std::rc::Rc;
 use std::sync::{Arc, PoisonError};
 
 use application::Services;
+use application::ui_prefs::{DEFAULT_TERMINAL_FONT_SIZE, clamp_terminal_font_size};
 use domain::SessionId;
 use gpui::{
-    App, Bounds, ClipboardItem, Context, Entity, FocusHandle, Focusable, FontStyle, FontWeight, KeyDownEvent,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, ScrollDelta, ScrollWheelEvent,
-    SharedString, StrikethroughStyle, TextRun, UnderlineStyle, Window, canvas, div, fill, font, point,
-    prelude::*, px, size,
+    App, Bounds, ClipboardItem, Context, Entity, FocusHandle, Focusable, FontStyle, FontWeight, Global,
+    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, ScrollDelta,
+    ScrollWheelEvent, SharedString, StrikethroughStyle, TextRun, UnderlineStyle, Window, canvas, div, fill,
+    font, point, prelude::*, px, size,
 };
 use protocol_api::{EngineCommand, RenderSignal, SharedTerminal};
 use terminal_engine::input::{Key, MAX_PASTE_BYTES, Modifiers, encode_key, encode_paste};
@@ -23,14 +24,65 @@ use terminal_engine::{TerminalSnapshot, clamp_size};
 use crate::sftp_panel::SftpPanel;
 use crate::theme;
 
-const FONT_SIZE: f32 = 14.0;
 const LINE_HEIGHT_FACTOR: f32 = 1.25;
+
+/// Font of every terminal view, shared by all windows. Changed by the zoom
+/// shortcuts; the application state saves the size in the layout
+/// preferences.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TerminalFont {
+    /// Size in pixels.
+    pub size: f32,
+    /// Font family.
+    pub family: SharedString,
+}
+
+impl Default for TerminalFont {
+    fn default() -> Self {
+        Self {
+            size: DEFAULT_TERMINAL_FONT_SIZE,
+            family: theme::mono_font_family().into(),
+        }
+    }
+}
+
+impl Global for TerminalFont {}
+
+impl TerminalFont {
+    fn current(cx: &App) -> Self {
+        cx.try_global::<Self>().cloned().unwrap_or_default()
+    }
+}
+
+/// Font zoom asked by a keystroke: platform key (Cmd) on macOS, Ctrl
+/// elsewhere, with `=`/`+`, `-` or `0`. The new size, or `None` when the
+/// keystroke is not a zoom shortcut (it then goes to the remote side).
+fn zoomed_size(key: &str, m: &gpui::Modifiers, size: f32) -> Option<f32> {
+    let zoom_key = if cfg!(target_os = "macos") {
+        m.platform && !m.control
+    } else {
+        m.control && !m.platform
+    };
+    if !zoom_key || m.alt {
+        return None;
+    }
+    // `+` needs Shift on many layouts; `-` and `0` do not, so Ctrl+Shift+-
+    // (Ctrl+_) still reaches the remote side.
+    let size = match (key, m.shift) {
+        ("=" | "+", _) => size + 1.0,
+        ("-", false) => size - 1.0,
+        ("0", false) => DEFAULT_TERMINAL_FONT_SIZE,
+        _ => return None,
+    };
+    Some(clamp_terminal_font_size(size))
+}
 
 #[derive(Clone, Copy)]
 struct Geometry {
     origin: gpui::Point<Pixels>,
     cell_width: Pixels,
     line_height: Pixels,
+    font_size: Pixels,
 }
 
 /// Terminal view of one SSH session.
@@ -189,7 +241,7 @@ impl TerminalView {
             .geometry
             .get()
             .map(|g| g.line_height)
-            .unwrap_or(px(FONT_SIZE * LINE_HEIGHT_FACTOR));
+            .unwrap_or(px(DEFAULT_TERMINAL_FONT_SIZE * LINE_HEIGHT_FACTOR));
         let lines = match event.delta {
             ScrollDelta::Lines(delta) => delta.y.round() as i32,
             ScrollDelta::Pixels(delta) => (delta.y / line_height).round() as i32,
@@ -219,6 +271,15 @@ impl TerminalView {
         }
         if m.control && m.shift && keystroke.key.eq_ignore_ascii_case("v") {
             self.paste(cx);
+            cx.stop_propagation();
+            return;
+        }
+        let font = TerminalFont::current(cx);
+        if let Some(size) = zoomed_size(&keystroke.key, m, font.size) {
+            if size != font.size {
+                cx.set_global(TerminalFont { size, ..font });
+                cx.refresh_windows();
+            }
             cx.stop_propagation();
             return;
         }
@@ -303,14 +364,15 @@ fn paint_snapshot(
     snapshot: &TerminalSnapshot,
     bounds: Bounds<Pixels>,
     geometry: Geometry,
+    family: SharedString,
     focused: bool,
     window: &mut Window,
     cx: &mut App,
 ) {
     let background = theme::hsla_from_u32(snapshot.background.to_u32());
     window.paint_quad(fill(bounds, background));
-    let base = font(theme::mono_font_family());
-    let font_size = px(FONT_SIZE);
+    let base = font(family);
+    let font_size = geometry.font_size;
     let cw = geometry.cell_width;
     let lh = geometry.line_height;
 
@@ -387,16 +449,15 @@ impl Render for TerminalView {
         let snapshot = self.snapshot();
         let focused = self.focus_handle.is_focused(window);
 
-        let font_size = px(FONT_SIZE);
-        let font_id = window
-            .text_system()
-            .resolve_font(&font(theme::mono_font_family()));
+        let TerminalFont { size, family } = TerminalFont::current(cx);
+        let font_size = px(size);
+        let font_id = window.text_system().resolve_font(&font(family.clone()));
         let cell_width = window
             .text_system()
             .advance(font_id, font_size, 'm')
             .map(|s| s.width)
-            .unwrap_or(px(FONT_SIZE * 0.6));
-        let line_height = px((FONT_SIZE * LINE_HEIGHT_FACTOR).round());
+            .unwrap_or(px(size * 0.6));
+        let line_height = px((size * LINE_HEIGHT_FACTOR).round());
 
         let geometry_slot = Rc::clone(&self.geometry);
         let last_size = Rc::clone(&self.last_size);
@@ -408,6 +469,7 @@ impl Render for TerminalView {
                     origin: bounds.origin,
                     cell_width,
                     line_height,
+                    font_size,
                 };
                 geometry_slot.set(Some(geometry));
                 let cols = (bounds.size.width / cell_width).floor().max(1.0) as u16;
@@ -423,7 +485,7 @@ impl Render for TerminalView {
                 geometry
             },
             move |bounds, geometry, window, cx| {
-                paint_snapshot(&snapshot, bounds, geometry, focused, window, cx);
+                paint_snapshot(&snapshot, bounds, geometry, family, focused, window, cx);
             },
         )
         .size_full();
@@ -454,5 +516,41 @@ impl Render for TerminalView {
             root = root.child(panel.clone());
         }
         root
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mods(primary: bool, shift: bool, alt: bool) -> gpui::Modifiers {
+        gpui::Modifiers {
+            control: primary && !cfg!(target_os = "macos"),
+            platform: primary && cfg!(target_os = "macos"),
+            shift,
+            alt,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn zoom_shortcuts_change_the_size_within_bounds() {
+        assert_eq!(zoomed_size("=", &mods(true, false, false), 14.0), Some(15.0));
+        assert_eq!(zoomed_size("+", &mods(true, true, false), 14.0), Some(15.0));
+        assert_eq!(zoomed_size("-", &mods(true, false, false), 14.0), Some(13.0));
+        assert_eq!(
+            zoomed_size("0", &mods(true, false, false), 20.0),
+            Some(DEFAULT_TERMINAL_FONT_SIZE)
+        );
+        assert_eq!(zoomed_size("=", &mods(true, false, false), 32.0), Some(32.0));
+        assert_eq!(zoomed_size("-", &mods(true, false, false), 8.0), Some(8.0));
+    }
+
+    #[test]
+    fn other_keystrokes_go_to_the_remote_side() {
+        assert_eq!(zoomed_size("=", &mods(false, false, false), 14.0), None);
+        assert_eq!(zoomed_size("-", &mods(true, true, false), 14.0), None);
+        assert_eq!(zoomed_size("=", &mods(true, false, true), 14.0), None);
+        assert_eq!(zoomed_size("c", &mods(true, false, false), 14.0), None);
     }
 }

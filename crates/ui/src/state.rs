@@ -308,6 +308,14 @@ impl AppState {
         }
     }
 
+    /// Remembers the terminal font size (zoom shortcuts).
+    pub fn remember_terminal_font_size(&mut self, size: f32, cx: &mut Context<Self>) {
+        if self.prefs.current.terminal_font_size != size {
+            self.prefs.current.terminal_font_size = size;
+            self.schedule_prefs_save(cx);
+        }
+    }
+
     /// The main window: the oldest window still open.
     pub fn primary_window(&self) -> Option<WindowId> {
         self.windows.keys().min().copied()

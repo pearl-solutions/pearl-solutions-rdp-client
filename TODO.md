@@ -86,7 +86,7 @@ or cost decision from the owner first.
       already stored on every connect but never shown. Effort: low.
 - [ ] **Keyboard launcher**: a shortcut to focus the search, arrows to pick,
       Enter to connect. Effort: low.
-- [ ] **Terminal font size** (Ctrl+= / Ctrl+- / Ctrl+0) and font family
+- [x] **Terminal font size** (Ctrl+= / Ctrl+- / Ctrl+0) and font family
       setting; the size is fixed at 14 px today. Mind the keys sent to the
       remote side. Effort: low.
 - [ ] **Import `~/.ssh/config` and `.rdp` files**, and open a `.rdp` passed

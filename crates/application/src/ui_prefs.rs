@@ -1,5 +1,5 @@
 //! Remembered window layout (`ui-prefs.json`): sidebar visibility,
-//! collapsed connection groups and main window placement.
+//! collapsed connection groups, main window placement and terminal font.
 //!
 //! The file only holds presentation preferences: no host, user name or
 //! secret. It is read once at start-up and written off the UI thread. A
@@ -20,6 +20,15 @@ pub const MAX_UI_PREFS_BYTES: u64 = 64 * 1024;
 
 /// Maximum number of collapsed groups kept (bounds memory on load).
 pub const MAX_COLLAPSED_GROUPS: usize = 1024;
+
+/// Default terminal font size, in pixels.
+pub const DEFAULT_TERMINAL_FONT_SIZE: f32 = 14.0;
+/// Smallest terminal font size.
+pub const MIN_TERMINAL_FONT_SIZE: f32 = 8.0;
+/// Largest terminal font size.
+pub const MAX_TERMINAL_FONT_SIZE: f32 = 32.0;
+/// Longest accepted terminal font family name, in bytes.
+pub const MAX_FONT_FAMILY_LEN: usize = 128;
 
 /// Window display state.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -65,6 +74,10 @@ pub struct UiPrefs {
     pub ungrouped_collapsed: bool,
     /// Placement of the main window.
     pub window: Option<WindowPlacement>,
+    /// Terminal font size in pixels, changed with the zoom shortcuts.
+    pub terminal_font_size: f32,
+    /// Terminal font family; `None` uses the platform's monospace font.
+    pub terminal_font_family: Option<String>,
 }
 
 impl Default for UiPrefs {
@@ -74,7 +87,19 @@ impl Default for UiPrefs {
             collapsed_groups: Vec::new(),
             ungrouped_collapsed: false,
             window: None,
+            terminal_font_size: DEFAULT_TERMINAL_FONT_SIZE,
+            terminal_font_family: None,
         }
+    }
+}
+
+/// Keeps a terminal font size in the accepted range (NaN gives the
+/// default).
+pub fn clamp_terminal_font_size(size: f32) -> f32 {
+    if size.is_nan() {
+        DEFAULT_TERMINAL_FONT_SIZE
+    } else {
+        size.clamp(MIN_TERMINAL_FONT_SIZE, MAX_TERMINAL_FONT_SIZE)
     }
 }
 
@@ -103,6 +128,12 @@ impl UiPrefs {
     pub fn parse(text: &str) -> Result<Self, serde_json::Error> {
         let mut prefs: Self = serde_json::from_str(text)?;
         prefs.collapsed_groups.truncate(MAX_COLLAPSED_GROUPS);
+        prefs.terminal_font_size = clamp_terminal_font_size(prefs.terminal_font_size);
+        prefs.terminal_font_family = prefs
+            .terminal_font_family
+            .take()
+            .map(|f| f.trim().to_owned())
+            .filter(|f| !f.is_empty() && f.len() <= MAX_FONT_FAMILY_LEN && !f.chars().any(char::is_control));
         Ok(prefs)
     }
 
@@ -223,6 +254,8 @@ mod tests {
                 height: 900.0,
                 mode: WindowMode::Maximized,
             }),
+            terminal_font_size: 18.0,
+            terminal_font_family: Some("Fira Code".to_owned()),
         }
     }
 
@@ -316,6 +349,26 @@ mod tests {
         assert!(prefs.sidebar_open);
         assert!(prefs.ungrouped_collapsed);
         assert!(prefs.window.is_none());
+    }
+
+    #[test]
+    fn terminal_font_values_are_checked() {
+        let prefs = UiPrefs::parse(r#"{"terminal_font_size": 400, "terminal_font_family": " Fira Code "}"#)
+            .expect("parse");
+        assert_eq!(prefs.terminal_font_size, MAX_TERMINAL_FONT_SIZE);
+        assert_eq!(prefs.terminal_font_family.as_deref(), Some("Fira Code"));
+        let prefs = UiPrefs::parse(r#"{"terminal_font_size": 1, "terminal_font_family": "a\u0007b"}"#)
+            .expect("parse");
+        assert_eq!(prefs.terminal_font_size, MIN_TERMINAL_FONT_SIZE);
+        assert_eq!(prefs.terminal_font_family, None);
+        let long = "x".repeat(MAX_FONT_FAMILY_LEN + 1);
+        let prefs = UiPrefs::parse(&format!(r#"{{"terminal_font_family": "{long}"}}"#)).expect("parse");
+        assert_eq!(prefs.terminal_font_family, None);
+        assert_eq!(
+            UiPrefs::parse("{}").expect("parse").terminal_font_size,
+            DEFAULT_TERMINAL_FONT_SIZE
+        );
+        assert_eq!(clamp_terminal_font_size(f32::NAN), DEFAULT_TERMINAL_FONT_SIZE);
     }
 
     #[test]
