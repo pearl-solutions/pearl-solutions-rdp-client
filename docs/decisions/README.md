@@ -27,3 +27,5 @@ Each record states context, options, decision, consequences, risks and date.
 | [0021](0021-file-explorer-sessions.md) | Two-pane file explorer as its own `Files` session (SFTP or FTP), neutral `RemoteFs` contract, bounded transfer queue, folders with limits, never overwrite |
 | [0022](0022-ftp-ftps-engine.md) | FTP/FTPS engine (`suppaftp`, rustls): FTPS by default with certificate trust like RDP, plain FTP behind a warning, passive mode only, storage schema 3 |
 | [0023](0023-encrypted-connection-archive.md) | Export/import through an archive encrypted with a password (Argon2id, AES-256-GCM); saved passwords only when ticked; replaces the plain JSON export |
+| [0024](0024-rd-gateway.md) | RD Gateway per RDP profile: session credentials by default, otherwise its own user name and keychain password; gateway certificate verified like the server's |
+| [0025](0025-local-terminal.md) | Local terminal (`local-engine`, `alacritty_terminal::tty`): default shell, detected shells, WSL or a custom command, quick tab without saving, storage schema 4; imports skip custom commands |

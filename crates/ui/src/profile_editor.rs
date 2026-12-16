@@ -2,17 +2,18 @@
 
 use std::path::PathBuf;
 
-use application::SecretUpdate;
+use application::{DetectedShell, SecretUpdate};
 use domain::{
-    ConnectionGroup, ConnectionOptions, ConnectionProfile, FtpOptions, FtpSecurity, GroupId, ProfileDraft,
-    ProfileId, Protocol, RdpOptions, RdpSecurityMode, SecretString, SshAuthMethod, SshOptions,
+    ConnectionGroup, ConnectionOptions, ConnectionProfile, FtpOptions, FtpSecurity, GroupId, LocalShell,
+    LocalTerminalOptions, ProfileDraft, ProfileId, Protocol, RdpGateway, RdpOptions, RdpSecurityMode,
+    SecretString, SshAuthMethod, SshOptions,
 };
 use gpui::{
     App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, KeyDownEvent,
     SharedString, Subscription, Window, div, prelude::*, px,
 };
 
-use crate::state::{AppState, NoticeLevel};
+use crate::state::{AppState, NoticeLevel, spawn_then};
 use crate::text_input::{Submitted, TextInput};
 use crate::theme;
 use crate::widgets::{button, checkbox, chip, danger_button, field};
@@ -42,6 +43,19 @@ pub(crate) const PLAIN_FTP_WARNING: &str = "Plain FTP is not encrypted: the user
 /// Shown under the FTP security chips while FTPS is selected.
 const FTPS_NOTE: &str = "The server's certificate is always verified. If the server refuses TLS, the \
      connection fails: it never falls back to plain FTP.";
+
+/// Shown under the shell choice of a local terminal (ADR 0025).
+const LOCAL_NOTE: &str = "The program runs on this computer, with your account's rights, in a new tab. \
+     Imports from a file keep only the default shell and WSL.";
+/// Shown under the custom command fields.
+const CUSTOM_COMMAND_NOTE: &str = "Arguments are separated by spaces; quotes are not interpreted.";
+
+/// Splits the arguments field of a custom command on whitespace.
+// shortcut: no quoting, so an argument cannot contain a space; add a
+// parser if users need one.
+fn split_args(text: &str) -> Vec<String> {
+    text.split_whitespace().map(str::to_owned).collect()
+}
 
 /// Opt-in RDP channels shown as checkboxes (all off unless the user ticks
 /// them, ADR 0012).
@@ -85,6 +99,14 @@ const RDP_FILES_LABEL: &str = "Copy and paste files";
 const RDP_FILES_NOTE: &str = "Files you copy here or drop on the session can be pasted on the server; \
      files copied there can be saved here. Needs clipboard text sharing.";
 
+/// Gateway section texts (ADR 0024).
+const RDP_GATEWAY_LABEL: &str = "Connect through an RD Gateway";
+const RDP_GATEWAY_NOTE: &str = "The connection goes through the gateway over HTTPS. Its certificate is \
+     verified like the server's.";
+const RDP_GATEWAY_SAME_LABEL: &str = "Use the same credentials as the session";
+const RDP_GATEWAY_SAME_NOTE: &str = "Otherwise the gateway has its own user name (user@domain for a domain \
+     account) and password.";
+
 /// Profile editor.
 pub struct ProfileEditor {
     state: Entity<AppState>,
@@ -93,6 +115,10 @@ pub struct ProfileEditor {
     auth: AuthChoice,
     security: RdpSecurityMode,
     rdp_channels: RdpChannelChoice,
+    /// The profile connects through an RD Gateway.
+    pub(crate) gateway_enabled: bool,
+    /// The gateway uses the session's credentials.
+    pub(crate) gateway_same_credentials: bool,
     pub(crate) ftp_security: FtpSecurity,
     forget_secret: bool,
     confirm_delete: bool,
@@ -113,7 +139,22 @@ pub struct ProfileEditor {
     width: Entity<TextInput>,
     height: Entity<TextInput>,
     domain: Entity<TextInput>,
+    pub(crate) gateway_host: Entity<TextInput>,
+    pub(crate) gateway_port: Entity<TextInput>,
+    pub(crate) gateway_username: Entity<TextInput>,
+    pub(crate) gateway_secret: Entity<TextInput>,
     pub(crate) start_dir: Entity<TextInput>,
+    /// Local terminal: the custom command is chosen (`program`, `args`)
+    /// rather than `local_shell`.
+    pub(crate) local_custom: bool,
+    /// Local terminal: the default shell or a detected one.
+    pub(crate) local_shell: LocalShell,
+    /// Shells found on this computer (`None` until they are found).
+    pub(crate) shells: Option<Vec<DetectedShell>>,
+    shells_requested: bool,
+    pub(crate) program: Entity<TextInput>,
+    pub(crate) args: Entity<TextInput>,
+    pub(crate) working_dir: Entity<TextInput>,
     /// Receives Escape when no field has the focus.
     focus_handle: FocusHandle,
     /// The name field takes the focus at the first render.
@@ -165,6 +206,21 @@ impl ProfileEditor {
             ConnectionOptions::Ssh(o) => (o.clone(), RdpOptions::default(), FtpOptions::default()),
             ConnectionOptions::Rdp(o) => (SshOptions::default(), o.clone(), FtpOptions::default()),
             ConnectionOptions::Ftp(o) => (SshOptions::default(), RdpOptions::default(), o.clone()),
+            ConnectionOptions::Local(_) => (
+                SshOptions::default(),
+                RdpOptions::default(),
+                FtpOptions::default(),
+            ),
+        };
+        let local = match &draft.options {
+            ConnectionOptions::Local(o) => o.clone(),
+            _ => LocalTerminalOptions::default(),
+        };
+        let (local_custom, local_shell, program, args) = match &local.shell {
+            LocalShell::Program { program, args } => {
+                (true, LocalShell::Default, program.clone(), args.join(" "))
+            }
+            other => (false, other.clone(), String::new(), String::new()),
         };
         let (auth, key_path) = match &ssh.auth {
             SshAuthMethod::Password => (AuthChoice::Password, String::new()),
@@ -181,12 +237,21 @@ impl ProfileEditor {
             secret: cx.new(|cx| TextInput::new(cx, "Leave empty to keep / not save").masked()),
             key_path: input(cx, "/home/me/.ssh/id_ed25519", key_path),
             term: input(cx, "TERM", ssh.term.clone()),
-            scrollback: input(cx, "Lines", ssh.scrollback_lines.to_string()),
+            scrollback: input(
+                cx,
+                "Lines",
+                match protocol {
+                    Protocol::Local => local.scrollback_lines,
+                    _ => ssh.scrollback_lines,
+                }
+                .to_string(),
+            ),
             timeout: input(
                 cx,
                 "Seconds",
                 match protocol {
-                    Protocol::Ssh => ssh.connect_timeout_secs.to_string(),
+                    // A local terminal has no timeout: the field is hidden.
+                    Protocol::Ssh | Protocol::Local => ssh.connect_timeout_secs.to_string(),
                     Protocol::Rdp => rdp.connect_timeout_secs.to_string(),
                     Protocol::Ftp => ftp.connect_timeout_secs.to_string(),
                 },
@@ -195,10 +260,43 @@ impl ProfileEditor {
             width: input(cx, "Width", rdp.width.to_string()),
             height: input(cx, "Height", rdp.height.to_string()),
             domain: input(cx, "Domain (optional)", rdp.domain.clone().unwrap_or_default()),
+            gateway_host: input(
+                cx,
+                "gateway.example",
+                rdp.gateway.as_ref().map(|g| g.host.clone()).unwrap_or_default(),
+            ),
+            gateway_port: input(
+                cx,
+                "Port",
+                rdp.gateway
+                    .as_ref()
+                    .map_or(RdpGateway::DEFAULT_PORT, |g| g.port)
+                    .to_string(),
+            ),
+            gateway_username: input(
+                cx,
+                "Gateway user name",
+                rdp.gateway
+                    .as_ref()
+                    .map(|g| g.username.clone())
+                    .unwrap_or_default(),
+            ),
+            gateway_secret: cx.new(|cx| TextInput::new(cx, "Required unless already saved").masked()),
             start_dir: input(
                 cx,
                 "/ (optional, the server's folder when empty)",
                 ftp.start_dir.clone().unwrap_or_default(),
+            ),
+            local_custom,
+            local_shell,
+            shells: None,
+            shells_requested: false,
+            program: input(cx, "pwsh.exe or /usr/local/bin/fish", program),
+            args: input(cx, "-NoLogo (optional)", args),
+            working_dir: input(
+                cx,
+                "Start folder (optional)",
+                local.working_dir.clone().unwrap_or_default(),
             ),
             state,
             editing,
@@ -206,6 +304,8 @@ impl ProfileEditor {
             auth,
             security: rdp.security,
             rdp_channels: RdpChannelChoice::from_options(&rdp),
+            gateway_enabled: rdp.gateway.is_some(),
+            gateway_same_credentials: rdp.gateway.as_ref().is_none_or(|g| g.use_session_credentials),
             ftp_security: ftp.security,
             forget_secret: false,
             confirm_delete: false,
@@ -231,14 +331,52 @@ impl ProfileEditor {
             &editor.width,
             &editor.height,
             &editor.domain,
+            &editor.gateway_host,
+            &editor.gateway_port,
+            &editor.gateway_username,
+            &editor.gateway_secret,
             &editor.start_dir,
+            &editor.program,
+            &editor.args,
+            &editor.working_dir,
         ]
         .map(Entity::clone);
         editor._submits = fields
             .iter()
             .map(|field| cx.subscribe(field, |this: &mut Self, _, _: &Submitted, cx| this.save(cx)))
             .collect();
+        if protocol == Protocol::Local {
+            editor.load_shells(cx);
+        }
         editor
+    }
+
+    /// Looks for the shells of this computer once, off the UI thread.
+    fn load_shells(&mut self, cx: &mut Context<Self>) {
+        if std::mem::replace(&mut self.shells_requested, true) {
+            return;
+        }
+        let services = self.state.read(cx).services.clone();
+        let detect = services.clone();
+        spawn_then(
+            &services,
+            cx,
+            async move { detect.detect_shells().await },
+            |editor: &mut Self, shells, cx| {
+                // A custom command that is a detected shell is shown as it.
+                if editor.local_custom {
+                    let typed = LocalShell::Program {
+                        program: editor.text(&editor.program, cx),
+                        args: split_args(&editor.text(&editor.args, cx)),
+                    };
+                    if shells.iter().any(|s| s.shell == typed) {
+                        editor.local_custom = false;
+                        editor.local_shell = typed;
+                    }
+                }
+                editor.shells = Some(shells);
+            },
+        );
     }
 
     fn text(&self, input: &Entity<TextInput>, cx: &App) -> String {
@@ -278,6 +416,20 @@ impl ProfileEditor {
                     domain: Some(self.text(&self.domain, cx)).filter(|d| !d.is_empty()),
                     security: self.security,
                     connect_timeout_secs: self.number(&self.timeout, "The timeout", cx)?,
+                    gateway: if self.gateway_enabled {
+                        Some(RdpGateway {
+                            host: self.text(&self.gateway_host, cx),
+                            port: self.number(&self.gateway_port, "The gateway port", cx)?,
+                            use_session_credentials: self.gateway_same_credentials,
+                            username: if self.gateway_same_credentials {
+                                String::new()
+                            } else {
+                                self.text(&self.gateway_username, cx)
+                            },
+                        })
+                    } else {
+                        None
+                    },
                     ..RdpOptions::default()
                 };
                 self.rdp_channels.apply(&mut rdp);
@@ -288,12 +440,38 @@ impl ProfileEditor {
                 connect_timeout_secs: self.number(&self.timeout, "The timeout", cx)?,
                 start_dir: Some(self.text(&self.start_dir, cx)).filter(|d| !d.is_empty()),
             }),
+            Protocol::Local => ConnectionOptions::Local(LocalTerminalOptions {
+                shell: if self.local_custom {
+                    LocalShell::Program {
+                        program: self.text(&self.program, cx),
+                        args: split_args(&self.text(&self.args, cx)),
+                    }
+                } else {
+                    self.local_shell.clone()
+                },
+                working_dir: Some(self.text(&self.working_dir, cx)).filter(|d| !d.is_empty()),
+                scrollback_lines: self.number(&self.scrollback, "The scrollback", cx)?,
+            }),
         };
+        // A local terminal has no host, port or user name (ADR 0025).
+        let local = self.protocol == Protocol::Local;
         let draft = ProfileDraft {
             name: self.text(&self.name, cx),
-            host: self.text(&self.host, cx),
-            port: self.number(&self.port, "The port", cx)?,
-            username: self.text(&self.username, cx),
+            host: if local {
+                String::new()
+            } else {
+                self.text(&self.host, cx)
+            },
+            port: if local {
+                0
+            } else {
+                self.number(&self.port, "The port", cx)?
+            },
+            username: if local {
+                String::new()
+            } else {
+                self.text(&self.username, cx)
+            },
             group_id,
             tags: self
                 .text(&self.tags, cx)
@@ -341,9 +519,26 @@ impl ProfileEditor {
                 return;
             }
         };
+        // The gateway is never prompted for: a gateway that gets its own
+        // credentials here needs its password now.
+        let typed_gateway = self.gateway_secret.read(cx).text().to_owned();
+        let had_own_gateway = self.editing.as_ref().is_some_and(
+            |p| matches!(&p.options, ConnectionOptions::Rdp(rdp) if rdp.gateway_has_own_credentials()),
+        );
+        if typed_gateway.is_empty()
+            && !had_own_gateway
+            && matches!(&draft.options, ConnectionOptions::Rdp(rdp) if rdp.gateway_has_own_credentials())
+        {
+            self.error = Some("Enter the gateway password: the gateway does not ask for it.".into());
+            cx.notify();
+            return;
+        }
         let typed_secret = self.secret.read(cx).text().to_owned();
         let has_saved = self.editing.as_ref().is_some_and(|p| p.has_saved_secret);
-        let secret = if self.uses_agent() {
+        let secret = if self.protocol == Protocol::Local {
+            // Nothing to keep in the keychain for a local terminal.
+            SecretUpdate::Keep
+        } else if self.uses_agent() {
             // The agent signs: a secret typed before switching to it is
             // dropped, and one left from a former login is forgotten.
             if has_saved {
@@ -359,6 +554,14 @@ impl ProfileEditor {
             SecretUpdate::Keep
         };
         self.secret.update(cx, |input, cx| input.clear(cx));
+        // Saved only while the gateway has its own credentials; the
+        // services delete it otherwise.
+        let gateway_secret = if typed_gateway.is_empty() {
+            SecretUpdate::Keep
+        } else {
+            SecretUpdate::Set(SecretString::new(typed_gateway))
+        };
+        self.gateway_secret.update(cx, |input, cx| input.clear(cx));
         let id: Option<ProfileId> = self.editing.as_ref().map(|p| p.id);
         self.saving = true;
         self.error = None;
@@ -371,7 +574,9 @@ impl ProfileEditor {
                     if let Some(group) = new_group {
                         services.save_group(group).await?;
                     }
-                    services.save_profile(id, draft, secret).await
+                    services
+                        .save_profile_with_gateway(id, draft, secret, gateway_secret)
+                        .await
                 },
                 move |state, result, cx| {
                     match result {
@@ -436,17 +641,92 @@ impl ProfileEditor {
         let port = protocol.default_port().to_string();
         self.port.update(cx, |i, cx| i.set_text(port, cx));
         let timeout = match protocol {
-            Protocol::Ssh => SshOptions::default().connect_timeout_secs,
+            Protocol::Ssh | Protocol::Local => SshOptions::default().connect_timeout_secs,
             Protocol::Rdp => RdpOptions::default().connect_timeout_secs,
             Protocol::Ftp => FtpOptions::default().connect_timeout_secs,
         };
         self.timeout
             .update(cx, |i, cx| i.set_text(timeout.to_string(), cx));
+        if protocol == Protocol::Local {
+            self.load_shells(cx);
+        }
         cx.notify();
     }
 }
 
 impl ProfileEditor {
+    /// Shell choice, custom command and terminal fields of a local
+    /// terminal.
+    fn render_local(&self, form: gpui::Div, cx: &mut Context<Self>) -> gpui::Div {
+        let mut choices: Vec<(String, LocalShell)> = vec![("Default shell".to_owned(), LocalShell::Default)];
+        for shell in self.shells.iter().flatten() {
+            choices.push((shell.label.clone(), shell.shell.clone()));
+        }
+        // A stored choice this computer does not offer (WSL elsewhere).
+        if !choices.iter().any(|(_, shell)| *shell == self.local_shell) {
+            choices.push((self.local_shell.label(), self.local_shell.clone()));
+        }
+        let mut chips = row().flex_wrap().gap_2();
+        for (index, (label, shell)) in choices.into_iter().enumerate() {
+            let selected = !self.local_custom && shell == self.local_shell;
+            chips = chips.child(
+                chip(SharedString::from(format!("shell-{index}")), label, selected)
+                    .debug_selector(move || format!("shell-{index}"))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.local_custom = false;
+                        this.local_shell = shell.clone();
+                        cx.notify();
+                    })),
+            );
+        }
+        chips = chips.child(
+            chip("shell-custom", "Custom command", self.local_custom)
+                .debug_selector(|| "shell-custom".into())
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.local_custom = true;
+                    cx.notify();
+                })),
+        );
+        let mut form = form.child(section("Shell")).child(chips);
+        if self.shells.is_none() {
+            form = form.child(
+                div()
+                    .text_xs()
+                    .text_color(theme::muted())
+                    .child("Looking for the shells of this computer…"),
+            );
+        }
+        if self.local_custom {
+            form = form
+                .child(
+                    row()
+                        .child(div().flex_1().child(field("Program", self.program.clone())))
+                        .child(div().flex_1().child(field("Arguments", self.args.clone()))),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(theme::muted())
+                        .child(CUSTOM_COMMAND_NOTE),
+                );
+        }
+        form.child(div().text_xs().text_color(theme::muted()).child(LOCAL_NOTE))
+            .child(section("Terminal"))
+            .child(
+                row()
+                    .child(
+                        div()
+                            .flex_1()
+                            .child(field("Start folder", self.working_dir.clone())),
+                    )
+                    .child(
+                        div()
+                            .w(px(160.0))
+                            .child(field("Scrollback lines", self.scrollback.clone())),
+                    ),
+            )
+    }
+
     /// Whether the profile authenticates with the SSH agent (no secret).
     fn uses_agent(&self) -> bool {
         self.protocol == Protocol::Ssh && self.auth == AuthChoice::Agent
@@ -557,23 +837,30 @@ impl Render for ProfileEditor {
                         chip("proto-ftp", "FTP", self.protocol == Protocol::Ftp)
                             .debug_selector(|| "proto-ftp".into())
                             .on_click(cx.listener(|this, _, _, cx| this.set_protocol(Protocol::Ftp, cx))),
+                    )
+                    .child(
+                        chip("proto-local", "Local terminal", self.protocol == Protocol::Local)
+                            .debug_selector(|| "proto-local".into())
+                            .on_click(cx.listener(|this, _, _, cx| this.set_protocol(Protocol::Local, cx))),
                     ),
             );
         }
 
-        form = form
-            .child(field("Name", self.name.clone()))
-            .child(
-                row()
-                    .child(div().flex_1().child(field("Host", self.host.clone())))
-                    .child(div().w(px(110.0)).child(field("Port", self.port.clone()))),
-            )
-            .child(field("User name", self.username.clone()))
-            .child(
-                row()
-                    .child(div().flex_1().child(field("Group", self.group.clone())))
-                    .child(div().flex_1().child(field("Tags", self.tags.clone()))),
-            );
+        form = form.child(field("Name", self.name.clone()));
+        if self.protocol != Protocol::Local {
+            form = form
+                .child(
+                    row()
+                        .child(div().flex_1().child(field("Host", self.host.clone())))
+                        .child(div().w(px(110.0)).child(field("Port", self.port.clone()))),
+                )
+                .child(field("User name", self.username.clone()));
+        }
+        form = form.child(
+            row()
+                .child(div().flex_1().child(field("Group", self.group.clone())))
+                .child(div().flex_1().child(field("Tags", self.tags.clone()))),
+        );
 
         match self.protocol {
             Protocol::Ssh => {
@@ -679,6 +966,58 @@ impl Render for ProfileEditor {
                                 ),
                         )
                         .child(field("Connect timeout (s)", self.timeout.clone()));
+                form = form.child(section("Gateway")).child(option_row(
+                    checkbox("rdp-gateway", RDP_GATEWAY_LABEL, self.gateway_enabled)
+                        .debug_selector(|| "rdp-gateway".into())
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.gateway_enabled = !this.gateway_enabled;
+                            cx.notify();
+                        })),
+                    RDP_GATEWAY_NOTE,
+                ));
+                if self.gateway_enabled {
+                    form = form
+                        .child(
+                            row()
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .child(field("Gateway host", self.gateway_host.clone())),
+                                )
+                                .child(
+                                    div()
+                                        .w(px(110.0))
+                                        .child(field("Gateway port", self.gateway_port.clone())),
+                                ),
+                        )
+                        .child(option_row(
+                            checkbox(
+                                "rdp-gateway-same",
+                                RDP_GATEWAY_SAME_LABEL,
+                                self.gateway_same_credentials,
+                            )
+                            .debug_selector(|| "rdp-gateway-same".into())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.gateway_same_credentials = !this.gateway_same_credentials;
+                                cx.notify();
+                            })),
+                            RDP_GATEWAY_SAME_NOTE,
+                        ));
+                    if !self.gateway_same_credentials {
+                        form = form.child(
+                            row()
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .child(field("Gateway user name", self.gateway_username.clone())),
+                                )
+                                .child(div().flex_1().child(field(
+                                    "Gateway password (saved in the system keychain)",
+                                    self.gateway_secret.clone(),
+                                ))),
+                        );
+                    }
+                }
                 form = form
                     .child(section("Optional features"))
                     .child(option_row(
@@ -734,6 +1073,7 @@ impl Render for ProfileEditor {
                             .child("Drive, printer, smart-card and port redirection are not available."),
                     );
             }
+            Protocol::Local => form = self.render_local(form, cx),
             Protocol::Ftp => {
                 let plain = self.ftp_security == FtpSecurity::Plain;
                 form = form.child(section("Security")).child(
@@ -788,7 +1128,9 @@ impl Render for ProfileEditor {
             }
         }
 
-        if self.uses_agent() {
+        if self.protocol == Protocol::Local {
+            // No secret.
+        } else if self.uses_agent() {
             form = form.child(
                 div()
                     .debug_selector(|| "profile-editor-agent-note".into())
@@ -802,7 +1144,7 @@ impl Render for ProfileEditor {
                 .child(section("Secret"))
                 .child(field(secret_label, self.secret.clone()));
         }
-        if has_saved && !self.uses_agent() {
+        if has_saved && !self.uses_agent() && self.protocol != Protocol::Local {
             form = form.child(
                 checkbox("forget-secret", "Forget the saved secret", self.forget_secret).on_click(
                     cx.listener(|this, _, _, cx| {
@@ -923,13 +1265,26 @@ mod tests {
     }
 
     #[test]
+    fn custom_command_arguments_split_on_whitespace() {
+        assert_eq!(split_args(""), Vec::<String>::new());
+        assert_eq!(
+            split_args("  -NoLogo   -NoExit\t-x "),
+            ["-NoLogo", "-NoExit", "-x"]
+        );
+    }
+
+    #[test]
     fn option_descriptions_are_one_line() {
         for note in [
             RDP_GRAPHICS_NOTE,
             RDP_AUDIO_NOTE,
             RDP_CLIPBOARD_NOTE,
             RDP_FILES_NOTE,
+            RDP_GATEWAY_NOTE,
+            RDP_GATEWAY_SAME_NOTE,
             FTPS_NOTE,
+            LOCAL_NOTE,
+            CUSTOM_COMMAND_NOTE,
         ] {
             assert!(!note.contains('\n'));
             assert!(note.len() < 200, "{note}");

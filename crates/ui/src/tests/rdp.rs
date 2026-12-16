@@ -167,7 +167,7 @@ fn open_mock_session(
 
     let factory = MockFactory::new(MockBehavior::Echo);
     let (kind, surface) = match protocol {
-        Protocol::Ssh => (domain::SessionKind::Terminal, factory.surface()),
+        Protocol::Ssh | Protocol::Local => (domain::SessionKind::Terminal, factory.surface()),
         Protocol::Rdp => (
             domain::SessionKind::Desktop,
             SessionSurface::Frame {

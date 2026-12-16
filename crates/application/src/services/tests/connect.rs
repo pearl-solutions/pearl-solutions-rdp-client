@@ -535,6 +535,39 @@ async fn rdp_asks_for_the_user_name_and_the_password() {
     assert_eq!(retry.username, "tester");
 }
 
+#[tokio::test]
+async fn a_missing_gateway_password_is_not_asked_as_the_session_password() {
+    if !rdp_engine::is_supported() {
+        return;
+    }
+    let (services, mut events, _creds, _dir) = services();
+    let mut draft = ssh_draft(3389);
+    draft.host = "192.0.2.1".into();
+    draft.options = ConnectionOptions::Rdp(RdpOptions {
+        gateway: Some(domain::RdpGateway {
+            host: "gw.example.test".into(),
+            port: 443,
+            use_session_credentials: false,
+            username: "gw-user".into(),
+        }),
+        ..RdpOptions::default()
+    });
+    let profile = services
+        .save_profile(None, draft, SecretUpdate::Set(SecretString::from("pw")))
+        .await
+        .expect("save");
+    // Fails before any network traffic: no gateway password is saved.
+    let id = services
+        .connect(profile.id, ConnectCredentials::default())
+        .await
+        .expect("connect");
+    assert_eq!(
+        next_failure(&mut events, id).await.kind,
+        FailureKind::GatewayCredentials
+    );
+    assert!(services.credential_retry(id).await.is_none());
+}
+
 /// In-process SSH agents for agent profiles; the user's real agent is never
 /// reached by the tests.
 mod test_agent {

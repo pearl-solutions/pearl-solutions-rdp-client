@@ -341,3 +341,167 @@ async fn saved_workspaces_lifecycle() {
     assert!(catalog.workspaces.is_empty());
     assert_eq!(catalog.profiles.len(), 1);
 }
+
+fn gateway_draft(use_session_credentials: bool) -> ProfileDraft {
+    let mut draft = ssh_draft(3389);
+    draft.options = ConnectionOptions::Rdp(RdpOptions {
+        gateway: Some(domain::RdpGateway {
+            host: "gw.example.test".into(),
+            port: 443,
+            use_session_credentials,
+            username: if use_session_credentials {
+                String::new()
+            } else {
+                "gw-user".into()
+            },
+        }),
+        ..RdpOptions::default()
+    });
+    draft
+}
+
+#[tokio::test]
+async fn gateway_passwords_live_in_the_keychain_only_while_used() {
+    let (services, _events, creds, _dir) = services();
+    let gateway_pw = |id| {
+        creds
+            .get(CredentialKey::gateway_password(id))
+            .expect("get")
+            .map(|s| s.expose().to_owned())
+    };
+    let profile = services
+        .save_profile_with_gateway(
+            None,
+            gateway_draft(false),
+            SecretUpdate::Set(SecretString::from("pw")),
+            SecretUpdate::Set(SecretString::from("gw-pw")),
+        )
+        .await
+        .expect("save");
+    assert_eq!(gateway_pw(profile.id).as_deref(), Some("gw-pw"));
+    // Never in the stored options.
+    let stored = services.load().await.expect("load").profiles;
+    assert!(!format!("{:?}", stored[0].options).contains("gw-pw"));
+
+    // Kept by a plain save; forgetting the session's secret keeps it.
+    services
+        .save_profile(Some(profile.id), gateway_draft(false), SecretUpdate::Clear)
+        .await
+        .expect("save");
+    assert_eq!(gateway_pw(profile.id).as_deref(), Some("gw-pw"));
+    assert_eq!(creds.get(CredentialKey::password(profile.id)).expect("get"), None);
+
+    // Replaced, then deleted when the gateway shares the session's
+    // credentials; a password given with them is ignored.
+    services
+        .save_profile_with_gateway(
+            Some(profile.id),
+            gateway_draft(false),
+            SecretUpdate::Keep,
+            SecretUpdate::Set(SecretString::from("gw-pw-2")),
+        )
+        .await
+        .expect("save");
+    assert_eq!(gateway_pw(profile.id).as_deref(), Some("gw-pw-2"));
+    services
+        .save_profile_with_gateway(
+            Some(profile.id),
+            gateway_draft(true),
+            SecretUpdate::Keep,
+            SecretUpdate::Set(SecretString::from("ignored")),
+        )
+        .await
+        .expect("save");
+    assert_eq!(gateway_pw(profile.id), None);
+
+    // Deleted with the gateway, and with the profile.
+    services
+        .save_profile_with_gateway(
+            Some(profile.id),
+            gateway_draft(false),
+            SecretUpdate::Keep,
+            SecretUpdate::Set(SecretString::from("gw-pw-3")),
+        )
+        .await
+        .expect("save");
+    let mut direct = ssh_draft(3389);
+    direct.options = ConnectionOptions::Rdp(RdpOptions::default());
+    services
+        .save_profile(Some(profile.id), direct, SecretUpdate::Keep)
+        .await
+        .expect("save");
+    assert_eq!(gateway_pw(profile.id), None);
+    services
+        .save_profile_with_gateway(
+            Some(profile.id),
+            gateway_draft(false),
+            SecretUpdate::Keep,
+            SecretUpdate::Set(SecretString::from("gw-pw-4")),
+        )
+        .await
+        .expect("save");
+    services.delete_profile(profile.id).await.expect("delete");
+    assert_eq!(gateway_pw(profile.id), None);
+}
+
+#[tokio::test]
+async fn gateway_settings_and_password_travel_in_archives() {
+    let (source, _events, _creds, dir) = services();
+    let own = source
+        .save_profile_with_gateway(
+            None,
+            gateway_draft(false),
+            SecretUpdate::Keep,
+            SecretUpdate::Set(SecretString::from("gw-s3cret")),
+        )
+        .await
+        .expect("save");
+    let shared = source
+        .save_profile(None, gateway_draft(true), SecretUpdate::Keep)
+        .await
+        .expect("save");
+    let password = || SecretString::from("archive-password");
+
+    // A JSON export carries the gateway settings, never the password.
+    let catalog = source.load().await.expect("load");
+    let json = import_export::export(&catalog.profiles, &catalog.groups).expect("json");
+    assert!(json.contains("gw.example.test"));
+    assert!(!json.contains("gw-s3cret"));
+
+    let path = dir.path().join("gateway.psrc");
+    let report = source
+        .export_archive(path.clone(), password(), true)
+        .await
+        .expect("export");
+    assert_eq!(report.secrets, 1);
+    let (target, _events, target_creds, _dir) = services();
+    let report = target.import_from(path, Some(password())).await.expect("import");
+    assert_eq!(
+        (report.imported, report.secrets, report.secrets_not_saved),
+        (2, 1, 0)
+    );
+    let imported = target.load().await.expect("load").profiles;
+    for original in [&own, &shared] {
+        let copy = imported.iter().find(|p| p.id == original.id).expect("imported");
+        let (ConnectionOptions::Rdp(copy), ConnectionOptions::Rdp(original)) =
+            (&copy.options, &original.options)
+        else {
+            panic!("rdp options expected");
+        };
+        assert_eq!(copy.gateway, original.gateway);
+    }
+    assert_eq!(
+        target_creds
+            .get(CredentialKey::gateway_password(own.id))
+            .expect("get")
+            .map(|s| s.expose().to_owned())
+            .as_deref(),
+        Some("gw-s3cret")
+    );
+    assert_eq!(
+        target_creds
+            .get(CredentialKey::gateway_password(shared.id))
+            .expect("get"),
+        None
+    );
+}

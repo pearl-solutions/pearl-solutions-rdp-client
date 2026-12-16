@@ -21,6 +21,7 @@ pub mod workspace;
 
 pub use config::AppConfig;
 pub use events::{AppEvent, TransferId};
+pub use local_engine::detect::DetectedShell;
 pub use local_fs::{LocalEntry, LocalListing};
 pub use services::{
     AppError, AppPaths, Catalog, ConnectCredentials, CredentialNeed, CredentialRetry, EventStreams,

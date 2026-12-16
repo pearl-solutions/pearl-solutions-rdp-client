@@ -217,6 +217,24 @@ pub struct ClientConfig<'a> {
     pub config_dir: &'a str,
     /// Optional channels.
     pub options: ChannelOptions,
+    /// RD Gateway to connect through (ADR 0024); direct when `None`.
+    pub gateway: Option<GatewayConfig<'a>>,
+}
+
+/// RD Gateway parameters (ADR 0024). Strings must not contain NUL bytes.
+#[derive(Clone, Copy)]
+pub struct GatewayConfig<'a> {
+    /// Gateway host.
+    pub host: &'a str,
+    /// Gateway port.
+    pub port: u16,
+    /// Log on to the gateway with the session's user name, password and
+    /// domain; `username` and `password` are then ignored.
+    pub use_session_credentials: bool,
+    /// Gateway user name.
+    pub username: &'a str,
+    /// Gateway password.
+    pub password: &'a str,
 }
 
 /// Certificate details passed to [`ClientCallbacks::verify_certificate`].
@@ -234,6 +252,8 @@ pub struct CertificateInfo {
     pub name_mismatch: bool,
     /// FreeRDP reports the certificate changed compared to its own store.
     pub changed: bool,
+    /// Certificate of the RD Gateway, not of the RDP server.
+    pub gateway: bool,
 }
 
 /// A frame update: the whole primary surface and the dirty rectangle.
@@ -296,8 +316,12 @@ pub struct ConnectError {
     pub name: String,
     /// The certificate was rejected by [`ClientCallbacks::verify_certificate`].
     pub certificate_rejected: bool,
+    /// The rejected certificate was the RD Gateway's.
+    pub gateway_certificate_rejected: bool,
     /// FreeRDP needed credentials that were not provided.
     pub credentials_required: bool,
+    /// The RD Gateway needed credentials that were not provided.
+    pub gateway_credentials_required: bool,
     /// The connection was refused before contacting the server because the
     /// loaded channels did not match the redirection policy.
     pub channel_policy_violation: bool,
@@ -391,7 +415,9 @@ impl DisplayControl {
 struct CallbackState {
     callbacks: Box<dyn ClientCallbacks>,
     certificate_rejected: bool,
+    gateway_certificate_rejected: bool,
     credentials_required: bool,
+    gateway_credentials_required: bool,
     /// Set by the channel loader wrapper when the policy check failed.
     channel_policy_violation: bool,
     /// Set by the channel loader wrapper when the policy check passed.

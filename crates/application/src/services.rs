@@ -11,10 +11,12 @@ use std::time::Duration;
 
 use credentials::{CredentialError, CredentialKey, CredentialStore};
 use domain::{
-    ConnectionGroup, ConnectionOptions, ConnectionProfile, FailureKind, FtpOptions, GroupId, ProfileDraft,
-    ProfileId, Protocol, SavedWorkspace, SavedWorkspaceId, SecretString, SessionFailure, SessionId,
-    SessionKind, SessionStatus, SshAuthMethod, ValidationError,
+    ConnectionGroup, ConnectionOptions, ConnectionProfile, FailureKind, FtpOptions, GroupId, LocalShell,
+    LocalTerminalOptions, ProfileDraft, ProfileId, Protocol, SavedWorkspace, SavedWorkspaceId, SecretString,
+    SessionFailure, SessionId, SessionKind, SessionStatus, SshAuthMethod, ValidationError,
 };
+use local_engine::LocalLaunch;
+use local_engine::detect::{self, DetectedShell};
 use protocol_api::files::check_remote_dir;
 use protocol_api::{FileSlot, FrameBuffer, RemoteFs, RenderSignal, SessionSurface};
 use session_manager::{
@@ -34,8 +36,8 @@ use tracing::{info, warn};
 
 use crate::config::AppConfig;
 use crate::events::{APP_EVENT_CAPACITY, AppEvent, TransferId};
-use crate::factories::{FtpFactory, RdpFactory, SshFactory, SshSurface, TypedSecrets};
-use crate::import_export::archive::{self, ArchiveError};
+use crate::factories::{FtpFactory, LocalFactory, RdpFactory, SshFactory, SshSurface, TypedSecrets};
+use crate::import_export::archive::{self, ArchiveError, ArchiveSecrets};
 use crate::import_export::{self, ImportError};
 use crate::local_fs::{self, LocalListing, MAX_LOCAL_ENTRIES};
 use crate::transfers::{MAX_QUEUED_TRANSFERS, NewTransfer, TransferInfo, TransferJob, TransferQueues};
@@ -267,6 +269,8 @@ struct Inner {
     updates: UpdateService,
     /// SSH agent used by agent profiles.
     ssh_agent: Mutex<Arc<dyn AgentConnector>>,
+    /// Program of the quick "New local terminal" action.
+    quick_shell: Mutex<LocalShell>,
 }
 
 /// Application services. Cheap to clone.
@@ -340,6 +344,7 @@ impl Services {
                 shutdown,
                 updates: UpdateService::new(config.updates.check_at_startup),
                 ssh_agent: Mutex::new(Arc::new(SystemAgent)),
+                quick_shell: Mutex::new(LocalShell::Default),
             }),
         };
 
@@ -570,14 +575,31 @@ impl Services {
         draft: ProfileDraft,
         secret: SecretUpdate,
     ) -> Result<ConnectionProfile, AppError> {
+        self.save_profile_with_gateway(id, draft, secret, SecretUpdate::Keep)
+            .await
+    }
+
+    /// As [`Services::save_profile`], and updates the saved password of the
+    /// profile's RD Gateway (ADR 0024). That password is only kept while
+    /// the gateway has its own credentials: it is deleted when the profile
+    /// goes back to the session's credentials or drops its gateway, and
+    /// `gateway_secret` is then ignored.
+    pub async fn save_profile_with_gateway(
+        &self,
+        id: Option<ProfileId>,
+        draft: ProfileDraft,
+        secret: SecretUpdate,
+        gateway_secret: SecretUpdate,
+    ) -> Result<ConnectionProfile, AppError> {
         let now = OffsetDateTime::now_utc();
-        let mut profile = match id {
+        let (mut profile, had_gateway_secret) = match id {
             Some(id) => {
                 let mut profile = self.profile(id).await?;
+                let had = gateway_has_own_credentials(&profile);
                 draft.apply_to(&mut profile, now)?;
-                profile
+                (profile, had)
             }
-            None => draft.into_new_profile(now)?,
+            None => (draft.into_new_profile(now)?, false),
         };
         let key = secret_key(&profile);
         match secret {
@@ -590,9 +612,25 @@ impl Services {
                 profile.has_saved_secret = true;
             }
             SecretUpdate::Clear => {
-                self.forget_secrets(profile.id).await?;
+                // The gateway's password is not the profile's secret.
+                let id = profile.id;
+                self.credentials(move |c| {
+                    c.delete(CredentialKey::password(id))?;
+                    c.delete(CredentialKey::key_passphrase(id))
+                })
+                .await?;
                 profile.has_saved_secret = false;
             }
+        }
+        let gateway_key = CredentialKey::gateway_password(profile.id);
+        if gateway_has_own_credentials(&profile) {
+            match gateway_secret {
+                SecretUpdate::Keep => {}
+                SecretUpdate::Set(secret) => self.credentials(move |c| c.set(gateway_key, &secret)).await?,
+                SecretUpdate::Clear => self.credentials(move |c| c.delete(gateway_key)).await?,
+            }
+        } else if had_gateway_secret {
+            self.credentials(move |c| c.delete(gateway_key)).await?;
         }
         let saved = profile.clone();
         self.blocking(move |store| store.upsert_profile(&saved)).await?;
@@ -600,10 +638,12 @@ impl Services {
         Ok(profile)
     }
 
+    /// Deletes every saved secret of a profile, its gateway's included.
     async fn forget_secrets(&self, id: ProfileId) -> Result<(), AppError> {
         self.credentials(move |c| {
             c.delete(CredentialKey::password(id))?;
-            c.delete(CredentialKey::key_passphrase(id))
+            c.delete(CredentialKey::key_passphrase(id))?;
+            c.delete(CredentialKey::gateway_password(id))
         })
         .await
     }
@@ -679,12 +719,100 @@ impl Services {
             .unwrap_or_else(PoisonError::into_inner) = agent;
     }
 
+    /// Replaces the program of [`Services::open_local_terminal`] (the
+    /// default shell by default); meant for tests, which must not start the
+    /// user's login shell.
+    pub fn set_quick_terminal_shell(&self, shell: LocalShell) {
+        *self
+            .inner
+            .quick_shell
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = shell;
+    }
+
+    /// Shells found on this computer, for the profile editor (ADR 0025).
+    /// Runs on a blocking thread (on Windows it runs `wsl.exe -l -q`, with
+    /// a timeout).
+    pub async fn detect_shells(&self) -> Vec<DetectedShell> {
+        tokio::task::spawn_blocking(detect::detect_shells)
+            .await
+            .unwrap_or_default()
+    }
+
+    /// Opens a local terminal running the default shell, without saving
+    /// anything (ADR 0025). The session's profile exists only in memory:
+    /// it is not in the catalog, so it is never listed nor saved in a
+    /// workspace. Never blocks: the program starts in the engine.
+    pub fn open_local_terminal(&self) -> Result<SessionId, AppError> {
+        let shell = self
+            .inner
+            .quick_shell
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let mut draft = ProfileDraft::new(Protocol::Local);
+        draft.name = "Local terminal".to_owned();
+        draft.options = ConnectionOptions::Local(LocalTerminalOptions {
+            shell,
+            ..LocalTerminalOptions::default()
+        });
+        let profile = draft.into_new_profile(OffsetDateTime::now_utc())?;
+        self.open_local(profile)
+    }
+
+    /// Opens the session of a local terminal profile (saved or not).
+    fn open_local(&self, profile: ConnectionProfile) -> Result<SessionId, AppError> {
+        let ConnectionOptions::Local(local) = &profile.options else {
+            return Err(AppError::Internal);
+        };
+        let terminal = Arc::new(Mutex::new(TerminalEmulator::new(
+            INITIAL_COLS,
+            INITIAL_ROWS,
+            local.scrollback_lines as usize,
+        )));
+        let signal = Arc::new(RenderSignal::default());
+        let factory = LocalFactory {
+            launch: LocalLaunch {
+                shell: local.shell.clone(),
+                working_dir: local.working_dir.as_ref().map(PathBuf::from),
+            },
+            terminal: Arc::clone(&terminal),
+            signal: Arc::clone(&signal),
+        };
+        // Recorded before the first event of the session is handled.
+        let mut records = self.session_records();
+        let session = self.inner.sessions.open(OpenSession {
+            profile_id: profile.id,
+            title: profile.name.clone(),
+            protocol: Protocol::Local,
+            kind: SessionKind::Terminal,
+            surface: SessionSurface::Terminal {
+                terminal,
+                signal,
+                channels: None,
+            },
+            factory: Arc::new(factory),
+        })?;
+        records.insert(
+            session,
+            SessionRecord {
+                profile,
+                typed: Arc::default(),
+                save_when_connected: false,
+            },
+        );
+        Ok(session)
+    }
+
     /// What must be asked before connecting to `id`.
     pub async fn credential_need(&self, id: ProfileId) -> Result<CredentialNeed, AppError> {
         let profile = self.profile(id).await?;
-        if matches!(&profile.options, ConnectionOptions::Ssh(ssh) if ssh.auth == SshAuthMethod::Agent) {
-            // The agent holds the keys: nothing to ask, nothing to read
-            // from the credential store (ADR 0020).
+        let agent =
+            matches!(&profile.options, ConnectionOptions::Ssh(ssh) if ssh.auth == SshAuthMethod::Agent);
+        if agent || profile.protocol() == Protocol::Local {
+            // The agent holds the keys, and a local terminal needs none:
+            // nothing to ask, nothing to read from the credential store
+            // (ADR 0020, ADR 0025).
             return Ok(CredentialNeed::None);
         }
         let saved = if profile.has_saved_secret {
@@ -728,13 +856,14 @@ impl Services {
             ConnectionOptions::Rdp(_) => CredentialNeed::None,
             // The user name is required by validation (ADR 0022).
             ConnectionOptions::Ftp(_) if !saved => CredentialNeed::Password,
-            ConnectionOptions::Ftp(_) => CredentialNeed::None,
+            ConnectionOptions::Ftp(_) | ConnectionOptions::Local(_) => CredentialNeed::None,
         })
     }
 
-    /// Opens a session for a profile: a terminal for SSH, a remote desktop
-    /// for RDP, a file explorer for FTP (its only session kind). Returns immediately once the session is created; progress
-    /// arrives as session events.
+    /// Opens a session for a profile: a terminal for SSH and local
+    /// terminals, a remote desktop for RDP, a file explorer for FTP (its
+    /// only session kind). Returns immediately once the session is created;
+    /// progress arrives as session events.
     pub async fn connect(
         &self,
         id: ProfileId,
@@ -764,6 +893,14 @@ impl Services {
         files: bool,
     ) -> Result<SessionId, AppError> {
         let mut profile = self.profile(id).await?;
+        if let ConnectionOptions::Local(_) = &profile.options {
+            if files {
+                return Err(AppError::Unsupported(
+                    "the file explorer is not available for local terminals",
+                ));
+            }
+            return self.open_local(profile);
+        }
         let kind = match (&profile.options, files) {
             (ConnectionOptions::Ssh(_), false) => SessionKind::Terminal,
             (ConnectionOptions::Ssh(_), true) => SessionKind::Files,
@@ -775,6 +912,7 @@ impl Services {
             }
             // FTP has no terminal: its only session is the explorer.
             (ConnectionOptions::Ftp(_), _) => SessionKind::Files,
+            (ConnectionOptions::Local(_), _) => return Err(AppError::Internal),
         };
         if let (ConnectionOptions::Ftp(_), Some(secret)) = (&profile.options, &credentials.secret) {
             // Checked before anything is saved.
@@ -869,6 +1007,7 @@ impl Services {
                     };
                     (SessionSurface::Files { files }, Arc::new(factory))
                 }
+                ConnectionOptions::Local(_) => return Err(AppError::Internal),
                 ConnectionOptions::Rdp(rdp) => {
                     if !rdp_engine::is_supported() {
                         return Err(AppError::Unsupported(
@@ -953,6 +1092,8 @@ impl Services {
                 SshAuthMethod::Agent => return None,
             },
             ConnectionOptions::Rdp(_) | ConnectionOptions::Ftp(_) => None,
+            // Nothing to type for a local terminal.
+            ConnectionOptions::Local(_) => return None,
         };
         let need = match key_path {
             None => CredentialNeed::UsernameAndPassword,
@@ -1058,8 +1199,9 @@ impl Services {
 
     /// Writes every profile and group to `path` as an archive encrypted
     /// with `password` (ADR 0023). With `include_secrets`, the saved
-    /// passwords and passphrases are read from the credential store and
-    /// included; otherwise the archive holds no secret.
+    /// passwords and passphrases (RD Gateway passwords included, ADR 0024)
+    /// are read from the credential store and included; otherwise the
+    /// archive holds no secret.
     pub async fn export_archive(
         &self,
         path: PathBuf,
@@ -1067,7 +1209,7 @@ impl Services {
         include_secrets: bool,
     ) -> Result<ExportReport, AppError> {
         let catalog = self.load().await?;
-        let mut secrets = Vec::new();
+        let mut secrets = ArchiveSecrets::default();
         if include_secrets {
             let keys: Vec<_> = catalog
                 .profiles
@@ -1075,15 +1217,27 @@ impl Services {
                 .filter(|p| p.has_saved_secret)
                 .map(|p| (p.id, secret_key(p)))
                 .collect();
+            let gateway_keys: Vec<_> = catalog
+                .profiles
+                .iter()
+                .filter(|p| gateway_has_own_credentials(p))
+                .map(|p| (p.id, CredentialKey::gateway_password(p.id)))
+                .collect();
             secrets = self
                 .credentials(move |c| {
-                    let mut found = Vec::new();
-                    for (id, key) in keys {
-                        if let Some(secret) = c.get(key)? {
-                            found.push((id, secret));
+                    let read = |keys: Vec<(ProfileId, CredentialKey)>| {
+                        let mut found = Vec::new();
+                        for (id, key) in keys {
+                            if let Some(secret) = c.get(key)? {
+                                found.push((id, secret));
+                            }
                         }
-                    }
-                    Ok(found)
+                        Ok(found)
+                    };
+                    Ok(ArchiveSecrets {
+                        profile: read(keys)?,
+                        gateway: read(gateway_keys)?,
+                    })
                 })
                 .await?;
         }
@@ -1128,7 +1282,13 @@ impl Services {
         let existing_profiles: HashSet<_> = catalog.profiles.iter().map(|p| p.id).collect();
         let existing_groups: HashSet<_> = catalog.groups.iter().map(|g| g.id).collect();
         let now = OffsetDateTime::now_utc();
-        let (mut plan, secrets) = if archive::is_archive(&bytes) {
+        let (
+            mut plan,
+            ArchiveSecrets {
+                profile: secrets,
+                gateway: gateway_secrets,
+            },
+        ) = if archive::is_archive(&bytes) {
             let password = password.ok_or(ImportError::PasswordRequired)?;
             tokio::task::spawn_blocking(move || {
                 import_export::plan_archive(&bytes, &password, &existing_profiles, &existing_groups, now)
@@ -1137,7 +1297,7 @@ impl Services {
             .map_err(|_| AppError::Internal)??
         } else {
             let plan = import_export::plan_import(&bytes, &existing_profiles, &existing_groups, now)?;
-            (plan, Vec::new())
+            (plan, ArchiveSecrets::default())
         };
 
         // Secrets go to the credential store before the profiles are
@@ -1150,6 +1310,11 @@ impl Services {
                 continue;
             };
             let profile = &plan.profiles[index];
+            // A local terminal never has a secret (ADR 0025): a planted one
+            // is dropped.
+            if let ConnectionOptions::Local(_) = &profile.options {
+                continue;
+            }
             if let ConnectionOptions::Ftp(_) = &profile.options
                 && FtpOptions::validate_password(secret.expose()).is_err()
             {
@@ -1158,18 +1323,42 @@ impl Services {
             }
             pending.push((index, secret_key(profile), secret));
         }
-        let outcomes = self
+        // A gateway password is kept only for a gateway with its own
+        // credentials, as the file states them (ADR 0024).
+        let mut pending_gateway = Vec::new();
+        for (file_id, secret) in gateway_secrets {
+            let Some(index) = plan.file_ids.iter().position(|id| *id == file_id) else {
+                continue;
+            };
+            let profile = &plan.profiles[index];
+            if gateway_has_own_credentials(profile) {
+                pending_gateway.push((index, CredentialKey::gateway_password(profile.id), secret));
+            }
+        }
+        let (outcomes, gateway_outcomes) = self
             .credentials(move |c| {
-                Ok(pending
-                    .into_iter()
-                    .map(|(index, key, secret)| (index, c.set(key, &secret).is_ok()))
-                    .collect::<Vec<_>>())
+                let save = |pending: Vec<(usize, CredentialKey, SecretString)>| {
+                    pending
+                        .into_iter()
+                        .map(|(index, key, secret)| (index, c.set(key, &secret).is_ok()))
+                        .collect::<Vec<_>>()
+                };
+                Ok((save(pending), save(pending_gateway)))
             })
             .await?;
         let mut saved = 0;
         for (index, ok) in outcomes {
             if ok {
                 plan.profiles[index].has_saved_secret = true;
+                saved += 1;
+            } else {
+                secrets_not_saved += 1;
+            }
+        }
+        let mut with_secret: HashSet<ProfileId> = HashSet::new();
+        for (index, ok) in gateway_outcomes {
+            if ok {
+                with_secret.insert(plan.profiles[index].id);
                 saved += 1;
             } else {
                 secrets_not_saved += 1;
@@ -1187,12 +1376,7 @@ impl Services {
                 .map(|r| (r.index, r.reason.clone()))
                 .collect(),
         };
-        let with_secret: Vec<ProfileId> = plan
-            .profiles
-            .iter()
-            .filter(|p| p.has_saved_secret)
-            .map(|p| p.id)
-            .collect();
+        with_secret.extend(plan.profiles.iter().filter(|p| p.has_saved_secret).map(|p| p.id));
         let stored = self
             .blocking(move |store| {
                 for group in &plan.groups {
@@ -1688,7 +1872,7 @@ fn transfer_concurrency(protocol: Protocol) -> usize {
         // A single transfer connection (ADR 0022).
         Protocol::Ftp => 1,
         // No file system: never reached.
-        Protocol::Rdp => 1,
+        Protocol::Rdp | Protocol::Local => 1,
     }
 }
 
@@ -1705,6 +1889,12 @@ fn display_name(path: &Path) -> String {
         .unwrap_or_default()
 }
 
+/// Whether the profile's RD Gateway has its own credentials (a gateway
+/// password may be saved for it).
+fn gateway_has_own_credentials(profile: &ConnectionProfile) -> bool {
+    matches!(&profile.options, ConnectionOptions::Rdp(rdp) if rdp.gateway_has_own_credentials())
+}
+
 /// Where the secret of a profile is stored: the key passphrase for SSH key
 /// files, the password otherwise (FTP reuses `profile:<id>:password`).
 fn secret_key(profile: &ConnectionProfile) -> CredentialKey {
@@ -1713,7 +1903,10 @@ fn secret_key(profile: &ConnectionProfile) -> CredentialKey {
             SshAuthMethod::PublicKey { .. } => CredentialKey::key_passphrase(profile.id),
             SshAuthMethod::Password | SshAuthMethod::Agent => CredentialKey::password(profile.id),
         },
-        ConnectionOptions::Rdp(_) | ConnectionOptions::Ftp(_) => CredentialKey::password(profile.id),
+        // A local terminal has no secret: never read.
+        ConnectionOptions::Rdp(_) | ConnectionOptions::Ftp(_) | ConnectionOptions::Local(_) => {
+            CredentialKey::password(profile.id)
+        }
     }
 }
 

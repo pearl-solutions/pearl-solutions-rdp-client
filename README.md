@@ -84,22 +84,24 @@ never disconnects it. Closing a session is always an explicit action.
 
 | Area | Implemented |
 |---|---|
-| Profiles | SSH, RDP and FTP profiles, collapsible groups in the sidebar (create, rename, delete, drag a connection onto a group), tags, validation, SQLite storage with versioned migrations |
+| Profiles | SSH, RDP, FTP and local terminal profiles, collapsible groups in the sidebar (create, rename, delete, drag a connection onto a group), tags, validation, SQLite storage with versioned migrations |
 | Secrets | OS credential store only (Secret Service / Keychain / Credential Manager via `keyring`); never in SQLite or logs; in an export only when ticked, inside the encrypted archive |
 | SSH | Password, private-key and SSH agent authentication (`ssh-agent`, Windows OpenSSH agent, Pageant; the agent signs, at most 5 keys tried, never forwarded, ADR 0020), encrypted keys (passphrase), strict host-key verification (unknown → explicit decision, changed → blocked unless explicitly replaced), keepalive, timeouts, PTY resize |
+| Local terminal (ADR 0025) | The default shell, a detected one (Windows PowerShell, PowerShell 7, `cmd`, WSL distributions; `$SHELL` and `/etc/shells` elsewhere) or a custom command in a tab; **+** after the tabs or `Ctrl+Alt+T` opens one without saving; imports keep only the default shell and WSL. Tested on macOS; Windows (ConPTY) and WSL not yet run |
 | Terminal | `alacritty_terminal` VT engine: UTF-8, 16/256/true colour, wide characters, bounded scrollback, selection/copy, bracketed paste, OSC 52 disabled |
 | SFTP | Browse, download (never overwrites, `.part` + rename), upload (never overwrites, also by drag and drop from the file explorer), create folder, rename, delete files and empty folders, hostile remote names filtered |
 | File explorer (ADR 0021) | Its own tab and session, for SSH (SFTP) and FTP profiles: local and remote panes, sorting, multi-select, drag and drop between the panes and from the system onto the remote pane, folder upload and download (depth 32, 10,000 entries, symbolic links skipped), a transfer queue with progress and Cancel, never overwrites, rename, new folder, delete files and empty folders |
 | FTP/FTPS (ADR 0022) | FTPS (explicit TLS) by default, with certificate trust decisions like RDP; plain FTP only when chosen, behind a warning; passive mode only; `MLSD` or Unix/DOS `LIST` listings. Tested against an in-process test server only, not yet against real FTP servers |
 | RDP | FreeRDP 3 on a dedicated thread per session, NLA/TLS (legacy RDP security disabled), certificate verification with explicit trust decisions, frame rendering, keyboard (scancodes + Unicode), mouse and wheel, the remote computer's own mouse cursor (native on Windows, painted on Linux, not on macOS yet, ADR 0019), server-side desktop resize, dynamic resolution following the window size (Display Control channel; servers without it keep the profile size, scaled to fit) |
 | RDP options (per profile, on for new profiles, ADR 0017) | Graphics pipeline (RDP 8 GFX, software codecs, no H.264), playback of remote audio, text clipboard in both directions (1 MiB limit), file copy-paste through the clipboard in both directions (ADR 0013). Drives, printers, smart cards, ports and microphone are never redirected. Graphics, audio and files not yet verified against a real Windows server |
+| RD Gateway (per profile, ADR 0024) | Connect through a Remote Desktop Gateway (HTTPS, port 443 by default) with the session's credentials, or with its own user name and a password kept in the system keychain; the gateway certificate is verified like the server's. Not yet verified against a real gateway |
 | Sessions | Explicit connect / disconnect / reconnect / close, typed failures, bounded queues, background sessions, multiple windows, tabs reordered by drag and drop |
 | Workspaces | Save the tabs of a window under a name; open a workspace to show its open sessions and connect the others in order, one credential prompt at a time (ADR 0014) |
 | Import/export | **Export…** / **Import…** at the bottom of the connection list: archive encrypted with a password (Argon2id, AES-256-GCM), saved passwords included only when ticked (ADR 0023); JSON exports of earlier versions still import. Strict validation, size limits |
 | Updates | Checks GitHub Releases at startup (can be turned off) and on **Check for updates** in **About**; one click downloads the new version, verifies its SHA-256, installs it and restarts (ADR 0018). Install verified on Windows only |
 
 Not implemented in V1 (by design, see `PLAN.md`): RDP drive/printer/smart-card/port
-and microphone redirection, clipboard images, RD Gateway, SSH agent
+and microphone redirection, clipboard images, SSH agent
 forwarding, tunnels, jump hosts, automatic reconnection, implicit FTPS (port
 990) and active FTP, dragging files from the explorer to the system's file
 manager.
@@ -119,7 +121,7 @@ test procedure.
 ## Usage
 
 - **+ New connection** opens the connection form in front of the window;
-  choose SSH, RDP or FTP at the top. `Enter` in a field saves, `Esc` closes it.
+  choose SSH, RDP, FTP or Local terminal at the top. `Enter` in a field saves, `Esc` closes it.
   Passwords typed in the form are saved in the system keychain; leave the
   field empty to be asked at connection time.
 - **+ Group** creates a group; drag a connection onto a group to move it.
@@ -183,6 +185,7 @@ test procedure.
   | Next / previous tab | `Ctrl+Tab` / `Ctrl+Shift+Tab` | `Ctrl+Alt+PageDown` / `Ctrl+Alt+PageUp` |
   | Show / hide the connections | `Ctrl+Alt+B` | `Ctrl+Alt+B` |
   | Full screen | `F11` | `Ctrl+Alt+Enter` |
+  | New local terminal | `Ctrl+Alt+T` | `Ctrl+Alt+T` |
 
   `Ctrl+Tab`, `Ctrl+Shift+Tab` and `F11` are left to the focused terminal or
   remote desktop (remote applications use them); the `Ctrl+Alt` shortcuts are
@@ -223,6 +226,16 @@ test procedure.
   asks first, and removes files and empty folders only). Folders are
   transferred with limits (32 levels, 10,000 entries); symbolic links are
   skipped. SFTP files sessions are not saved in workspaces; FTP ones are.
+- **Local terminal**: **+** after the last tab, or `Ctrl+Alt+T`, opens your
+  default shell in a new tab without saving anything (some Linux desktops
+  keep `Ctrl+Alt+T` for their own terminal; use the button there). To keep
+  one, create a connection of type **Local terminal** and pick the default
+  shell, a detected shell (PowerShell, `cmd`, a WSL distribution, or the
+  shells of `/etc/shells`) or **Custom command** (program and arguments
+  separated by spaces), with an optional start folder. When the program
+  exits, the tab says so and **Reconnect** starts it again; closing the
+  session ends the program. A local terminal that runs a program is not
+  imported from a file: create it again in the form.
 - **Trusted hosts** lists and forgets trusted SSH keys and RDP and FTPS
   certificates.
 - The version is shown at the top of the connections list. **About** next to
@@ -258,6 +271,7 @@ check_at_startup = true   # false: never contact GitHub
 | `crates/ssh-engine` | SSH engine (russh) |
 | `crates/sftp-engine` | SFTP client (russh-sftp) |
 | `crates/ftp-engine` | FTP and FTPS files sessions (suppaftp, rustls) |
+| `crates/local-engine` | Local terminal: program in a pseudo-terminal, shell detection |
 | `crates/rdp-ffi` | FreeRDP 3 bindings (bindgen) and RAII client |
 | `crates/rdp-engine` | RDP engine thread, frames and input |
 | `crates/storage` | SQLite storage and migrations |
@@ -312,7 +326,9 @@ Macs, packaging and signing, on-screen rendering on a physical Linux display
 (GPUI did not present frames on the Xvfb/llvmpipe setup available here,
 including GPUI's own examples), Secret Service/Keychain integration on a
 desktop session, FTP/FTPS against real servers (vsftpd, ProFTPD, FileZilla
-Server), Pageant and the Windows OpenSSH agent pipe.
+Server), Pageant and the Windows OpenSSH agent pipe, local terminals on
+Windows (ConPTY, PowerShell, `cmd`) and WSL (ADR 0025; tested on macOS
+only).
 
 ## Licence
 

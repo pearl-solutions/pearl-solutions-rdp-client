@@ -2,6 +2,7 @@ mod catalog;
 mod connect;
 mod files;
 mod ftp;
+mod local;
 mod sftp_server;
 mod ssh_server;
 

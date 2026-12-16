@@ -550,12 +550,22 @@ pub(crate) fn prompt_content(prompt: &TrustPrompt) -> (&'static str, Vec<String>
         (TrustSubject::RdpCertificate(cert), reason) => {
             let changed = matches!(reason, TrustReason::Changed { .. });
             let mut lines = vec![
-                format!("Host: {}:{}", cert.host, cert.port),
+                if cert.gateway {
+                    format!("RD Gateway: {}:{}", cert.host, cert.port)
+                } else {
+                    format!("Host: {}:{}", cert.host, cert.port)
+                },
                 format!("Common name: {}", cert.common_name),
                 format!("Subject: {}", cert.subject),
                 format!("Issuer: {}", cert.issuer),
                 format!("Fingerprint: {}", cert.fingerprint),
             ];
+            if cert.gateway {
+                lines.push(
+                    "This is the certificate of the RD Gateway the connection goes through, not of the remote computer."
+                        .into(),
+                );
+            }
             if cert.name_mismatch {
                 lines.push("Warning: the certificate name does not match the host.".into());
             }
@@ -569,10 +579,11 @@ pub(crate) fn prompt_content(prompt: &TrustPrompt) -> (&'static str, Vec<String>
                 );
             }
             (
-                if changed {
-                    "RDP certificate changed"
-                } else {
-                    "Untrusted RDP certificate"
+                match (changed, cert.gateway) {
+                    (true, false) => "RDP certificate changed",
+                    (false, false) => "Untrusted RDP certificate",
+                    (true, true) => "RD Gateway certificate changed",
+                    (false, true) => "Untrusted RD Gateway certificate",
                 },
                 lines,
                 changed,

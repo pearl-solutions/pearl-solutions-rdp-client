@@ -22,6 +22,7 @@ session-manager.workspace = true
 terminal-engine.workspace = true
 ssh-engine.workspace = true
 sftp-engine.workspace = true
+local-engine.workspace = true
 ftp-engine.workspace = true
 rdp-engine = { workspace = true, default-features = false }
 storage.workspace = true

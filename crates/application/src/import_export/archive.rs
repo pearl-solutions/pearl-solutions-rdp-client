@@ -71,6 +71,10 @@ struct Costs {
 struct PayloadOut<'a> {
     export: ExportFile,
     secrets: Vec<SecretOut<'a>>,
+    /// Left out when empty, so that archives without gateway passwords
+    /// stay readable by earlier versions.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    gateway_secrets: Vec<SecretOut<'a>>,
 }
 
 #[derive(Serialize)]
@@ -85,6 +89,8 @@ struct PayloadIn {
     export: ExportFile,
     #[serde(default)]
     secrets: Vec<SecretIn>,
+    #[serde(default)]
+    gateway_secrets: Vec<SecretIn>,
 }
 
 #[derive(Deserialize, Zeroize, ZeroizeOnDrop)]
@@ -95,11 +101,32 @@ struct SecretIn {
     value: String,
 }
 
+/// Secrets carried by an archive, by profile identifier in the file.
+#[derive(Debug, Default)]
+pub struct ArchiveSecrets {
+    /// Saved passwords and key passphrases of the profiles.
+    pub profile: Vec<(ProfileId, SecretString)>,
+    /// Saved passwords of RD Gateways with their own credentials
+    /// (ADR 0024).
+    pub gateway: Vec<(ProfileId, SecretString)>,
+}
+
+impl ArchiveSecrets {
+    /// Number of secrets.
+    pub fn len(&self) -> usize {
+        self.profile.len() + self.gateway.len()
+    }
+
+    /// Whether there is no secret.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
 /// Content of an opened archive.
 pub(super) struct Opened {
     pub(super) export: ExportFile,
-    /// Secrets by profile identifier in the file.
-    pub(super) secrets: Vec<(ProfileId, SecretString)>,
+    pub(super) secrets: ArchiveSecrets,
 }
 
 /// Whether `bytes` start like an archive (rather than a JSON export).
@@ -111,16 +138,26 @@ pub fn is_archive(bytes: &[u8]) -> bool {
 pub fn seal(
     profiles: &[ConnectionProfile],
     groups: &[ConnectionGroup],
-    secrets: &[(ProfileId, SecretString)],
+    secrets: &ArchiveSecrets,
     password: &SecretString,
 ) -> Result<Vec<u8>, ArchiveError> {
     seal_with(profiles, groups, secrets, password, COSTS)
 }
 
+fn secrets_out(secrets: &[(ProfileId, SecretString)]) -> Vec<SecretOut<'_>> {
+    secrets
+        .iter()
+        .map(|(profile, secret)| SecretOut {
+            profile: *profile,
+            value: secret.expose(),
+        })
+        .collect()
+}
+
 fn seal_with(
     profiles: &[ConnectionProfile],
     groups: &[ConnectionGroup],
-    secrets: &[(ProfileId, SecretString)],
+    secrets: &ArchiveSecrets,
     password: &SecretString,
     costs: Costs,
 ) -> Result<Vec<u8>, ArchiveError> {
@@ -129,13 +166,8 @@ fn seal_with(
     }
     let payload = PayloadOut {
         export: export_file(profiles, groups),
-        secrets: secrets
-            .iter()
-            .map(|(profile, secret)| SecretOut {
-                profile: *profile,
-                value: secret.expose(),
-            })
-            .collect(),
+        secrets: secrets_out(&secrets.profile),
+        gateway_secrets: secrets_out(&secrets.gateway),
     };
     // Sized first, so that the buffer holding the secrets never grows (a
     // reallocation would leave a copy behind).
@@ -226,16 +258,21 @@ pub(super) fn open(bytes: &[u8], password: &SecretString) -> Result<Opened, Impo
     let payload: PayloadIn = serde_json::from_slice(&plain)
         .map_err(|e| ImportError::Malformed(e.to_string().chars().take(200).collect()))?;
     let mut payload = payload;
-    if payload.secrets.len() > super::MAX_PROFILES {
+    if payload.secrets.len() > super::MAX_PROFILES || payload.gateway_secrets.len() > super::MAX_PROFILES {
         return Err(ImportError::TooManyEntries);
     }
     // Not filtered here: the credential store refuses what it cannot keep,
     // and the import counts it as not saved.
-    let secrets = payload
-        .secrets
-        .iter_mut()
-        .map(|s| (s.profile, SecretString::new(std::mem::take(&mut s.value))))
-        .collect();
+    let take = |secrets: &mut Vec<SecretIn>| -> Vec<(ProfileId, SecretString)> {
+        secrets
+            .iter_mut()
+            .map(|s| (s.profile, SecretString::new(std::mem::take(&mut s.value))))
+            .collect()
+    };
+    let secrets = ArchiveSecrets {
+        profile: take(&mut payload.secrets),
+        gateway: take(&mut payload.gateway_secrets),
+    };
     Ok(Opened {
         export: payload.export,
         secrets,
@@ -299,7 +336,10 @@ mod tests {
             id: GroupId::new(),
             name: "Lab".into(),
         };
-        let secrets = vec![(p.id, SecretString::from("test-secret-value"))];
+        let secrets = ArchiveSecrets {
+            profile: vec![(p.id, SecretString::from("test-secret-value"))],
+            gateway: vec![(p.id, SecretString::from("test-gateway-value"))],
+        };
         let bytes = seal_with(
             std::slice::from_ref(&p),
             &[group],
@@ -318,13 +358,46 @@ mod tests {
         // Nothing readable is left in the file.
         let text = String::from_utf8_lossy(&bytes);
         assert!(!text.contains("test-secret-value"));
+        assert!(!text.contains("test-gateway-value"));
         assert!(!text.contains("host.example.test"));
         let opened = open(&bytes, &SecretString::from("correct horse")).expect("open");
         assert_eq!(opened.export.profiles.len(), 1);
         assert_eq!(opened.export.groups.len(), 1);
-        assert_eq!(opened.secrets.len(), 1);
-        assert_eq!(opened.secrets[0].0, p.id);
-        assert_eq!(opened.secrets[0].1.expose(), "test-secret-value");
+        assert_eq!(opened.secrets.len(), 2);
+        assert_eq!(opened.secrets.profile[0].0, p.id);
+        assert_eq!(opened.secrets.profile[0].1.expose(), "test-secret-value");
+        assert_eq!(opened.secrets.gateway[0].0, p.id);
+        assert_eq!(opened.secrets.gateway[0].1.expose(), "test-gateway-value");
+    }
+
+    #[test]
+    fn archives_without_gateway_passwords_keep_the_former_payload() {
+        let p = profile();
+        let password = SecretString::from("correct horse");
+        let secrets = ArchiveSecrets {
+            profile: vec![(p.id, SecretString::from("pw"))],
+            gateway: Vec::new(),
+        };
+        let bytes = seal_with(std::slice::from_ref(&p), &[], &secrets, &password, TEST_COSTS).expect("seal");
+        let (header, sealed) = bytes.split_at(HEADER_LEN);
+        let key = derive_key(&password, &header[21..21 + SALT_LEN], TEST_COSTS).expect("key");
+        let cipher = Aes256Gcm::new_from_slice(&key[..]).expect("cipher");
+        let mut nonce = [0u8; NONCE_LEN];
+        nonce.copy_from_slice(&header[21 + SALT_LEN..]);
+        let plain = cipher
+            .decrypt(
+                &nonce.into(),
+                Payload {
+                    msg: sealed,
+                    aad: header,
+                },
+            )
+            .expect("decrypt");
+        // Earlier versions refuse unknown fields: none is written.
+        assert!(!String::from_utf8_lossy(&plain).contains("gateway_secrets"));
+        let opened = open(&bytes, &password).expect("open");
+        assert!(opened.secrets.gateway.is_empty());
+        assert_eq!(opened.secrets.profile.len(), 1);
     }
 
     #[test]
@@ -358,20 +431,30 @@ mod tests {
         let bytes = seal_with(
             std::slice::from_ref(&p),
             &[],
-            &[(p.id, SecretString::from(long.as_str()))],
+            &ArchiveSecrets {
+                profile: vec![(p.id, SecretString::from(long.as_str()))],
+                gateway: Vec::new(),
+            },
             &password,
             TEST_COSTS,
         )
         .expect("seal");
         let opened = open(&bytes, &password).expect("open");
-        assert_eq!(opened.secrets[0].1.expose(), long);
+        assert_eq!(opened.secrets.profile[0].1.expose(), long);
     }
 
     #[test]
     fn short_passwords_are_refused() {
         let p = profile();
         assert_eq!(
-            seal_with(&[p], &[], &[], &SecretString::from("short"), TEST_COSTS).err(),
+            seal_with(
+                &[p],
+                &[],
+                &ArchiveSecrets::default(),
+                &SecretString::from("short"),
+                TEST_COSTS
+            )
+            .err(),
             Some(ArchiveError::PasswordTooShort)
         );
     }
@@ -395,5 +478,25 @@ mod tests {
             open(&bytes, &password).err(),
             Some(ImportError::UnsupportedVersion(9))
         );
+    }
+
+    #[test]
+    fn archived_local_terminals_with_a_custom_command_are_not_imported() {
+        let profiles = crate::import_export::tests::local_profiles();
+        let secrets = ArchiveSecrets {
+            profile: vec![(profiles[1].id, SecretString::from("unused"))],
+            gateway: Vec::new(),
+        };
+        let password = SecretString::from("correct horse");
+        let bytes = seal_with(&profiles, &[], &secrets, &password, TEST_COSTS).expect("seal");
+        let opened = open(&bytes, &password).expect("open");
+        let plan = crate::import_export::plan_file(
+            opened.export,
+            &std::collections::HashSet::new(),
+            &std::collections::HashSet::new(),
+            OffsetDateTime::UNIX_EPOCH,
+        )
+        .expect("plan");
+        crate::import_export::tests::assert_custom_command_skipped(&plan, &profiles);
     }
 }

@@ -37,6 +37,7 @@ licence list (`deny.toml`) and the RustSec advisories in CI.
 | sha2 (`pearl-ftp-engine`) | 0.10 | MIT OR Apache-2.0 | SHA-256 fingerprint of FTPS certificates (known-hosts format); already in the graph |
 | rcgen (dev, `pearl-ftp-engine` tests) | 0.14 | MIT OR Apache-2.0 | Test certificate authority and server certificates for the in-process FTPS test server; never shipped. Pulls `x509-parser`, `asn1-rs`, `der-parser`, `oid-registry`, `rusticata-macros`, `yasna` (MIT OR Apache-2.0) and `synstructure` (MIT) for tests only |
 | argon2 / aes-gcm / getrandom (`pearl-application`) | 0.6 / 0.11 / 0.4 | MIT OR Apache-2.0 | Encrypted connection archives (ADR 0023): Argon2id key derivation, AES-256-GCM, random salt and nonce; all already in the graph through `russh` |
+| polling / libc (`pearl-local-engine`) | 3 / 0.2 | Apache-2.0 OR MIT / MIT OR Apache-2.0 | Waiting on the local terminal's PTY and child exit; PTY resize and signals on Unix (ADR 0025). Both already in the graph through `alacritty_terminal` |
 | futures (dev, `pearl-application`, `pearl-ssh-engine` tests) | 0.3 | MIT OR Apache-2.0 | Test helpers; already in the graph |
 
 `Cargo.lock` is committed and pins every transitive version.

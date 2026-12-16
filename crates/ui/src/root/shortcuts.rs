@@ -23,7 +23,9 @@ actions!(
         /// Enters or leaves full screen.
         ToggleFullScreen,
         /// Clears the connection search.
-        ClearSearch
+        ClearSearch,
+        /// Opens a local terminal with the default shell (ADR 0025).
+        NewLocalTerminal
     ]
 );
 
@@ -48,6 +50,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-alt-pageup", PreviousTab, Some(ROOT_CONTEXT)),
         KeyBinding::new("ctrl-alt-b", ToggleSidebar, Some(ROOT_CONTEXT)),
         KeyBinding::new("ctrl-alt-enter", ToggleFullScreen, Some(ROOT_CONTEXT)),
+        KeyBinding::new("ctrl-alt-t", NewLocalTerminal, Some(ROOT_CONTEXT)),
         KeyBinding::new("escape", ClearSearch, Some(SEARCH_CONTEXT)),
     ]);
 }

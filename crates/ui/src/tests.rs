@@ -7,6 +7,7 @@ mod connections;
 mod credential_retry;
 mod file_explorer;
 mod layout;
+mod local_terminal;
 mod profile_editor;
 mod prompts;
 mod rdp;

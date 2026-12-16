@@ -427,6 +427,7 @@ mod tests {
                 RdpCertificate {
                     host: "r.example.test".into(),
                     port: 3389,
+                    gateway: false,
                     common_name: "r".into(),
                     subject: "CN=r".into(),
                     issuer: "CN=r".into(),

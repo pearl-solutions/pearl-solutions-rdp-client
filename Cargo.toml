@@ -8,6 +8,7 @@ members = [
     "crates/ssh-engine",
     "crates/sftp-engine",
     "crates/ftp-engine",
+    "crates/local-engine",
     "crates/rdp-ffi",
     "crates/rdp-engine",
     "crates/storage",
@@ -26,6 +27,7 @@ default-members = [
     "crates/ssh-engine",
     "crates/sftp-engine",
     "crates/ftp-engine",
+    "crates/local-engine",
     "crates/rdp-engine",
     "crates/storage",
     "crates/credentials",
@@ -49,6 +51,7 @@ terminal-engine = { path = "crates/terminal-engine", package = "pearl-terminal-e
 ssh-engine = { path = "crates/ssh-engine", package = "pearl-ssh-engine" }
 sftp-engine = { path = "crates/sftp-engine", package = "pearl-sftp-engine" }
 ftp-engine = { path = "crates/ftp-engine", package = "pearl-ftp-engine" }
+local-engine = { path = "crates/local-engine", package = "pearl-local-engine" }
 rdp-ffi = { path = "crates/rdp-ffi", package = "pearl-rdp-ffi" }
 rdp-engine = { path = "crates/rdp-engine", package = "pearl-rdp-engine", default-features = false }
 storage = { path = "crates/storage", package = "pearl-storage" }
@@ -74,6 +77,10 @@ zeroize = { version = "1.8", features = ["derive"] }
 russh = "0.65"
 russh-sftp = "2"
 alacritty_terminal = "0.26"
+# Local terminal (ADR 0025): event polling of alacritty_terminal's PTY and
+# the Unix signal and resize calls; both already in the tree through it.
+polling = "3.8"
+libc = "0.2"
 rusqlite = { version = "0.43", features = ["bundled"] }
 keyring = { version = "3.6", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust"] }
 gpui = "0.2.2"

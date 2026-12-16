@@ -21,7 +21,8 @@ the main friction.
 - Imported profiles still never enable audio, clipboard or files
   (`RdpOptions::without_redirections`): an import file is untrusted input.
 - Everything else from ADR 0012 and 0013 stays: drives, printers, smart
-  cards, ports, microphone and the gateway are always disabled; the channel
+  cards, ports and microphone are always disabled (the gateway too, until
+  ADR 0024 made it a profile setting); the channel
   policy check after FreeRDP loads its channels still refuses anything the
   profile did not request; the clipboard limits and formats are unchanged.
 

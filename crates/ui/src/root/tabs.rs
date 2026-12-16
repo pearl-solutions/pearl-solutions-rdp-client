@@ -168,6 +168,17 @@ impl RootView {
                     ),
             );
         }
+        // Like Windows Terminal: a new local terminal after the last tab.
+        bar = bar.child(
+            div().flex().flex_none().items_center().h_full().px_1().child(
+                tab_icon("new-local-terminal", "+")
+                    .debug_selector(|| "new-local-terminal".into())
+                    .w(px(26.0))
+                    .h(px(26.0))
+                    .tooltip(tooltip("New local terminal (Ctrl+Alt+T)"))
+                    .on_click(cx.listener(|this, _, _, cx| this.open_local_terminal(cx))),
+            ),
+        );
         // Dropping a tab after the last one moves it to the end.
         bar = bar.child(
             div()

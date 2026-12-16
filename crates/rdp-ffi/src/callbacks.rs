@@ -406,17 +406,31 @@ unsafe extern "C" fn authenticate_ex(
     _username: *mut *mut c_char,
     _password: *mut *mut c_char,
     _domain: *mut *mut c_char,
-    _reason: sys::rdp_auth_reason,
+    reason: sys::rdp_auth_reason,
 ) -> sys::BOOL {
     // Credentials are collected by the application before connecting; no
     // interactive prompt happens inside FreeRDP.
     guard(FALSE, || {
         // SAFETY: valid instance and context.
         if let Some(state) = unsafe { instance.as_ref().and_then(|i| state_of(i.context)) } {
-            state.credentials_required = true;
+            if is_gateway_auth(reason) {
+                state.gateway_credentials_required = true;
+            } else {
+                state.credentials_required = true;
+            }
         }
         FALSE
     })
+}
+
+/// Whether FreeRDP asks for the RD Gateway's credentials.
+pub(super) fn is_gateway_auth(reason: sys::rdp_auth_reason) -> bool {
+    matches!(
+        reason,
+        sys::rdp_auth_reason_GW_AUTH_HTTP
+            | sys::rdp_auth_reason_GW_AUTH_RDG
+            | sys::rdp_auth_reason_GW_AUTH_RPC
+    )
 }
 
 unsafe fn verify(instance: *mut sys::freerdp, info: CertificateInfo) -> u32 {
@@ -424,10 +438,12 @@ unsafe fn verify(instance: *mut sys::freerdp, info: CertificateInfo) -> u32 {
     let Some(state) = (unsafe { instance.as_ref().and_then(|i| state_of(i.context)) }) else {
         return CERT_REJECT;
     };
+    let gateway = info.gateway;
     if state.callbacks.verify_certificate(info) {
         CERT_ACCEPT_TEMPORARILY
     } else {
         state.certificate_rejected = true;
+        state.gateway_certificate_rejected = gateway;
         CERT_REJECT
     }
 }
@@ -452,6 +468,7 @@ unsafe extern "C" fn verify_certificate_ex(
                 fingerprint: cstr_to_string(fingerprint),
                 name_mismatch: flags & sys::RM_VERIFY_CERT_FLAG_MISMATCH != 0,
                 changed: false,
+                gateway: flags & sys::RM_VERIFY_CERT_FLAG_GATEWAY != 0,
             }
         };
         // SAFETY: see `verify`.
@@ -482,6 +499,7 @@ unsafe extern "C" fn verify_changed_certificate_ex(
                 fingerprint: cstr_to_string(new_fingerprint),
                 name_mismatch: flags & sys::RM_VERIFY_CERT_FLAG_MISMATCH != 0,
                 changed: true,
+                gateway: flags & sys::RM_VERIFY_CERT_FLAG_GATEWAY != 0,
             }
         };
         // SAFETY: see `verify`.

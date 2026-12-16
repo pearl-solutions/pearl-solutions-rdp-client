@@ -12,6 +12,9 @@
 //! * Imported FTP profiles always use explicit TLS: a file can never select
 //!   plain FTP (ADR 0022). The user chooses it again in the editor, behind
 //!   its warning.
+//! * Local terminal profiles that run a custom program are skipped, with a
+//!   reason in the report: a file must never bring in a command to run
+//!   (ADR 0025). The default shell and WSL distributions are imported.
 //!
 //! Exports keep the stored values. Saved workspaces are not exported.
 
@@ -20,7 +23,8 @@ use std::collections::HashSet;
 pub mod archive;
 
 use domain::{
-    ConnectionGroup, ConnectionOptions, ConnectionProfile, GroupId, ProfileDraft, ProfileId, SecretString,
+    ConnectionGroup, ConnectionOptions, ConnectionProfile, GroupId, LocalShell, ProfileDraft, ProfileId,
+    SecretString,
 };
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
@@ -133,6 +137,11 @@ pub enum ImportError {
     WrongPassword,
 }
 
+/// Why a local terminal running a program (a detected shell or a custom
+/// command) is not imported.
+pub const CUSTOM_COMMAND_SKIPPED: &str = "a local terminal that runs a program (a detected shell or a \
+     custom command) is not imported; create it again in the editor";
+
 /// A rejected entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RejectedEntry {
@@ -164,7 +173,7 @@ fn imported_options(options: ConnectionOptions) -> ConnectionOptions {
     match options {
         ConnectionOptions::Rdp(rdp) => ConnectionOptions::Rdp(rdp.without_redirections()),
         ConnectionOptions::Ftp(ftp) => ConnectionOptions::Ftp(ftp.with_tls_forced()),
-        other @ ConnectionOptions::Ssh(_) => other,
+        other @ (ConnectionOptions::Ssh(_) | ConnectionOptions::Local(_)) => other,
     }
 }
 
@@ -187,14 +196,15 @@ pub fn plan_import(
 
 /// Opens an encrypted archive with `password` and validates its content
 /// like [`plan_import`]. Also returns the secrets it carries, by profile
-/// identifier in the file (see [`ImportPlan::file_ids`]).
+/// identifier in the file (see [`ImportPlan::file_ids`]), gateway
+/// passwords included (ADR 0024).
 pub fn plan_archive(
     bytes: &[u8],
     password: &SecretString,
     existing_profiles: &HashSet<ProfileId>,
     existing_groups: &HashSet<GroupId>,
     now: OffsetDateTime,
-) -> Result<(ImportPlan, Vec<(ProfileId, SecretString)>), ImportError> {
+) -> Result<(ImportPlan, archive::ArchiveSecrets), ImportError> {
     let opened = archive::open(bytes, password)?;
     let plan = plan_file(opened.export, existing_profiles, existing_groups, now)?;
     Ok((plan, opened.secrets))
@@ -231,6 +241,15 @@ fn plan_file(
 
     let mut used_ids: HashSet<ProfileId> = existing_profiles.clone();
     for (index, entry) in file.profiles.into_iter().enumerate() {
+        if let ConnectionOptions::Local(local) = &entry.options
+            && let LocalShell::Program { .. } = local.shell
+        {
+            plan.rejected.push(RejectedEntry {
+                index,
+                reason: CUSTOM_COMMAND_SKIPPED.to_owned(),
+            });
+            continue;
+        }
         let group_id = entry.group_id.filter(|g| known_groups.contains(g));
         let draft = ProfileDraft {
             name: entry.name,
@@ -359,6 +378,38 @@ mod tests {
     }
 
     #[test]
+    fn imported_gateways_are_kept_as_written_and_validated() {
+        let options = |host: &str| {
+            r#"{"protocol":"rdp","width":1024,"height":768,"domain":null,"security":"nla","connect_timeout_secs":10,"gateway":{"host":"HOST","port":443,"use_session_credentials":false,"username":"gw-user"}}"#.replace("HOST", host)
+        };
+        let json = format!(
+            r#"{{"format":"{FORMAT}","version":1,"profiles":[
+            {{"id":"6f1c1f7e-3e1d-4b0a-9c55-2b0e8f0e7a10","name":"ok","host":"a.example.test","port":3389,"username":"","options":{}}},
+            {{"id":"6f1c1f7e-3e1d-4b0a-9c55-2b0e8f0e7a11","name":"bad","host":"a.example.test","port":3389,"username":"","options":{}}}
+        ]}}"#,
+            options("gw.example.test"),
+            options("bad gateway"),
+        );
+        let plan = plan_import(
+            json.as_bytes(),
+            &HashSet::new(),
+            &HashSet::new(),
+            OffsetDateTime::UNIX_EPOCH,
+        )
+        .expect("import");
+        assert_eq!(plan.profiles.len(), 1);
+        assert_eq!(plan.rejected.len(), 1);
+        assert_eq!(plan.rejected[0].index, 1);
+        let ConnectionOptions::Rdp(imported) = &plan.profiles[0].options else {
+            panic!("rdp options expected");
+        };
+        let gateway = imported.gateway.as_ref().expect("gateway kept");
+        assert_eq!(gateway.host, "gw.example.test");
+        assert!(!gateway.use_session_credentials);
+        assert_eq!(gateway.username, "gw-user");
+    }
+
+    #[test]
     fn conflicting_ids_get_new_ids() {
         let p = profile("ssh", ConnectionOptions::Ssh(SshOptions::default()));
         let json = export(std::slice::from_ref(&p), &[]).expect("export");
@@ -475,5 +526,66 @@ mod tests {
             ),
             Err(ImportError::TooManyEntries)
         );
+    }
+
+    fn local(name: &str, shell: LocalShell) -> ConnectionProfile {
+        let mut draft = ProfileDraft::new(domain::Protocol::Local);
+        draft.name = name.into();
+        draft.options = ConnectionOptions::Local(domain::LocalTerminalOptions {
+            shell,
+            ..domain::LocalTerminalOptions::default()
+        });
+        draft.into_new_profile(OffsetDateTime::UNIX_EPOCH).expect("valid")
+    }
+
+    /// Default, a custom command, WSL (in this order).
+    pub(super) fn local_profiles() -> Vec<ConnectionProfile> {
+        vec![
+            local("default", LocalShell::Default),
+            local(
+                "custom",
+                LocalShell::Program {
+                    program: "/bin/sh".into(),
+                    args: vec!["-c".into(), "echo imported".into()],
+                },
+            ),
+            local(
+                "wsl",
+                LocalShell::Wsl {
+                    distribution: "Ubuntu".into(),
+                },
+            ),
+        ]
+    }
+
+    /// Checks the plan of an import of [`local_profiles`].
+    pub(super) fn assert_custom_command_skipped(plan: &ImportPlan, profiles: &[ConnectionProfile]) {
+        assert_eq!(plan.profiles.len(), 2);
+        assert_eq!(plan.profiles[0].options, profiles[0].options);
+        assert_eq!(plan.profiles[1].options, profiles[2].options);
+        assert_eq!(plan.file_ids, vec![profiles[0].id, profiles[2].id]);
+        assert_eq!(
+            plan.rejected,
+            vec![RejectedEntry {
+                index: 1,
+                reason: CUSTOM_COMMAND_SKIPPED.to_owned(),
+            }]
+        );
+    }
+
+    #[test]
+    fn local_terminals_with_a_custom_command_are_not_imported() {
+        let profiles = local_profiles();
+        let json = export(&profiles, &[]).expect("export");
+        // The export keeps the command: only the import refuses it.
+        assert!(json.contains("echo imported"));
+        let plan = plan_import(
+            json.as_bytes(),
+            &HashSet::new(),
+            &HashSet::new(),
+            OffsetDateTime::UNIX_EPOCH,
+        )
+        .expect("import");
+        assert_custom_command_skipped(&plan, &profiles);
     }
 }

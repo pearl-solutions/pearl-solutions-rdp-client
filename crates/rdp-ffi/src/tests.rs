@@ -30,6 +30,7 @@ pub(crate) fn config(dir: &str) -> ClientConfig<'_> {
         tcp_timeout_ms: 2000,
         config_dir: dir,
         options: ChannelOptions::default(),
+        gateway: None,
     }
 }
 
@@ -56,6 +57,17 @@ impl RdpClient {
     fn u32_setting(&self, key: sys::FreeRDP_Settings_Keys_UInt32) -> u32 {
         // SAFETY: the context and its settings are alive.
         unsafe { sys::freerdp_settings_get_uint32((*self.rdp_context()).settings, key) }
+    }
+
+    fn string_setting(&self, key: sys::FreeRDP_Settings_Keys_String) -> String {
+        // SAFETY: the context and its settings are alive; the getter
+        // returns null or a NUL-terminated string owned by the settings.
+        unsafe {
+            cstr_to_string(sys::freerdp_settings_get_string(
+                (*self.rdp_context()).settings,
+                key,
+            ))
+        }
     }
 }
 
@@ -149,6 +161,112 @@ fn settings_follow_channel_options() {
         // Security settings are unaffected.
         assert!(!client.bool_setting(FreeRDP_Settings_Keys_Bool_FreeRDP_RdpSecurity));
         assert!(!client.bool_setting(FreeRDP_Settings_Keys_Bool_FreeRDP_IgnoreCertificate));
+    }
+}
+
+#[test]
+fn gateway_is_off_without_a_gateway() {
+    let dir = std::env::temp_dir();
+    let dir = dir.to_string_lossy();
+    let client = RdpClient::new(&config(&dir), Box::new(NoopCallbacks)).expect("client");
+    assert!(!client.bool_setting(sys::FreeRDP_Settings_Keys_Bool_FreeRDP_GatewayEnabled));
+}
+
+#[test]
+fn gateway_settings_follow_the_config() {
+    use sys::*;
+    let dir = std::env::temp_dir();
+    let dir = dir.to_string_lossy();
+    for use_session_credentials in [true, false] {
+        let mut cfg = config(&dir);
+        cfg.domain = "CORP";
+        cfg.gateway = Some(GatewayConfig {
+            host: "gw.example.test",
+            port: 8443,
+            use_session_credentials,
+            username: "gw-user",
+            password: "gw-pw",
+        });
+        let client = RdpClient::new(&cfg, Box::new(NoopCallbacks)).expect("client");
+        assert!(client.bool_setting(FreeRDP_Settings_Keys_Bool_FreeRDP_GatewayEnabled));
+        assert!(!client.bool_setting(FreeRDP_Settings_Keys_Bool_FreeRDP_GatewayBypassLocal));
+        assert_eq!(
+            client.bool_setting(FreeRDP_Settings_Keys_Bool_FreeRDP_GatewayUseSameCredentials),
+            use_session_credentials
+        );
+        assert_eq!(
+            client.string_setting(FreeRDP_Settings_Keys_String_FreeRDP_GatewayHostname),
+            "gw.example.test"
+        );
+        assert_eq!(
+            client.u32_setting(FreeRDP_Settings_Keys_UInt32_FreeRDP_GatewayPort),
+            8443
+        );
+        assert_eq!(
+            client.u32_setting(FreeRDP_Settings_Keys_UInt32_FreeRDP_GatewayUsageMethod),
+            TSC_PROXY_MODE_DIRECT
+        );
+        let (user, password, domain) = if use_session_credentials {
+            ("user", "pw", "CORP")
+        } else {
+            ("gw-user", "gw-pw", "")
+        };
+        assert_eq!(
+            client.string_setting(FreeRDP_Settings_Keys_String_FreeRDP_GatewayUsername),
+            user
+        );
+        assert_eq!(
+            client.string_setting(FreeRDP_Settings_Keys_String_FreeRDP_GatewayPassword),
+            password
+        );
+        assert_eq!(
+            client.string_setting(FreeRDP_Settings_Keys_String_FreeRDP_GatewayDomain),
+            domain
+        );
+        // The server's settings and certificate checks are unchanged.
+        assert_eq!(
+            client.string_setting(FreeRDP_Settings_Keys_String_FreeRDP_ServerHostname),
+            "127.0.0.1"
+        );
+        assert!(!client.bool_setting(FreeRDP_Settings_Keys_Bool_FreeRDP_IgnoreCertificate));
+        assert!(!client.bool_setting(FreeRDP_Settings_Keys_Bool_FreeRDP_AutoAcceptCertificate));
+    }
+}
+
+#[test]
+fn gateway_nul_bytes_are_rejected() {
+    let dir = std::env::temp_dir();
+    let dir = dir.to_string_lossy();
+    let mut cfg = config(&dir);
+    cfg.gateway = Some(GatewayConfig {
+        host: "gw.example.test",
+        port: 443,
+        use_session_credentials: false,
+        username: "gw-user",
+        password: "a\0b",
+    });
+    assert_eq!(
+        RdpClient::new(&cfg, Box::new(NoopCallbacks)).err(),
+        Some(ClientError::InvalidString)
+    );
+}
+
+#[test]
+fn gateway_authentication_reasons_are_recognized() {
+    use crate::callbacks::is_gateway_auth;
+    for reason in [
+        sys::rdp_auth_reason_GW_AUTH_HTTP,
+        sys::rdp_auth_reason_GW_AUTH_RDG,
+        sys::rdp_auth_reason_GW_AUTH_RPC,
+    ] {
+        assert!(is_gateway_auth(reason));
+    }
+    for reason in [
+        sys::rdp_auth_reason_AUTH_NLA,
+        sys::rdp_auth_reason_AUTH_TLS,
+        sys::rdp_auth_reason_AUTH_RDP,
+    ] {
+        assert!(!is_gateway_auth(reason));
     }
 }
 

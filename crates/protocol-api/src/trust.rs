@@ -21,14 +21,18 @@ pub struct SshHostKey {
     pub fingerprint: String,
 }
 
-/// An RDP server certificate that FreeRDP could not validate on its own
-/// (self-signed, unknown CA or name mismatch).
+/// An RDP server or RD Gateway certificate that FreeRDP could not validate
+/// on its own (self-signed, unknown CA or name mismatch).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RdpCertificate {
-    /// Host as configured in the profile.
+    /// Host as configured in the profile (the gateway's for a gateway
+    /// certificate).
     pub host: String,
-    /// Port.
+    /// Port (the gateway's for a gateway certificate).
     pub port: u16,
+    /// Certificate of the profile's RD Gateway rather than of the RDP
+    /// server (ADR 0024).
+    pub gateway: bool,
     /// Certificate common name.
     pub common_name: String,
     /// Subject.

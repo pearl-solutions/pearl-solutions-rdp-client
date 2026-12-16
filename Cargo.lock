@@ -4904,6 +4904,7 @@ dependencies = [
  "pearl-credentials",
  "pearl-domain",
  "pearl-ftp-engine",
+ "pearl-local-engine",
  "pearl-protocol-api",
  "pearl-rdp-engine",
  "pearl-session-manager",
@@ -4964,6 +4965,21 @@ dependencies = [
  "tokio-util",
  "tracing",
  "x509-cert",
+]
+
+[[package]]
+name = "pearl-local-engine"
+version = "1.4.0"
+dependencies = [
+ "alacritty_terminal",
+ "libc",
+ "pearl-domain",
+ "pearl-protocol-api",
+ "pearl-terminal-engine",
+ "polling",
+ "tokio",
+ "tokio-util",
+ "tracing",
 ]
 
 [[package]]

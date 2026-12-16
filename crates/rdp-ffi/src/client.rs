@@ -39,7 +39,9 @@ impl RdpClient {
         let state = Box::into_raw(Box::new(CallbackState {
             callbacks,
             certificate_rejected: false,
+            gateway_certificate_rejected: false,
             credentials_required: false,
+            gateway_credentials_required: false,
             channel_policy_violation: false,
             channels_checked: false,
         }));
@@ -171,7 +173,6 @@ impl RdpClient {
             FreeRDP_Settings_Keys_Bool_FreeRDP_DeviceRedirection,
             FreeRDP_Settings_Keys_Bool_FreeRDP_SupportMultitransport,
             FreeRDP_Settings_Keys_Bool_FreeRDP_RemoteFxCodec,
-            FreeRDP_Settings_Keys_Bool_FreeRDP_GatewayEnabled,
             // Reconnection is an explicit user action (ADR 0008).
             FreeRDP_Settings_Keys_Bool_FreeRDP_AutoReconnectionEnabled,
             // No hardware video decoding is relied upon (ADR 0012).
@@ -185,6 +186,47 @@ impl RdpClient {
             set_bool(key, false)?;
         }
         set_bool(FreeRDP_Settings_Keys_Bool_FreeRDP_SoftwareGdi, true)?;
+
+        // RD Gateway (ADR 0024): only when the profile has one, always used
+        // (never bypassed for local addresses). Its certificate goes
+        // through `VerifyCertificateEx` like the server's.
+        set_bool(
+            FreeRDP_Settings_Keys_Bool_FreeRDP_GatewayEnabled,
+            config.gateway.is_some(),
+        )?;
+        if let Some(gateway) = config.gateway {
+            set_str(FreeRDP_Settings_Keys_String_FreeRDP_GatewayHostname, gateway.host)?;
+            set_u32(
+                FreeRDP_Settings_Keys_UInt32_FreeRDP_GatewayPort,
+                u32::from(gateway.port),
+            )?;
+            set_u32(
+                FreeRDP_Settings_Keys_UInt32_FreeRDP_GatewayUsageMethod,
+                TSC_PROXY_MODE_DIRECT,
+            )?;
+            set_bool(FreeRDP_Settings_Keys_Bool_FreeRDP_GatewayBypassLocal, false)?;
+            set_bool(
+                FreeRDP_Settings_Keys_Bool_FreeRDP_GatewayUseSameCredentials,
+                gateway.use_session_credentials,
+            )?;
+            // FreeRDP does not copy the session's credentials by itself
+            // (its command line client does): an empty gateway user name or
+            // password makes it call `AuthenticateEx`.
+            let (username, password, domain) = if gateway.use_session_credentials {
+                (config.username, config.password, config.domain)
+            } else {
+                (gateway.username, gateway.password, "")
+            };
+            for (key, value) in [
+                (FreeRDP_Settings_Keys_String_FreeRDP_GatewayUsername, username),
+                (FreeRDP_Settings_Keys_String_FreeRDP_GatewayPassword, password),
+                (FreeRDP_Settings_Keys_String_FreeRDP_GatewayDomain, domain),
+            ] {
+                if !value.is_empty() {
+                    set_str(key, value)?;
+                }
+            }
+        }
 
         // Opt-in channels (ADR 0012).
         let options = config.options;
@@ -266,7 +308,9 @@ impl RdpClient {
                 code,
                 name,
                 certificate_rejected: state.certificate_rejected,
+                gateway_certificate_rejected: state.gateway_certificate_rejected,
                 credentials_required: state.credentials_required,
+                gateway_credentials_required: state.gateway_credentials_required,
                 channel_policy_violation: state.channel_policy_violation,
             });
         }

@@ -85,7 +85,8 @@ Threading option 2 and clipboard option 2.
   it never calls into our code either.
 - Forced off in every case: drives, home drive, printers, smart cards,
   serial and parallel ports, WebAuthn, microphone (`AudioCapture`),
-  multitransport, gateway, auto-reconnect, H.264/AVC444 and the persistent
+  multitransport, gateway (superseded by ADR 0024: on for profiles with a
+  gateway), auto-reconnect, H.264/AVC444 and the persistent
   bitmap cache (it would write screen fragments to disk). `RedirectClipboard`,
   `AudioPlayback` and `SupportGraphicsPipeline` follow the profile;
   `ClipboardFeatureMask` allows text in both directions and no files.

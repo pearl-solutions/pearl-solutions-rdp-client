@@ -41,8 +41,14 @@ pub const SCROLLBACK_RANGE: std::ops::RangeInclusive<u32> = 0..=100_000;
 pub const RDP_WIDTH_RANGE: std::ops::RangeInclusive<u32> = 640..=8192;
 /// Accepted RDP desktop height range, in pixels.
 pub const RDP_HEIGHT_RANGE: std::ops::RangeInclusive<u32> = 480..=8192;
+/// Maximum number of arguments of a local terminal program.
+pub const MAX_LOCAL_ARGS: usize = 32;
+/// Maximum length of one argument of a local terminal program, in characters.
+pub const MAX_LOCAL_ARG_CHARS: usize = 1024;
+/// Maximum length of a WSL distribution name, in characters.
+pub const MAX_WSL_NAME_CHARS: usize = 64;
 
-/// Remote protocol of a profile or session.
+/// Protocol of a profile or session (remote, or the local terminal).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Protocol {
@@ -52,15 +58,19 @@ pub enum Protocol {
     Rdp,
     /// File Transfer Protocol, over explicit TLS (FTPS) by default (ADR 0022).
     Ftp,
+    /// A shell running on this computer (ADR 0025). No host, port or user.
+    Local,
 }
 
 impl Protocol {
-    /// Default TCP port of the protocol.
+    /// Default TCP port of the protocol; `0` for the local terminal, which
+    /// has none.
     pub const fn default_port(self) -> u16 {
         match self {
             Protocol::Ssh => 22,
             Protocol::Rdp => 3389,
             Protocol::Ftp => 21,
+            Protocol::Local => 0,
         }
     }
 
@@ -70,6 +80,7 @@ impl Protocol {
             Protocol::Ssh => "ssh",
             Protocol::Rdp => "rdp",
             Protocol::Ftp => "ftp",
+            Protocol::Local => "local",
         }
     }
 
@@ -79,6 +90,7 @@ impl Protocol {
             "ssh" => Some(Protocol::Ssh),
             "rdp" => Some(Protocol::Rdp),
             "ftp" => Some(Protocol::Ftp),
+            "local" => Some(Protocol::Local),
             _ => None,
         }
     }
@@ -90,6 +102,7 @@ impl fmt::Display for Protocol {
             Protocol::Ssh => "SSH",
             Protocol::Rdp => "RDP",
             Protocol::Ftp => "FTP",
+            Protocol::Local => "Local terminal",
         })
     }
 }
@@ -193,6 +206,40 @@ pub struct RdpOptions {
     /// (ADR 0013). Requires `clipboard`.
     #[serde(default)]
     pub clipboard_files: bool,
+    /// Remote Desktop Gateway to connect through (ADR 0024); direct
+    /// connection when `None`. Omitted from the JSON when absent, so
+    /// profiles without a gateway stay readable by earlier versions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gateway: Option<RdpGateway>,
+}
+
+/// Remote Desktop Gateway (RD Gateway, MS-TSGU) of an RDP profile
+/// (ADR 0024). Every field is required in the JSON: a file never gets a
+/// gateway setting it does not state.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RdpGateway {
+    /// Gateway host name or IP address.
+    pub host: String,
+    /// Gateway TCP port (HTTPS).
+    pub port: u16,
+    /// Log on to the gateway with the session's user name, password and
+    /// domain. When `false`, the gateway has its own user name (below) and
+    /// its own password in the OS credential store.
+    pub use_session_credentials: bool,
+    /// Gateway user name, used only when `use_session_credentials` is
+    /// `false` (`user@domain` for a domain account).
+    pub username: String,
+}
+
+impl RdpGateway {
+    /// Default gateway port (HTTPS).
+    pub const DEFAULT_PORT: u16 = 443;
+
+    /// Whether the gateway has its own credentials.
+    pub fn has_own_credentials(&self) -> bool {
+        !self.use_session_credentials
+    }
 }
 
 /// Options of a new RDP profile. The graphics pipeline, audio playback and
@@ -212,11 +259,18 @@ impl Default for RdpOptions {
             audio: true,
             clipboard: true,
             clipboard_files: true,
+            gateway: None,
         }
     }
 }
 
 impl RdpOptions {
+    /// Whether the profile connects through a gateway with its own
+    /// credentials (a gateway password may be saved).
+    pub fn gateway_has_own_credentials(&self) -> bool {
+        self.gateway.as_ref().is_some_and(RdpGateway::has_own_credentials)
+    }
+
     /// Turns off the options that share local resources with the server
     /// (audio playback and clipboard). Used for profiles that were not
     /// configured in this application's editor, such as imported files.
@@ -287,6 +341,69 @@ impl FtpOptions {
     }
 }
 
+/// Program started by a local terminal (ADR 0025).
+///
+/// Serialized as an internally tagged object: `{"kind":"default"}`,
+/// `{"kind":"program","program":"...","args":[...]}` or
+/// `{"kind":"wsl","distribution":"..."}`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum LocalShell {
+    /// The user's default shell: `$SHELL` (a login shell on macOS), or
+    /// Windows PowerShell on Windows.
+    Default,
+    /// A program and its arguments, run without a shell in between.
+    /// Imports skip it: a file must never bring in a command (ADR 0025).
+    Program {
+        /// Program name (looked up in `PATH`) or path.
+        program: String,
+        /// Arguments, passed as they are.
+        #[serde(default)]
+        args: Vec<String>,
+    },
+    /// A WSL distribution, started with `wsl.exe -d <distribution>`
+    /// (Windows only).
+    Wsl {
+        /// Distribution name, as listed by `wsl.exe -l -q`.
+        distribution: String,
+    },
+}
+
+impl LocalShell {
+    /// Short description for the connection list and the editor.
+    pub fn label(&self) -> String {
+        match self {
+            LocalShell::Default => "Default shell".to_owned(),
+            LocalShell::Program { program, .. } => program.clone(),
+            LocalShell::Wsl { distribution } => format!("WSL — {distribution}"),
+        }
+    }
+}
+
+/// Options of a local terminal (ADR 0025). Host, port and user name are
+/// not used: they stay empty (port `0`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LocalTerminalOptions {
+    /// Program to run.
+    pub shell: LocalShell,
+    /// Folder the program starts in; the user's home folder when `None`.
+    #[serde(default)]
+    pub working_dir: Option<String>,
+    /// Number of scrollback lines kept by the terminal.
+    pub scrollback_lines: u32,
+}
+
+impl Default for LocalTerminalOptions {
+    fn default() -> Self {
+        Self {
+            shell: LocalShell::Default,
+            working_dir: None,
+            scrollback_lines: SshOptions::default().scrollback_lines,
+        }
+    }
+}
+
 /// Protocol-specific, typed and versioned connection options.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "protocol", rename_all = "lowercase", deny_unknown_fields)]
@@ -297,6 +414,8 @@ pub enum ConnectionOptions {
     Rdp(RdpOptions),
     /// FTP options.
     Ftp(FtpOptions),
+    /// Local terminal options.
+    Local(LocalTerminalOptions),
 }
 
 impl ConnectionOptions {
@@ -309,6 +428,7 @@ impl ConnectionOptions {
             ConnectionOptions::Ssh(_) => Protocol::Ssh,
             ConnectionOptions::Rdp(_) => Protocol::Rdp,
             ConnectionOptions::Ftp(_) => Protocol::Ftp,
+            ConnectionOptions::Local(_) => Protocol::Local,
         }
     }
 
@@ -318,6 +438,7 @@ impl ConnectionOptions {
             Protocol::Ssh => ConnectionOptions::Ssh(SshOptions::default()),
             Protocol::Rdp => ConnectionOptions::Rdp(RdpOptions::default()),
             Protocol::Ftp => ConnectionOptions::Ftp(FtpOptions::default()),
+            Protocol::Local => ConnectionOptions::Local(LocalTerminalOptions::default()),
         }
     }
 }
@@ -345,11 +466,12 @@ pub struct ConnectionProfile {
     pub id: ProfileId,
     /// Display name.
     pub name: String,
-    /// Host name or IP address.
+    /// Host name or IP address (empty for a local terminal).
     pub host: String,
-    /// TCP port.
+    /// TCP port (`0` for a local terminal).
     pub port: u16,
-    /// User name (may be empty for RDP; required for SSH and FTP).
+    /// User name (may be empty for RDP; required for SSH and FTP; empty for
+    /// a local terminal).
     pub username: String,
     /// Optional group.
     pub group_id: Option<GroupId>,
@@ -431,9 +553,22 @@ impl ProfileDraft {
     /// Validates every field. Returns the first error found.
     pub fn validate(&self) -> Result<(), ValidationError> {
         validate_name(&self.name)?;
-        validate_host(&self.host)?;
-        if self.port == 0 {
-            return Err(ValidationError::InvalidPort);
+        if let ConnectionOptions::Local(_) = &self.options {
+            // Nothing to reach: no host, port or user name (ADR 0025).
+            if !self.host.is_empty() {
+                return Err(ValidationError::InvalidHost);
+            }
+            if self.port != 0 {
+                return Err(ValidationError::InvalidPort);
+            }
+            if !self.username.is_empty() {
+                return Err(ValidationError::InvalidUsername);
+            }
+        } else {
+            validate_host(&self.host)?;
+            if self.port == 0 {
+                return Err(ValidationError::InvalidPort);
+            }
         }
         validate_text(
             &self.username,
@@ -469,6 +604,7 @@ impl ProfileDraft {
                 }
                 validate_ftp(ftp)
             }
+            ConnectionOptions::Local(local) => validate_local(local),
         }
     }
 
@@ -564,6 +700,33 @@ pub enum ValidationError {
         "the start folder must be an absolute path (starting with /) of at most {MAX_PATH_BYTES} bytes, without control characters"
     )]
     InvalidStartDir,
+    /// Invalid RD Gateway host.
+    #[error("the gateway host must be a valid host name or IP address")]
+    InvalidGatewayHost,
+    /// RD Gateway port 0.
+    #[error("the gateway port must be between 1 and 65535")]
+    InvalidGatewayPort,
+    /// RD Gateway user name missing, too long or invalid.
+    #[error(
+        "a gateway user name of at most {MAX_USERNAME_CHARS} printable characters is required when the gateway does not use the session's credentials"
+    )]
+    InvalidGatewayUsername,
+    /// Invalid local terminal program.
+    #[error("the program must contain 1 to {MAX_PATH_BYTES} bytes without control characters")]
+    InvalidLocalProgram,
+    /// Invalid local terminal arguments.
+    #[error(
+        "a program takes at most {MAX_LOCAL_ARGS} arguments of at most {MAX_LOCAL_ARG_CHARS} characters, without control characters"
+    )]
+    InvalidLocalArgs,
+    /// Invalid WSL distribution name.
+    #[error(
+        "the WSL distribution name must contain 1 to {MAX_WSL_NAME_CHARS} letters, digits, '.', '_' or '-', and not start with '-'"
+    )]
+    InvalidWslDistribution,
+    /// Invalid local terminal start folder.
+    #[error("the start folder is empty, longer than {MAX_PATH_BYTES} bytes or contains control characters")]
+    InvalidWorkingDir,
     /// File copy-paste needs the clipboard to be shared.
     #[error("copying files through the clipboard requires clipboard sharing")]
     FilesWithoutClipboard,
@@ -672,6 +835,28 @@ fn validate_rdp(rdp: &RdpOptions) -> Result<(), ValidationError> {
     if rdp.clipboard_files && !rdp.clipboard {
         return Err(ValidationError::FilesWithoutClipboard);
     }
+    if let Some(gateway) = &rdp.gateway {
+        validate_gateway(gateway)?;
+    }
+    Ok(())
+}
+
+fn validate_gateway(gateway: &RdpGateway) -> Result<(), ValidationError> {
+    // Passed to FreeRDP as is: surrounding spaces are refused, not trimmed.
+    if gateway.host.trim() != gateway.host || validate_host(&gateway.host).is_err() {
+        return Err(ValidationError::InvalidGatewayHost);
+    }
+    if gateway.port == 0 {
+        return Err(ValidationError::InvalidGatewayPort);
+    }
+    validate_text(
+        &gateway.username,
+        MAX_USERNAME_CHARS,
+        ValidationError::InvalidGatewayUsername,
+    )?;
+    if gateway.has_own_credentials() && gateway.username.trim().is_empty() {
+        return Err(ValidationError::InvalidGatewayUsername);
+    }
     Ok(())
 }
 
@@ -686,6 +871,50 @@ fn validate_ftp(ftp: &FtpOptions) -> Result<(), ValidationError> {
         if !valid {
             return Err(ValidationError::InvalidStartDir);
         }
+    }
+    Ok(())
+}
+
+/// Validates a WSL distribution name: the characters WSL accepts for one,
+/// never an option (`-`).
+pub fn validate_wsl_distribution(name: &str) -> Result<(), ValidationError> {
+    let valid = !name.is_empty()
+        && name.chars().count() <= MAX_WSL_NAME_CHARS
+        && !name.starts_with('-')
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
+    if valid {
+        Ok(())
+    } else {
+        Err(ValidationError::InvalidWslDistribution)
+    }
+}
+
+fn validate_local(local: &LocalTerminalOptions) -> Result<(), ValidationError> {
+    match &local.shell {
+        LocalShell::Default => {}
+        LocalShell::Program { program, args } => {
+            if program.trim().is_empty() || program.len() > MAX_PATH_BYTES || has_control_chars(program) {
+                return Err(ValidationError::InvalidLocalProgram);
+            }
+            if args.len() > MAX_LOCAL_ARGS {
+                return Err(ValidationError::InvalidLocalArgs);
+            }
+            for arg in args {
+                validate_text(arg, MAX_LOCAL_ARG_CHARS, ValidationError::InvalidLocalArgs)?;
+            }
+        }
+        LocalShell::Wsl { distribution } => validate_wsl_distribution(distribution)?,
+    }
+    if let Some(dir) = &local.working_dir {
+        let valid = !dir.trim().is_empty() && dir.len() <= MAX_PATH_BYTES && !has_control_chars(dir);
+        if !valid {
+            return Err(ValidationError::InvalidWorkingDir);
+        }
+    }
+    if !SCROLLBACK_RANGE.contains(&local.scrollback_lines) {
+        return Err(ValidationError::InvalidScrollback);
     }
     Ok(())
 }
@@ -958,6 +1187,134 @@ mod tests {
         assert!(!rdp.clipboard_files);
     }
 
+    fn gateway() -> RdpGateway {
+        RdpGateway {
+            host: "gw.example.test".into(),
+            port: RdpGateway::DEFAULT_PORT,
+            use_session_credentials: true,
+            username: String::new(),
+        }
+    }
+
+    fn with_gateway(gateway: RdpGateway) -> ProfileDraft {
+        let mut draft = rdp_draft();
+        if let ConnectionOptions::Rdp(o) = &mut draft.options {
+            o.gateway = Some(gateway);
+        }
+        draft
+    }
+
+    #[test]
+    fn new_rdp_profiles_connect_directly() {
+        assert_eq!(RdpOptions::default().gateway, None);
+        assert!(!RdpOptions::default().gateway_has_own_credentials());
+    }
+
+    #[test]
+    fn gateway_rules() {
+        assert_eq!(with_gateway(gateway()).validate(), Ok(()));
+        let own = RdpGateway {
+            use_session_credentials: false,
+            username: "alice@corp.example.test".into(),
+            ..gateway()
+        };
+        assert_eq!(with_gateway(own.clone()).validate(), Ok(()));
+        let ConnectionOptions::Rdp(rdp) = with_gateway(own.clone()).options else {
+            panic!("rdp options expected");
+        };
+        assert!(rdp.gateway_has_own_credentials());
+
+        for host in [
+            "",
+            " gw.example.test",
+            "gw.example.test ",
+            "gw\nx",
+            "user@gw",
+            "gw:443",
+        ] {
+            let draft = with_gateway(RdpGateway {
+                host: host.into(),
+                ..gateway()
+            });
+            assert_eq!(
+                draft.validate(),
+                Err(ValidationError::InvalidGatewayHost),
+                "{host:?}"
+            );
+        }
+        let draft = with_gateway(RdpGateway { port: 0, ..gateway() });
+        assert_eq!(draft.validate(), Err(ValidationError::InvalidGatewayPort));
+        for username in ["", "  ", "bad\u{7}", &"u".repeat(MAX_USERNAME_CHARS + 1)] {
+            let draft = with_gateway(RdpGateway {
+                username: username.into(),
+                ..own.clone()
+            });
+            assert_eq!(
+                draft.validate(),
+                Err(ValidationError::InvalidGatewayUsername),
+                "{username:?}"
+            );
+        }
+        // The user name is not needed while the session's credentials are used.
+        assert_eq!(with_gateway(gateway()).validate(), Ok(()));
+    }
+
+    #[test]
+    fn gateway_json_round_trips_and_is_strict() {
+        let options = ConnectionOptions::Rdp(RdpOptions {
+            gateway: Some(gateway()),
+            ..RdpOptions::default()
+        });
+        let json = serde_json_like(&options);
+        assert!(json.contains(
+            r#""gateway":{"host":"gw.example.test","port":443,"use_session_credentials":true,"username":""}"#
+        ));
+        let back: ConnectionOptions = serde_json::from_str(&json).expect("round trip");
+        assert_eq!(back, options);
+        // No gateway: the key is left out, as in files of earlier versions.
+        let direct = serde_json_like(&ConnectionOptions::Rdp(RdpOptions::default()));
+        assert!(!direct.contains("gateway"));
+
+        let base = r#""protocol":"rdp","width":1024,"height":768,"domain":null,"security":"negotiate","connect_timeout_secs":30"#;
+        for bad in [
+            // A field left out is never filled in.
+            r#""gateway":{"host":"gw.example.test","port":443,"username":""}"#,
+            r#""gateway":{"host":"gw.example.test","use_session_credentials":true,"username":""}"#,
+            r#""gateway":{"host":"gw.example.test","port":443,"use_session_credentials":true,"username":"","password":"x"}"#,
+            r#""gateway":{"host":"gw.example.test","port":70000,"use_session_credentials":true,"username":""}"#,
+            r#""gateway":"gw.example.test""#,
+        ] {
+            let json = format!("{{{base},{bad}}}");
+            assert!(serde_json::from_str::<ConnectionOptions>(&json).is_err(), "{bad}");
+        }
+        let null = format!(r#"{{{base},"gateway":null}}"#);
+        let ConnectionOptions::Rdp(rdp) = serde_json::from_str(&null).expect("null gateway") else {
+            panic!("rdp options expected");
+        };
+        assert_eq!(rdp.gateway, None);
+    }
+
+    #[test]
+    fn rdp_options_stored_before_the_gateway_still_load() {
+        // Shape written by version 1.4.0.
+        let old = r#"{"protocol":"rdp","width":1280,"height":800,"domain":null,"security":"negotiate","connect_timeout_secs":30,"graphics_pipeline":true,"audio":true,"clipboard":true,"clipboard_files":true}"#;
+        let ConnectionOptions::Rdp(rdp) = serde_json::from_str(old).expect("old options load") else {
+            panic!("rdp options expected");
+        };
+        assert_eq!(rdp.gateway, None);
+        assert_eq!(rdp, RdpOptions::default());
+    }
+
+    #[test]
+    fn without_redirections_keeps_the_gateway() {
+        let rdp = RdpOptions {
+            gateway: Some(gateway()),
+            ..RdpOptions::default()
+        }
+        .without_redirections();
+        assert_eq!(rdp.gateway, Some(gateway()));
+    }
+
     #[test]
     fn ssh_agent_method_round_trips() {
         let auth = SshAuthMethod::Agent;
@@ -1023,7 +1380,7 @@ mod tests {
 
     #[test]
     fn protocol_ids_round_trip() {
-        for p in [Protocol::Ssh, Protocol::Rdp, Protocol::Ftp] {
+        for p in [Protocol::Ssh, Protocol::Rdp, Protocol::Ftp, Protocol::Local] {
             assert_eq!(Protocol::parse(p.as_str()), Some(p));
             // The storage id and the serde tag must stay spelled the same.
             assert_eq!(
@@ -1200,5 +1557,198 @@ mod tests {
                 "{bad:?}"
             );
         }
+    }
+
+    fn local_draft(shell: LocalShell) -> ProfileDraft {
+        let mut draft = ProfileDraft::new(Protocol::Local);
+        draft.name = "Shell".into();
+        draft.options = ConnectionOptions::Local(LocalTerminalOptions {
+            shell,
+            ..LocalTerminalOptions::default()
+        });
+        draft
+    }
+
+    fn with_local(edit: impl FnOnce(&mut LocalTerminalOptions)) -> ProfileDraft {
+        let mut draft = local_draft(LocalShell::Default);
+        let ConnectionOptions::Local(local) = &mut draft.options else {
+            panic!("local options expected");
+        };
+        edit(local);
+        draft
+    }
+
+    fn program(program: &str, args: &[&str]) -> LocalShell {
+        LocalShell::Program {
+            program: program.into(),
+            args: args.iter().map(|a| (*a).to_owned()).collect(),
+        }
+    }
+
+    #[test]
+    fn new_local_profiles_have_no_host_port_or_user() {
+        let draft = ProfileDraft::new(Protocol::Local);
+        assert_eq!(
+            (draft.host.as_str(), draft.port, draft.username.as_str()),
+            ("", 0, "")
+        );
+        assert_eq!(Protocol::Local.as_str(), "local");
+        assert_eq!(local_draft(LocalShell::Default).validate(), Ok(()));
+        assert_eq!(local_draft(program("/bin/zsh", &["-l"])).validate(), Ok(()));
+        assert_eq!(
+            local_draft(LocalShell::Wsl {
+                distribution: "Ubuntu-24.04".into()
+            })
+            .validate(),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn local_profiles_refuse_network_fields() {
+        let mut d = local_draft(LocalShell::Default);
+        d.host = "host.example.test".into();
+        assert_eq!(d.validate(), Err(ValidationError::InvalidHost));
+        let mut d = local_draft(LocalShell::Default);
+        d.port = 22;
+        assert_eq!(d.validate(), Err(ValidationError::InvalidPort));
+        let mut d = local_draft(LocalShell::Default);
+        d.username = "alice".into();
+        assert_eq!(d.validate(), Err(ValidationError::InvalidUsername));
+        // A network profile still needs a port.
+        let mut d = ssh_draft();
+        d.port = 0;
+        assert_eq!(d.validate(), Err(ValidationError::InvalidPort));
+    }
+
+    #[test]
+    fn local_program_rules() {
+        let long = "p".repeat(MAX_PATH_BYTES + 1);
+        for bad in ["", "  ", "sh\0", "sh\n", "sh\u{1b}[2J", long.as_str()] {
+            assert_eq!(
+                local_draft(program(bad, &[])).validate(),
+                Err(ValidationError::InvalidLocalProgram),
+                "{bad:?}"
+            );
+        }
+        let too_many: Vec<&str> = vec!["a"; MAX_LOCAL_ARGS + 1];
+        let long_arg = "a".repeat(MAX_LOCAL_ARG_CHARS + 1);
+        for args in [
+            too_many,
+            vec!["ok", "bad\0"],
+            vec!["bad\nline"],
+            vec!["tab\there"],
+            vec![long_arg.as_str()],
+        ] {
+            assert_eq!(
+                local_draft(program("sh", &args)).validate(),
+                Err(ValidationError::InvalidLocalArgs),
+                "{args:?}"
+            );
+        }
+        let max: Vec<&str> = vec!["a"; MAX_LOCAL_ARGS];
+        assert_eq!(local_draft(program("sh", &max)).validate(), Ok(()));
+        assert_eq!(local_draft(program("sh", &[""])).validate(), Ok(()));
+    }
+
+    #[test]
+    fn wsl_distribution_rules() {
+        for ok in ["Ubuntu", "Ubuntu-24.04", "kali_linux", "a"] {
+            assert_eq!(validate_wsl_distribution(ok), Ok(()), "{ok:?}");
+        }
+        let long = "a".repeat(MAX_WSL_NAME_CHARS + 1);
+        for bad in [
+            "",
+            "-d",
+            "--exec",
+            "two words",
+            "x\0",
+            "Übuntu",
+            "a;b",
+            long.as_str(),
+        ] {
+            assert_eq!(
+                validate_wsl_distribution(bad),
+                Err(ValidationError::InvalidWslDistribution),
+                "{bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn local_working_dir_and_scrollback_rules() {
+        assert_eq!(
+            with_local(|o| o.working_dir = Some("/tmp".into())).validate(),
+            Ok(())
+        );
+        assert_eq!(
+            with_local(|o| o.working_dir = Some("C:\\Users\\me".into())).validate(),
+            Ok(())
+        );
+        for bad in ["", " ", "/tmp\n", "/tmp\0"] {
+            assert_eq!(
+                with_local(|o| o.working_dir = Some(bad.into())).validate(),
+                Err(ValidationError::InvalidWorkingDir),
+                "{bad:?}"
+            );
+        }
+        assert_eq!(
+            with_local(|o| o.scrollback_lines = 100_001).validate(),
+            Err(ValidationError::InvalidScrollback)
+        );
+    }
+
+    #[test]
+    fn local_options_json_round_trips_and_is_strict() {
+        let options = ConnectionOptions::Local(LocalTerminalOptions {
+            shell: program("pwsh.exe", &["-NoLogo"]),
+            working_dir: Some("C:\\work".into()),
+            scrollback_lines: 500,
+        });
+        let json = serde_json_like(&options);
+        assert_eq!(
+            json,
+            r#"{"protocol":"local","shell":{"kind":"program","program":"pwsh.exe","args":["-NoLogo"]},"working_dir":"C:\\work","scrollback_lines":500}"#
+        );
+        assert_eq!(
+            serde_json::from_str::<ConnectionOptions>(&json).expect("round trip"),
+            options
+        );
+        for shell in [
+            LocalShell::Default,
+            LocalShell::Wsl {
+                distribution: "Debian".into(),
+            },
+        ] {
+            let options = ConnectionOptions::Local(LocalTerminalOptions {
+                shell,
+                ..LocalTerminalOptions::default()
+            });
+            let back: ConnectionOptions =
+                serde_json::from_str(&serde_json_like(&options)).expect("round trip");
+            assert_eq!(back, options);
+        }
+        for bad in [
+            r#"{"protocol":"local","shell":{"kind":"default"},"scrollback_lines":10,"env":{}}"#,
+            r#"{"protocol":"local","shell":{"kind":"script"},"scrollback_lines":10}"#,
+            r#"{"protocol":"local","shell":{"kind":"wsl"},"scrollback_lines":10}"#,
+            r#"{"protocol":"local","shell":{"kind":"program","program":"sh","run_as":"root"},"scrollback_lines":10}"#,
+            r#"{"protocol":"local","shell":{"kind":"default"}}"#,
+        ] {
+            assert!(serde_json::from_str::<ConnectionOptions>(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn local_shell_labels() {
+        assert_eq!(LocalShell::Default.label(), "Default shell");
+        assert_eq!(program("/bin/bash", &["-l"]).label(), "/bin/bash");
+        assert_eq!(
+            LocalShell::Wsl {
+                distribution: "Ubuntu".into()
+            }
+            .label(),
+            "WSL — Ubuntu"
+        );
     }
 }

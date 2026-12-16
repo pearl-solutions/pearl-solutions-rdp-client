@@ -261,3 +261,116 @@ fn connection_form_keeps_its_buttons_inside_in_a_short_window(cx: &mut TestAppCo
     }
     h.shutdown();
 }
+
+#[gpui::test]
+fn rdp_gateway_with_its_own_credentials_saves_its_password_in_the_keychain(cx: &mut TestAppContext) {
+    use domain::RdpGateway;
+
+    let (h, cx) = Harness::new(cx, "gateway-editor");
+    cx.simulate_resize(size(px(1200.0), px(2400.0)));
+    h.root
+        .update(cx, |root, cx| root.new_profile(Protocol::Rdp, None, cx));
+    cx.run_until_parked();
+    let editor = h
+        .root
+        .read_with(cx, |r, _| r.editor.clone())
+        .expect("editor open");
+    // Off for a new profile; once on, the session's credentials are used.
+    assert!(!editor.read_with(cx, |e, _| e.gateway_enabled));
+    click_inside(cx, "rdp-gateway");
+    let (enabled, same, port) = editor.read_with(cx, |e, cx| {
+        (
+            e.gateway_enabled,
+            e.gateway_same_credentials,
+            e.gateway_port.read(cx).text().to_owned(),
+        )
+    });
+    assert!(enabled && same);
+    assert_eq!(port, "443");
+    click_inside(cx, "rdp-gateway-same");
+    assert!(!editor.read_with(cx, |e, _| e.gateway_same_credentials));
+
+    editor.update(cx, |editor, cx| {
+        editor.name.update(cx, |i, cx| i.set_text("Desktop", cx));
+        editor.host.update(cx, |i, cx| i.set_text("192.0.2.10", cx));
+        editor.username.update(cx, |i, cx| i.set_text("tester", cx));
+        editor
+            .gateway_host
+            .update(cx, |i, cx| i.set_text("gw.example.test", cx));
+        editor
+            .gateway_username
+            .update(cx, |i, cx| i.set_text("gw-user", cx));
+    });
+    // Never prompted for at connection time: required when first set.
+    editor.update(cx, |editor, cx| editor.save(cx));
+    cx.run_until_parked();
+    assert!(editor.read_with(cx, |e, _| {
+        e.error.as_deref().is_some_and(|m| m.contains("gateway password"))
+    }));
+    assert!(h.state.read_with(cx, |s, _| s.catalog.profiles.is_empty()));
+    editor.update(cx, |editor, cx| {
+        editor
+            .gateway_secret
+            .update(cx, |i, cx| i.set_text("gateway-test-secret", cx));
+    });
+    editor.update(cx, |editor, cx| editor.save(cx));
+    let (state, root) = (&h.state, &h.root);
+    wait_until(cx, "profile saved", |cx| {
+        state.read_with(cx, |s, _| s.catalog.profiles.len() == 1)
+            && root.read_with(cx, |r, _| r.editor.is_none())
+    });
+    let profile = h.state.read_with(cx, |s, _| s.catalog.profiles[0].clone());
+    let ConnectionOptions::Rdp(rdp) = &profile.options else {
+        panic!("rdp options expected");
+    };
+    assert_eq!(
+        rdp.gateway,
+        Some(RdpGateway {
+            host: "gw.example.test".into(),
+            port: 443,
+            use_session_credentials: false,
+            username: "gw-user".into(),
+        })
+    );
+    assert!(!profile.has_saved_secret, "no session password was typed");
+    assert_eq!(
+        h.credentials
+            .get(CredentialKey::gateway_password(profile.id))
+            .expect("get")
+            .map(|s| s.expose().to_owned())
+            .as_deref(),
+        Some("gateway-test-secret")
+    );
+
+    // Reopened: the gateway settings are shown; going back to the session's
+    // credentials forgets the gateway password.
+    h.root
+        .update(cx, |root, cx| root.edit_profile(profile.clone(), cx));
+    cx.run_until_parked();
+    let editor = h
+        .root
+        .read_with(cx, |r, _| r.editor.clone())
+        .expect("editor open");
+    let (enabled, same, host, user) = editor.read_with(cx, |e, cx| {
+        (
+            e.gateway_enabled,
+            e.gateway_same_credentials,
+            e.gateway_host.read(cx).text().to_owned(),
+            e.gateway_username.read(cx).text().to_owned(),
+        )
+    });
+    assert!(enabled && !same);
+    assert_eq!((host.as_str(), user.as_str()), ("gw.example.test", "gw-user"));
+    click_inside(cx, "rdp-gateway-same");
+    editor.update(cx, |editor, cx| editor.save(cx));
+    wait_until(cx, "profile saved again", |cx| {
+        root.read_with(cx, |r, _| r.editor.is_none())
+    });
+    assert_eq!(
+        h.credentials
+            .get(CredentialKey::gateway_password(profile.id))
+            .expect("get"),
+        None
+    );
+    h.shutdown();
+}

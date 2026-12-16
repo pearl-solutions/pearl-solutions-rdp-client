@@ -3,7 +3,9 @@
 //! and background sessions.
 
 use application::Catalog;
-use domain::{ConnectionGroup, ConnectionProfile, GroupId, Protocol, SessionId, SessionStatus};
+use domain::{
+    ConnectionGroup, ConnectionOptions, ConnectionProfile, GroupId, Protocol, SessionId, SessionStatus,
+};
 use gpui::{
     AnyElement, App, AppContext, Context, ElementId, FontWeight, MouseButton, MouseDownEvent, SharedString,
     Stateful, Window, div, prelude::*, px,
@@ -68,6 +70,15 @@ pub(super) fn icon_button(id: impl Into<ElementId>, glyph: &'static str) -> Stat
         .cursor_pointer()
         .hover(|s| s.bg(theme::surface_hover()).text_color(theme::text()))
         .child(glyph)
+}
+
+/// Second line of a connection row: its host, or the shell of a local
+/// terminal.
+pub(super) fn profile_detail(profile: &ConnectionProfile) -> String {
+    match &profile.options {
+        ConnectionOptions::Local(local) => local.shell.label(),
+        _ => profile.host.clone(),
+    }
 }
 
 /// One sidebar section: a group, or the profiles without a group.
@@ -709,7 +720,7 @@ impl RootView {
                             .text_xs()
                             .text_color(theme::muted())
                             .truncate()
-                            .child(profile.host.clone()),
+                            .child(profile_detail(profile)),
                     }),
             )
             .child(

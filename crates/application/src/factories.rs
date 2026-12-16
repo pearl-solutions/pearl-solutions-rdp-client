@@ -1,5 +1,5 @@
-//! Engine factories: build SSH/RDP/FTP engines for a session, resolving
-//! secrets at creation time.
+//! Engine factories: build SSH/RDP/FTP/local terminal engines for a
+//! session, resolving secrets at creation time.
 //!
 //! Secrets typed by the user for a session (not saved in the keychain) are
 //! kept in memory, zeroized on drop, for the lifetime of the session so an
@@ -16,11 +16,12 @@ use domain::{
     FailureKind, FtpOptions, ProfileId, RdpOptions, SecretString, SessionFailure, SshAuthMethod, SshOptions,
 };
 use ftp_engine::{FtpConnectRequest, FtpEngine};
+use local_engine::{LocalEngine, LocalLaunch};
 use protocol_api::{
     BoxFuture, EngineFactory, FileSlot, RenderSignal, SessionEngine, SharedFrame, SharedTerminal,
     TrustVerifier,
 };
-use rdp_engine::{RdpChannelOptions, RdpConnectRequest, RdpEngine};
+use rdp_engine::{RdpChannelOptions, RdpConnectRequest, RdpEngine, RdpGatewayRequest};
 use ssh_engine::{AgentConnector, SshAuth, SshChannels, SshConnectRequest, SshEngine};
 use tokio::runtime::Handle;
 
@@ -40,6 +41,24 @@ async fn saved_secret(
         .await
         .map_err(|_| SessionFailure::new(FailureKind::Internal, "credential task failed"))?
         .map_err(|err| SessionFailure::new(FailureKind::Credentials, err.to_string()))
+}
+
+/// The saved password of a profile's RD Gateway (ADR 0024). Its failures
+/// are [`FailureKind::GatewayCredentials`]: the session's credential prompt
+/// cannot fix them.
+async fn gateway_password(
+    store: &Arc<dyn CredentialStore>,
+    profile: ProfileId,
+) -> Result<SecretString, SessionFailure> {
+    saved_secret(store, CredentialKey::gateway_password(profile))
+        .await
+        .map_err(|failure| SessionFailure::new(FailureKind::GatewayCredentials, failure.message))?
+        .ok_or_else(|| {
+            SessionFailure::new(
+                FailureKind::GatewayCredentials,
+                "no gateway password is saved: enter it in the gateway settings of the connection",
+            )
+        })
 }
 
 /// What an SSH session shows: a terminal, or a file explorer (ADR 0021).
@@ -208,6 +227,21 @@ impl EngineFactory for RdpFactory {
                     "a user name is required",
                 ));
             }
+            let gateway = match &options.gateway {
+                Some(gateway) => Some(RdpGatewayRequest {
+                    host: gateway.host.clone(),
+                    port: gateway.port,
+                    own_credentials: if gateway.use_session_credentials {
+                        None
+                    } else {
+                        Some((
+                            gateway.username.clone(),
+                            gateway_password(&credentials, profile_id).await?,
+                        ))
+                    },
+                }),
+                None => None,
+            };
             let request = RdpConnectRequest {
                 host,
                 port,
@@ -222,6 +256,7 @@ impl EngineFactory for RdpFactory {
                 // Optional channels exactly as stored in the profile
                 // (ADR 0012, defaults of new profiles in ADR 0017).
                 channels: RdpChannelOptions::from(&options),
+                gateway,
             };
             let engine = RdpEngine::new(request, frame, signal, verifier, runtime);
             Ok(Box::new(engine) as Box<dyn SessionEngine>)
@@ -284,5 +319,24 @@ impl EngineFactory for FtpFactory {
             };
             Ok(Box::new(FtpEngine::new(request, verifier, slot)) as Box<dyn SessionEngine>)
         })
+    }
+}
+
+/// Local terminal factory (ADR 0025): no secret, no network. Each engine
+/// (the first one and each explicit reconnection) starts the program again.
+pub(crate) struct LocalFactory {
+    pub launch: LocalLaunch,
+    pub terminal: SharedTerminal,
+    pub signal: Arc<RenderSignal>,
+}
+
+impl EngineFactory for LocalFactory {
+    fn create(&self) -> BoxFuture<'static, Result<Box<dyn SessionEngine>, SessionFailure>> {
+        let engine = LocalEngine::new(
+            self.launch.clone(),
+            Arc::clone(&self.terminal),
+            Arc::clone(&self.signal),
+        );
+        Box::pin(async move { Ok(Box::new(engine) as Box<dyn SessionEngine>) })
     }
 }

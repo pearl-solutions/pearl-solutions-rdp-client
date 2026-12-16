@@ -59,6 +59,20 @@ pub struct RdpConnectRequest {
     pub config_dir: PathBuf,
     /// Optional channels.
     pub channels: RdpChannelOptions,
+    /// RD Gateway to connect through (ADR 0024); direct when `None`.
+    pub gateway: Option<RdpGatewayRequest>,
+}
+
+/// RD Gateway of a connection (ADR 0024). Its certificate is verified like
+/// the server's, under the gateway's host and port.
+pub struct RdpGatewayRequest {
+    /// Gateway host.
+    pub host: String,
+    /// Gateway port.
+    pub port: u16,
+    /// The gateway's own user name and password; the session's are used
+    /// when `None`.
+    pub own_credentials: Option<(String, SecretString)>,
 }
 
 /// Optional RDP channels, each enabled explicitly per profile (ADR 0012).
@@ -96,6 +110,7 @@ impl std::fmt::Debug for RdpConnectRequest {
             .field("height", &self.height)
             .field("security", &self.security)
             .field("channels", &self.channels)
+            .field("gateway", &self.gateway.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -267,6 +282,11 @@ mod tests {
             connect_timeout: Duration::from_secs(5),
             config_dir: PathBuf::from("/tmp"),
             channels: RdpChannelOptions::default(),
+            gateway: Some(RdpGatewayRequest {
+                host: "secret-gateway".into(),
+                port: 443,
+                own_credentials: Some(("secret-gw-user".into(), SecretString::from("secret-gw-pw"))),
+            }),
         };
         let text = format!("{request:?}");
         assert!(!text.contains("secret"));

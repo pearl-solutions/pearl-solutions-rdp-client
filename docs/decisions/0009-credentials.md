@@ -8,7 +8,8 @@
 `sync-secret-service` (pure-Rust crypto) backends behind the
 `CredentialStore` trait. Keys: service `remote-manager` (renamed
 `pearl-solutions-remote-client` with a migration, ADR 0016), account
-`profile:<uuid>:password|key-passphrase`. An in-memory store is used in tests.
+`profile:<uuid>:password|key-passphrase|gateway-password` (the last one since
+ADR 0024). An in-memory store is used in tests.
 `keyring` 4 (new architecture) was not adopted yet.
 
 ## Consequences

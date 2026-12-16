@@ -8,7 +8,7 @@ use time::format_description::well_known::Rfc3339;
 use crate::{Result, StorageError};
 
 /// Schema version written by this build.
-pub const CURRENT_SCHEMA_VERSION: i64 = 3;
+pub const CURRENT_SCHEMA_VERSION: i64 = 4;
 
 /// Ordered migrations; index `i` upgrades the schema to version `i + 1`.
 ///
@@ -134,6 +134,40 @@ pub(crate) const MIGRATIONS: &[&str] = &[
 
     DROP TABLE known_hosts;
     ALTER TABLE known_hosts_v3 RENAME TO known_hosts;
+    ",
+    // Version 4: local terminal profiles (ADR 0025), which have no host and
+    // port 0. Same rebuild as version 3; `known_hosts` is unchanged (a local
+    // terminal has no server identity).
+    r"
+    CREATE TABLE connection_profiles_v4 (
+        id                 TEXT PRIMARY KEY NOT NULL,
+        name               TEXT NOT NULL,
+        protocol           TEXT NOT NULL CHECK (protocol IN ('ssh', 'rdp', 'ftp', 'local')),
+        host               TEXT NOT NULL,
+        port               INTEGER NOT NULL
+                           CHECK (port BETWEEN 1 AND 65535 OR (protocol = 'local' AND port = 0)),
+        username           TEXT NOT NULL,
+        group_id           TEXT REFERENCES connection_groups(id) ON DELETE SET NULL,
+        options_version    INTEGER NOT NULL,
+        options_json       TEXT NOT NULL,
+        has_saved_secret   INTEGER NOT NULL DEFAULT 0 CHECK (has_saved_secret IN (0, 1)),
+        created_at         TEXT NOT NULL,
+        updated_at         TEXT NOT NULL,
+        last_connected_at  TEXT
+    );
+
+    INSERT INTO connection_profiles_v4 (
+        id, name, protocol, host, port, username, group_id, options_version,
+        options_json, has_saved_secret, created_at, updated_at, last_connected_at
+    )
+    SELECT
+        id, name, protocol, host, port, username, group_id, options_version,
+        options_json, has_saved_secret, created_at, updated_at, last_connected_at
+    FROM connection_profiles;
+
+    DROP TABLE connection_profiles;
+    ALTER TABLE connection_profiles_v4 RENAME TO connection_profiles;
+    CREATE INDEX connection_profiles_group ON connection_profiles(group_id);
     ",
 ];
 

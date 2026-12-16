@@ -13,15 +13,17 @@ maintenance status of the libraries named here have not been checked yet.
 
 ### Recommended first
 
-- [ ] **RD Gateway** — reach VMs behind an HTTPS gateway, common in
+- [x] **RD Gateway** — reach VMs behind an HTTPS gateway, common in
       companies. Effort: low. FreeRDP already supports it; needs profile
-      fields and gateway secrets in the credential store.
+      fields and gateway secrets in the credential store. Done in
+      ADR 0024 (not yet verified against a real gateway).
 - [x] **SSH agent** (Pageant / OpenSSH agent on Windows, `ssh-agent`
       elsewhere) — use keys without handing them to the application.
       Effort: low to medium. `russh` ships an agent client. Done in
       ADR 0020.
-- [ ] **Local terminal** (PowerShell, WSL, bash) — a shell in a tab, like
-      Windows Terminal. Effort: low. Reuses the terminal engine.
+- [x] **Local terminal** (PowerShell, WSL, bash) — a shell in a tab, like
+      Windows Terminal. Effort: low. Reuses the terminal engine. Done in
+      ADR 0025.
 
 ### RDP and SSH extensions (PLAN.md phase 6)
 

@@ -15,8 +15,8 @@ use protocol_api::{
 use rdp_ffi::{
     AbortHandle, CertificateInfo, ChannelOptions, ClientCallbacks, ClientConfig, ClipboardOffer,
     ConnectError, CursorUpdate, DisplayLayout, DisplayOutcome, DownloadError, DownloadEvent,
-    DownloadProgress, FrameUpdate, LocalFileList, ProcessOutcome, RdpClient, RemoteFileList, SecurityMode,
-    WakeHandle, collect_local_files,
+    DownloadProgress, FrameUpdate, GatewayConfig, LocalFileList, ProcessOutcome, RdpClient, RemoteFileList,
+    SecurityMode, WakeHandle, collect_local_files,
 };
 use tokio::runtime::Handle;
 use tokio::sync::{mpsc, oneshot};
@@ -240,6 +240,8 @@ struct Callbacks {
     session_id: SessionId,
     host: String,
     port: u16,
+    /// Host and port of the RD Gateway, if any.
+    gateway: Option<(String, u16)>,
     frame: SharedFrame,
     signal: Arc<RenderSignal>,
     events: mpsc::Sender<EngineEvent>,
@@ -286,9 +288,20 @@ impl Callbacks {
 
 impl ClientCallbacks for Callbacks {
     fn verify_certificate(&mut self, info: CertificateInfo) -> bool {
+        // A gateway certificate is checked and remembered under the
+        // gateway's host and port; never accepted without a gateway.
+        let (host, port) = if info.gateway {
+            match &self.gateway {
+                Some((host, port)) => (host.clone(), *port),
+                None => return false,
+            }
+        } else {
+            (self.host.clone(), self.port)
+        };
         let certificate = RdpCertificate {
-            host: self.host.clone(),
-            port: self.port,
+            host,
+            port,
+            gateway: info.gateway,
             common_name: info.common_name,
             subject: info.subject,
             issuer: info.issuer,
@@ -358,21 +371,42 @@ fn security(mode: RdpSecurityMode) -> SecurityMode {
 }
 
 /// Maps a FreeRDP connection error to a typed failure.
-pub(crate) fn map_connect_error(err: &ConnectError) -> SessionFailure {
+/// `gateway_own_credentials`: the RD Gateway logs in with its own account.
+pub(crate) fn map_connect_error(err: &ConnectError, gateway_own_credentials: bool) -> SessionFailure {
     if err.channel_policy_violation {
         return SessionFailure::new(
             FailureKind::Internal,
             "the RDP channels did not match the redirection settings; the connection was not attempted",
         );
     }
+    if err.gateway_certificate_rejected {
+        return SessionFailure::new(
+            FailureKind::Certificate,
+            "the gateway certificate was not trusted",
+        );
+    }
     if err.certificate_rejected {
         return SessionFailure::new(FailureKind::Certificate, "the server certificate was not trusted");
+    }
+    if err.gateway_credentials_required {
+        return SessionFailure::new(
+            FailureKind::GatewayCredentials,
+            "the gateway asked for a user name and password: check the gateway settings of the connection",
+        );
     }
     if err.credentials_required {
         return SessionFailure::new(FailureKind::Credentials, "a user name and password are required");
     }
     let name = err.name.as_str();
     let has = |needles: &[&str]| needles.iter().any(|n| name.contains(n));
+    // FreeRDP reports a gateway's HTTP 401/403 as ACCESS_DENIED. With its
+    // own account, the session's credentials cannot fix it: no retry prompt.
+    if gateway_own_credentials && has(&["ACCESS_DENIED"]) {
+        return SessionFailure::new(
+            FailureKind::GatewayCredentials,
+            "access was denied: check the gateway user name and password, then the session's",
+        );
+    }
     if has(&[
         "AUTHENTICATION_FAILED",
         "LOGON_FAILURE",
@@ -658,12 +692,20 @@ fn thread_main(
         tcp_timeout_ms: timeout_ms,
         config_dir: &config_dir,
         options: channel_options(&request),
+        gateway: request.gateway.as_ref().map(|gateway| GatewayConfig {
+            host: &gateway.host,
+            port: gateway.port,
+            use_session_credentials: gateway.own_credentials.is_none(),
+            username: gateway.own_credentials.as_ref().map_or("", |(user, _)| user),
+            password: gateway.own_credentials.as_ref().map_or("", |(_, pw)| pw.expose()),
+        }),
     };
     let frame = Arc::clone(&engine.frame);
     let callbacks = Callbacks {
         session_id,
         host: request.host.clone(),
         port: request.port,
+        gateway: request.gateway.as_ref().map(|g| (g.host.clone(), g.port)),
         frame: engine.frame,
         signal: engine.signal,
         events: events.clone(),
@@ -698,7 +740,16 @@ fn thread_main(
             if !cancelled.load(Ordering::SeqCst) {
                 info!(session = %session_id, error = %err.name, "rdp connection failed");
                 reset_cursor(&frame);
-                send_status(&events, SessionStatus::Failed(map_connect_error(&err)));
+                send_status(
+                    &events,
+                    SessionStatus::Failed(map_connect_error(
+                        &err,
+                        request
+                            .gateway
+                            .as_ref()
+                            .is_some_and(|g| g.own_credentials.is_some()),
+                    )),
+                );
             }
             drop(controls.lock().map(|mut c| *c = Controls::default()));
             return;
@@ -765,7 +816,9 @@ mod tests {
             code: 1,
             name: name.into(),
             certificate_rejected: false,
+            gateway_certificate_rejected: false,
             credentials_required: false,
+            gateway_credentials_required: false,
             channel_policy_violation: false,
         }
     }
@@ -806,7 +859,7 @@ mod tests {
         let mut violation = err("FREERDP_ERROR_PRE_CONNECT_FAILED");
         violation.channel_policy_violation = true;
         violation.certificate_rejected = true;
-        let failure = map_connect_error(&violation);
+        let failure = map_connect_error(&violation, false);
         assert_eq!(failure.kind, FailureKind::Internal);
     }
 
@@ -854,6 +907,83 @@ mod tests {
         }
     }
 
+    /// Records the certificates it is asked about and trusts them.
+    #[derive(Default)]
+    struct Recorder(Mutex<Vec<RdpCertificate>>);
+
+    impl TrustVerifier for Recorder {
+        fn verify_ssh_host_key(
+            &self,
+            _: SessionId,
+            _: protocol_api::SshHostKey,
+        ) -> protocol_api::BoxFuture<'static, TrustOutcome> {
+            Box::pin(async { TrustOutcome::Rejected })
+        }
+
+        fn verify_rdp_certificate(
+            &self,
+            _: SessionId,
+            certificate: RdpCertificate,
+        ) -> protocol_api::BoxFuture<'static, TrustOutcome> {
+            self.0.lock().expect("lock").push(certificate);
+            Box::pin(async { TrustOutcome::Trusted })
+        }
+
+        fn verify_tls_certificate(
+            &self,
+            _: SessionId,
+            _: protocol_api::TlsCertificate,
+        ) -> protocol_api::BoxFuture<'static, TrustOutcome> {
+            Box::pin(async { TrustOutcome::Rejected })
+        }
+    }
+
+    #[test]
+    fn gateway_certificates_are_verified_under_the_gateway_endpoint() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("runtime");
+        let recorder = Arc::new(Recorder::default());
+        let callbacks = |gateway: Option<(String, u16)>| Callbacks {
+            session_id: SessionId::new(),
+            host: "server.example.test".into(),
+            port: 3389,
+            gateway,
+            frame: SharedFrame::default(),
+            signal: Arc::new(RenderSignal::default()),
+            events: mpsc::channel(8).0,
+            verifier: Arc::clone(&recorder) as Arc<dyn TrustVerifier>,
+            runtime: runtime.handle().clone(),
+            cancel: CancellationToken::new(),
+        };
+        let info = |gateway| CertificateInfo {
+            common_name: "cn".into(),
+            subject: "CN=cn".into(),
+            issuer: "CN=ca".into(),
+            fingerprint: "aa:bb".into(),
+            name_mismatch: false,
+            changed: false,
+            gateway,
+        };
+        let mut with_gateway = callbacks(Some(("gw.example.test".into(), 8443)));
+        assert!(with_gateway.verify_certificate(info(true)));
+        assert!(with_gateway.verify_certificate(info(false)));
+        // Without a gateway, a gateway certificate is refused unasked.
+        assert!(!callbacks(None).verify_certificate(info(true)));
+        let seen = recorder.0.lock().expect("lock");
+        let endpoints: Vec<_> = seen
+            .iter()
+            .map(|c| (c.host.as_str(), c.port, c.gateway))
+            .collect();
+        assert_eq!(
+            endpoints,
+            [
+                ("gw.example.test", 8443, true),
+                ("server.example.test", 3389, false)
+            ]
+        );
+    }
+
     #[test]
     fn cursor_changes_are_published_and_notified_once() {
         let runtime = tokio::runtime::Builder::new_current_thread()
@@ -866,6 +996,7 @@ mod tests {
             session_id: SessionId::new(),
             host: String::new(),
             port: 0,
+            gateway: None,
             frame: Arc::clone(&frame),
             signal: Arc::clone(&signal),
             events,
@@ -933,6 +1064,7 @@ mod tests {
                 connect_timeout: Duration::from_secs(5),
                 config_dir: dir.path().to_path_buf(),
                 channels: crate::RdpChannelOptions::default(),
+                gateway: None,
             },
             frame: Arc::clone(&frame),
             signal: Arc::new(RenderSignal::default()),
@@ -1064,6 +1196,7 @@ mod tests {
                 clipboard: true,
                 clipboard_files: true,
             },
+            gateway: None,
         };
         assert_eq!(
             channel_options(&request),
@@ -1079,38 +1212,68 @@ mod tests {
     #[test]
     fn errors_are_categorized() {
         assert_eq!(
-            map_connect_error(&err("FREERDP_ERROR_AUTHENTICATION_FAILED")).kind,
+            map_connect_error(&err("FREERDP_ERROR_AUTHENTICATION_FAILED"), false).kind,
             FailureKind::Authentication
         );
         assert_eq!(
-            map_connect_error(&err("FREERDP_ERROR_CONNECT_LOGON_FAILURE")).kind,
+            map_connect_error(&err("FREERDP_ERROR_CONNECT_LOGON_FAILURE"), false).kind,
             FailureKind::Authentication
         );
         assert_eq!(
-            map_connect_error(&err("FREERDP_ERROR_DNS_NAME_NOT_FOUND")).kind,
+            map_connect_error(&err("FREERDP_ERROR_DNS_NAME_NOT_FOUND"), false).kind,
             FailureKind::Dns
         );
         assert_eq!(
-            map_connect_error(&err("FREERDP_ERROR_CONNECT_FAILED")).kind,
+            map_connect_error(&err("FREERDP_ERROR_CONNECT_FAILED"), false).kind,
             FailureKind::Network
         );
         assert_eq!(
-            map_connect_error(&err("ERRCONNECT_TLS_CONNECT_FAILED")).kind,
+            map_connect_error(&err("ERRCONNECT_TLS_CONNECT_FAILED"), false).kind,
             FailureKind::Protocol
         );
         assert_eq!(
-            map_connect_error(&err("ERRCONNECT_CONNECT_TRANSPORT_FAILED")).kind,
+            map_connect_error(&err("ERRCONNECT_CONNECT_TRANSPORT_FAILED"), false).kind,
             FailureKind::Network
         );
         assert_eq!(
-            map_connect_error(&err("ERRCONNECT_ACTIVATION_TIMEOUT")).kind,
+            map_connect_error(&err("ERRCONNECT_ACTIVATION_TIMEOUT"), false).kind,
             FailureKind::Timeout
         );
         let mut rejected = err("FREERDP_ERROR_TLS_CONNECT_FAILED");
         rejected.certificate_rejected = true;
-        assert_eq!(map_connect_error(&rejected).kind, FailureKind::Certificate);
+        assert_eq!(map_connect_error(&rejected, false).kind, FailureKind::Certificate);
         let mut missing = err("FREERDP_ERROR_CONNECT_CANCELLED");
         missing.credentials_required = true;
-        assert_eq!(map_connect_error(&missing).kind, FailureKind::Credentials);
+        assert_eq!(map_connect_error(&missing, false).kind, FailureKind::Credentials);
+        let mut gateway = err("FREERDP_ERROR_CONNECT_CANCELLED");
+        gateway.gateway_credentials_required = true;
+        assert_eq!(
+            map_connect_error(&gateway, false).kind,
+            FailureKind::GatewayCredentials
+        );
+        let mut gateway_cert = err("FREERDP_ERROR_TLS_CONNECT_FAILED");
+        gateway_cert.certificate_rejected = true;
+        gateway_cert.gateway_certificate_rejected = true;
+        let failure = map_connect_error(&gateway_cert, false);
+        assert_eq!(failure.kind, FailureKind::Certificate);
+        assert!(failure.message.contains("gateway"));
+    }
+
+    #[test]
+    fn access_denied_is_not_retried_with_session_credentials_behind_an_own_account_gateway() {
+        let denied = err("FREERDP_ERROR_CONNECT_ACCESS_DENIED");
+        assert_eq!(
+            map_connect_error(&denied, true).kind,
+            FailureKind::GatewayCredentials
+        );
+        assert_eq!(
+            map_connect_error(&denied, false).kind,
+            FailureKind::Authentication
+        );
+        // The server's own refusals still ask for the session's credentials.
+        assert_eq!(
+            map_connect_error(&err("FREERDP_ERROR_CONNECT_LOGON_FAILURE"), true).kind,
+            FailureKind::Authentication
+        );
     }
 }

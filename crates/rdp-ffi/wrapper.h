@@ -25,6 +25,7 @@
  * RDP_VERIFY_CERT_FLAG since then; bindgen only exports the macro form as a
  * constant. Re-export the flags the engine needs so both forms bind. */
 static const uint32_t RM_VERIFY_CERT_FLAG_MISMATCH = VERIFY_CERT_FLAG_MISMATCH;
+static const uint32_t RM_VERIFY_CERT_FLAG_GATEWAY = VERIFY_CERT_FLAG_GATEWAY;
 
 /* On Windows winpr uses the SDK definition of WAIT_FAILED, a cast macro
  * ((DWORD)0xFFFFFFFF) that bindgen does not export. */

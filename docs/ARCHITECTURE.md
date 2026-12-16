@@ -14,6 +14,7 @@ crates/session-manager  owns sessions: one supervisor task per session
 crates/protocol-api   contracts between the session manager and engines; `files`:
                       protocol-neutral remote file system (`RemoteFs`) and name rules
 crates/ssh-engine, sftp-engine, ftp-engine, rdp-engine (+ rdp-ffi)   protocol engines
+crates/local-engine   local terminal: program in a PTY/ConPTY, shell detection (ADR 0025)
 crates/terminal-engine   VT state (alacritty_terminal)
 crates/storage, credentials   SQLite and OS credential store
 crates/platform       platform services GPUI lacks (file lists on the system clipboard)

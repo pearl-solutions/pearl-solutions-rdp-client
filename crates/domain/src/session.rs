@@ -44,6 +44,10 @@ pub enum FailureKind {
     ResourceLimit,
     /// A required credential is missing or the credential store failed.
     Credentials,
+    /// The RD Gateway's own credentials are missing or were refused
+    /// (ADR 0024). Typing the session's credentials again cannot fix it:
+    /// the connection's gateway settings must be edited.
+    GatewayCredentials,
     /// The feature is not available in this build or platform.
     Unsupported,
     /// Internal error (bug or native engine crash).
@@ -65,6 +69,7 @@ impl FailureKind {
             FailureKind::Protocol => "Protocol error",
             FailureKind::ResourceLimit => "Resource limit reached",
             FailureKind::Credentials => "Credentials unavailable",
+            FailureKind::GatewayCredentials => "Gateway login failed",
             FailureKind::Unsupported => "Not supported",
             FailureKind::Internal => "Internal error",
         }

@@ -5,7 +5,7 @@
 //! the session menu, reachable from this one.
 
 use application::SecretUpdate;
-use domain::{ConnectionProfile, ProfileId, profile::MAX_NAME_CHARS};
+use domain::{ConnectionOptions, ConnectionProfile, ProfileId, profile::MAX_NAME_CHARS};
 use gpui::{
     AnyElement, Context, FontWeight, Pixels, Point, SharedString, anchored, deferred, div, prelude::*, px,
 };
@@ -55,6 +55,8 @@ impl RootView {
         let mut draft = profile.to_draft();
         draft.name = copy_name(&profile.name);
         let had_secret = profile.has_saved_secret;
+        let gateway_password =
+            matches!(&profile.options, ConnectionOptions::Rdp(rdp) if rdp.gateway_has_own_credentials());
         self.state.update(cx, |state, cx| {
             let services = state.services.clone();
             state.run_async(
@@ -63,14 +65,17 @@ impl RootView {
                 move |state, result, cx| {
                     match result {
                         Ok(copy) => {
-                            let text = if had_secret {
-                                format!(
-                                    "“{}” created. The saved password is not copied: it is asked at the first connection.",
-                                    copy.name
-                                )
-                            } else {
-                                format!("“{}” created.", copy.name)
-                            };
+                            let mut text = format!("“{}” created.", copy.name);
+                            if had_secret {
+                                text.push_str(
+                                    " The saved password is not copied: it is asked at the first connection.",
+                                );
+                            }
+                            if gateway_password {
+                                text.push_str(
+                                    " The gateway password is not copied: enter it in the gateway settings.",
+                                );
+                            }
                             state.notify_user(NoticeLevel::Info, text, cx);
                         }
                         Err(err) => state.notify_user(
@@ -183,7 +188,7 @@ impl RootView {
                             .text_xs()
                             .text_color(theme::muted())
                             .truncate()
-                            .child(profile.host.clone()),
+                            .child(super::sidebar::profile_detail(&profile)),
                     ),
             );
 

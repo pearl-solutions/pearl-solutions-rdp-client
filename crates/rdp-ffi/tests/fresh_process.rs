@@ -38,6 +38,7 @@ fn ip_address_is_resolved_without_prior_socket_use() {
         tcp_timeout_ms: 2000,
         config_dir: &dir,
         options: ChannelOptions::default(),
+        gateway: None,
     };
     let mut client = RdpClient::new(&config, Box::new(NoopCallbacks)).expect("client");
     let err = client.connect().expect_err("nothing listens on port 1");

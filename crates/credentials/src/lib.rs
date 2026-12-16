@@ -32,6 +32,9 @@ pub enum SecretKind {
     Password,
     /// Private key passphrase (SSH public key auth).
     KeyPassphrase,
+    /// Password of an RDP profile's gateway when it does not use the
+    /// session's credentials (ADR 0024).
+    GatewayPassword,
 }
 
 /// Address of a secret in the store.
@@ -60,12 +63,21 @@ impl CredentialKey {
         }
     }
 
+    /// Key of the password of a profile's RD Gateway.
+    pub fn gateway_password(profile: ProfileId) -> Self {
+        Self {
+            profile,
+            kind: SecretKind::GatewayPassword,
+        }
+    }
+
     /// Account name used in the OS store. Contains no user data besides the
     /// random profile identifier.
     pub fn account(&self) -> String {
         let kind = match self.kind {
             SecretKind::Password => "password",
             SecretKind::KeyPassphrase => "key-passphrase",
+            SecretKind::GatewayPassword => "gateway-password",
         };
         format!("profile:{}:{kind}", self.profile)
     }
@@ -467,6 +479,10 @@ mod tests {
         assert_eq!(
             CredentialKey::key_passphrase(id).account(),
             format!("profile:{id}:key-passphrase")
+        );
+        assert_eq!(
+            CredentialKey::gateway_password(id).account(),
+            format!("profile:{id}:gateway-password")
         );
     }
 

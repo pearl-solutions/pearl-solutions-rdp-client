@@ -80,6 +80,20 @@ machine or a malicious local administrator.
 - Bracketed paste strips escape characters from pasted text.
 - Terminal content is never logged.
 
+### Local terminal (ADR 0025)
+
+- Runs only the program the user chose (default shell, detected shell, WSL
+  distribution or custom command), with the user's own rights. No secret is
+  stored for it.
+- Imports skip local terminals that run a program (custom command or
+  detected shell) and say so in the report; only "Default shell" and WSL
+  ones are imported.
+- Programs, arguments and terminal content are never logged. A program
+  that cannot start fails the session without naming it.
+- Explicit close ends the program (Unix: `SIGHUP` to its process group,
+  `SIGKILL` after 1 s; Windows: the ConPTY is closed). Input waiting for
+  the program is capped at 1 MiB.
+
 ### RDP
 
 - Legacy RDP security is disabled; NLA and/or TLS only.
@@ -89,9 +103,13 @@ machine or a malicious local administrator.
   and never written (accepted certificates are returned as "temporary").
 - `IgnoreCertificate` and `AutoAcceptCertificate` are forced off.
 - Drive, home-drive, printer, smart-card, serial/parallel port, WebAuthn and
-  microphone redirection and the gateway are always disabled, whatever the
-  profile says. Display Control (dynamic resolution, ADR 0011) is always
-  enabled; it sends the requested desktop size and nothing else.
+  microphone redirection are always disabled, whatever the profile says.
+  Display Control (dynamic resolution, ADR 0011) is always enabled; it
+  sends the requested desktop size and nothing else.
+- An RD Gateway is used only when the profile has one (ADR 0024). Its
+  certificate is verified like the server's and remembered under the
+  gateway host and port. Its own password, when it does not share the
+  session's credentials, lives only in the OS credential store.
 - Per profile, ticked by default for new profiles (ADR 0012, ADR 0013,
   ADR 0017): the graphics pipeline, playback of remote audio, a text
   clipboard in both directions, and file copy-paste through the clipboard

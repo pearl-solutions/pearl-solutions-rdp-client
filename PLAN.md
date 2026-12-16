@@ -12,7 +12,7 @@
 
 The V1 scope below is implemented in the workspace described in `README.md`
 and `docs/ARCHITECTURE.md`. Decisions taken during implementation are recorded
-in `docs/decisions/` (ADR 0001–0022, index in `docs/decisions/README.md`).
+in `docs/decisions/` (ADR 0001–0025, index in `docs/decisions/README.md`).
 Summary:
 
 - **Done and tested (Linux x86_64):** domain model and session state machine,
@@ -53,6 +53,11 @@ Summary:
   default with certificate trust decisions, plain FTP only behind a
   warning, passive mode only. Storage schema 3 adds the `ftp` protocol.
   Tested against an in-process test server only.
+- **Local terminal (ADR 0025):** a local shell or chosen program in a tab
+  (new `local-engine` crate on `alacritty_terminal::tty`), quick or saved;
+  command execution allowed for this feature by owner decision. Storage
+  schema 4 adds the `local` protocol. Tested on macOS; Windows and WSL not
+  yet run.
 - **Phase gates:** session survival across tab switch/move/detach/window close
   is covered by `application::workspace` tests; SSH integration tests run
   against an in-process server; RDP end-to-end tests run against a local
@@ -62,7 +67,8 @@ Summary:
   (debug build verified, see `README.md`), installers and signing (§12), RDP
   device redirections (audio playback, GFX and file copy-paste exist since
   ADR 0012/0013, on for new profiles since ADR 0017, not yet verified on a
-  real server), RD Gateway, jump hosts
+  real server), RD Gateway against a real gateway (implemented in
+  ADR 0024), jump hosts
   and tunnels (phase 6), FTP/FTPS against real servers, RDP process isolation (ADR 0003), performance
   benchmarks on reference machines (§7.3), on-screen rendering on a physical
   Linux display.

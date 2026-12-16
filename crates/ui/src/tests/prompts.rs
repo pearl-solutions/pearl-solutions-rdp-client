@@ -224,3 +224,57 @@ fn ftps_certificate_prompt_shows_the_problem_and_lists_the_trusted_host(cx: &mut
     );
     h.shutdown();
 }
+
+#[gpui::test]
+fn gateway_certificate_prompt_names_the_gateway_and_remembers_its_endpoint(cx: &mut TestAppContext) {
+    use application::{TrustDecision, TrustSubject};
+    use protocol_api::{RdpCertificate, TrustOutcome};
+
+    let (h, cx) = Harness::new(cx, "gateway-trust");
+    cx.simulate_resize(size(px(1000.0), px(700.0)));
+    let verifier = h.services.trust_verifier();
+    let task = h.runtime.spawn(verifier.verify_rdp_certificate(
+        SessionId::new(),
+        RdpCertificate {
+            host: "gw.example.test".into(),
+            port: 443,
+            gateway: true,
+            common_name: "gw.example.test".into(),
+            subject: "CN=gw.example.test".into(),
+            issuer: "CN=Example Test CA".into(),
+            fingerprint: "aa:bb".into(),
+            name_mismatch: false,
+        },
+    ));
+    let state = h.state.clone();
+    wait_until(cx, "certificate prompt", |cx| {
+        state.read_with(cx, |s, _| !s.prompts.is_empty())
+    });
+    cx.run_until_parked();
+    let prompt = state.read_with(cx, |s, _| s.prompts[0].clone());
+    assert!(matches!(&prompt.subject, TrustSubject::RdpCertificate(c) if c.gateway));
+    let (title, lines, changed) = crate::root::prompt_content(&prompt);
+    assert_eq!(title, "Untrusted RD Gateway certificate");
+    assert!(!changed);
+    assert!(lines.iter().any(|l| l == "RD Gateway: gw.example.test:443"));
+    assert!(lines.iter().any(|l| l.contains("not of the remote computer")));
+    state.update(cx, |s, cx| s.answer_prompt(TrustDecision::AcceptAndRemember, cx));
+    assert_eq!(h.runtime.block_on(task).expect("join"), TrustOutcome::Trusted);
+
+    // Remembered under the gateway's host and port.
+    h.root.update(cx, |root, cx| root.open_known_hosts(cx));
+    let root = h.root.clone();
+    wait_until(cx, "known hosts loaded", |cx| {
+        root.read_with(cx, |r, _| matches!(&r.dialog, Some(Dialog::KnownHosts(Some(_)))))
+    });
+    let hosts = root.read_with(cx, |r, _| match &r.dialog {
+        Some(Dialog::KnownHosts(Some(hosts))) => hosts.clone(),
+        _ => Vec::new(),
+    });
+    assert_eq!(hosts.len(), 1);
+    assert_eq!(
+        (hosts[0].protocol, hosts[0].host.as_str(), hosts[0].port),
+        (Protocol::Rdp, "gw.example.test", 443)
+    );
+    h.shutdown();
+}

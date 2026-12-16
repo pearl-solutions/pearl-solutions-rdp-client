@@ -153,7 +153,7 @@ pub(crate) use credentials::RetryPrompt;
 #[cfg(test)]
 pub(crate) use dialogs::prompt_content;
 pub use shortcuts::bind_keys;
-pub(crate) use shortcuts::{NextTab, PreviousTab, ToggleFullScreen, ToggleSidebar};
+pub(crate) use shortcuts::{NewLocalTerminal, NextTab, PreviousTab, ToggleFullScreen, ToggleSidebar};
 #[cfg(test)]
 pub(crate) use transfer::TransferDialog;
 pub use window::open_window;
@@ -479,6 +479,41 @@ impl RootView {
         }
     }
 
+    /// Opens a local terminal with the default shell in a new tab of this
+    /// window, without saving a connection (ADR 0025). Like tab cycling, it
+    /// does nothing while a dialog, a trust prompt or the connection form
+    /// is open.
+    pub(crate) fn open_local_terminal(&mut self, cx: &mut Context<Self>) {
+        if self.dialog.is_some() || self.editor.is_some() || !self.state.read(cx).prompts.is_empty() {
+            return;
+        }
+        let window_id = self.window_id;
+        let opened = self.state.update(cx, |state, cx| {
+            // Never blocks: the program starts in the session's engine.
+            match state.services.open_local_terminal() {
+                Ok(session) => {
+                    state.workspace.open_tab(window_id, session);
+                    cx.notify();
+                    true
+                }
+                Err(err) => {
+                    state.notify_user(
+                        NoticeLevel::Error,
+                        format!("Cannot open a local terminal: {err}"),
+                        cx,
+                    );
+                    false
+                }
+            }
+        });
+        if opened {
+            self.session_menu = None;
+            self.profile_menu = None;
+            self.focus_active = true;
+            cx.notify();
+        }
+    }
+
     /// Enters or leaves full screen. Sessions are not affected; the RDP
     /// view reports its new size.
     pub(crate) fn toggle_full_screen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -631,6 +666,7 @@ fn protocol_badge(protocol: Protocol) -> gpui::Div {
         Protocol::Ssh => "SSH",
         Protocol::Rdp => "RDP",
         Protocol::Ftp => "FTP",
+        Protocol::Local => ">_",
     };
     div()
         .flex()
@@ -770,6 +806,7 @@ impl Render for RootView {
             .on_action(cx.listener(|this, _: &NextTab, _, cx| this.cycle_tab(true, cx)))
             .on_action(cx.listener(|this, _: &PreviousTab, _, cx| this.cycle_tab(false, cx)))
             .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| this.toggle_sidebar(cx)))
+            .on_action(cx.listener(|this, _: &NewLocalTerminal, _, cx| this.open_local_terminal(cx)))
             .on_action(
                 cx.listener(|this, _: &ToggleFullScreen, window, cx| this.toggle_full_screen(window, cx)),
             )

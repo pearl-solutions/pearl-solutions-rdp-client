@@ -1,6 +1,9 @@
 use std::path::PathBuf;
 
-use domain::{FtpOptions, FtpSecurity, ProfileDraft, RdpOptions, SshAuthMethod, SshOptions};
+use domain::{
+    FtpOptions, FtpSecurity, LocalShell, LocalTerminalOptions, ProfileDraft, RdpOptions, SshAuthMethod,
+    SshOptions,
+};
 
 use super::*;
 
@@ -412,6 +415,23 @@ fn ssh_agent_profile_round_trips_without_a_migration() {
     assert_eq!(listed, vec![profile]);
 }
 
+#[test]
+fn rdp_gateway_profile_round_trips_without_a_migration() {
+    let mut store = Store::open_in_memory().expect("open");
+    let mut profile = rdp_profile("through a gateway");
+    if let ConnectionOptions::Rdp(rdp) = &mut profile.options {
+        rdp.gateway = Some(domain::RdpGateway {
+            host: "gw.example.test".into(),
+            port: 8443,
+            use_session_credentials: false,
+            username: "gw-user".into(),
+        });
+    }
+    store.upsert_profile(&profile).expect("insert");
+    assert_eq!(store.schema_version().expect("version"), CURRENT_SCHEMA_VERSION);
+    assert_eq!(store.list_profiles().expect("list"), vec![profile]);
+}
+
 fn ftp_profile(name: &str) -> ConnectionProfile {
     ProfileDraft {
         name: name.into(),
@@ -433,6 +453,11 @@ fn ftp_profile(name: &str) -> ConnectionProfile {
 /// Opens `path` as a database at schema 2, built with the SQL that shipped
 /// with schema 2 and with foreign keys on, as `Store::init` sets them.
 fn open_v2(path: &Path) -> Store {
+    open_at(path, 2)
+}
+
+/// Opens `path` as a database at schema `version` (see [`open_v2`]).
+fn open_at(path: &Path, version: usize) -> Store {
     let conn = Connection::open(path).expect("raw open");
     conn.pragma_update(None, "foreign_keys", true)
         .expect("foreign keys");
@@ -443,8 +468,8 @@ fn open_v2(path: &Path) -> Store {
          );",
     )
     .expect("migrations table");
-    for (index, sql) in migrations::MIGRATIONS[..2].iter().enumerate() {
-        conn.execute_batch(sql).expect("v2 schema");
+    for (index, sql) in migrations::MIGRATIONS[..version].iter().enumerate() {
+        conn.execute_batch(sql).expect("old schema");
         conn.execute(
             "INSERT INTO schema_migrations (version, applied_at) VALUES (?1, 'x')",
             params![i64::try_from(index).expect("small") + 1],
@@ -452,7 +477,10 @@ fn open_v2(path: &Path) -> Store {
         .expect("version row");
     }
     let store = Store { conn };
-    assert_eq!(store.schema_version().expect("version"), 2);
+    assert_eq!(
+        store.schema_version().expect("version"),
+        i64::try_from(version).expect("small")
+    );
     store
 }
 
@@ -511,7 +539,7 @@ fn v2_database_is_upgraded_to_v3_without_losing_data() {
     }
 
     let mut store = Store::open(&path).expect("upgrade");
-    assert_eq!(store.schema_version().expect("version"), 3);
+    assert_eq!(store.schema_version().expect("version"), CURRENT_SCHEMA_VERSION);
     assert!(!foreign_key_violations(&store));
     let foreign_keys: bool = store
         .conn
@@ -702,4 +730,166 @@ fn ftp_fixture_rows_are_validated_when_loaded() {
     assert_eq!(profiles.len(), 1);
     assert_eq!(profiles[0].name, "Files");
     assert_eq!(profiles[0].options, ConnectionOptions::Ftp(FtpOptions::default()));
+}
+
+fn local_profile(name: &str, shell: LocalShell) -> ConnectionProfile {
+    let mut draft = ProfileDraft::new(Protocol::Local);
+    draft.name = name.into();
+    draft.tags = vec!["local".into()];
+    draft.options = ConnectionOptions::Local(LocalTerminalOptions {
+        shell,
+        working_dir: Some("/tmp".into()),
+        scrollback_lines: 2000,
+    });
+    draft.into_new_profile(OffsetDateTime::UNIX_EPOCH).expect("valid")
+}
+
+#[test]
+fn v3_database_is_upgraded_to_v4_without_losing_data() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("db.sqlite");
+    let group = ConnectionGroup {
+        id: GroupId::new(),
+        name: "Lab".into(),
+    };
+    let ssh = ssh_profile("Kept SSH");
+    let mut ftp = ftp_profile("Kept FTP");
+    ftp.group_id = Some(group.id);
+    ftp.has_saved_secret = true;
+    ftp.last_connected_at = Some(OffsetDateTime::UNIX_EPOCH + time::Duration::hours(3));
+    let workspace = SavedWorkspace::new("Morning", [ftp.id, ssh.id]);
+    let host = KnownHost {
+        protocol: Protocol::Ftp,
+        host: "files.example.test".into(),
+        port: 21,
+        key_type: "x509".into(),
+        fingerprint: "SHA256:cccc".into(),
+        added_at: OffsetDateTime::UNIX_EPOCH,
+    };
+    let local = local_profile("Shell", LocalShell::Default);
+    {
+        let mut store = open_at(&path, 3);
+        store.upsert_group(&group).expect("group");
+        store.upsert_profile(&ssh).expect("ssh");
+        store.upsert_profile(&ftp).expect("ftp");
+        store.upsert_workspace(&workspace).expect("workspace");
+        store.upsert_known_host(&host).expect("known host");
+        // Schema 3 refuses local rows: this is why migration 4 exists.
+        assert!(store.upsert_profile(&local).is_err());
+    }
+
+    let mut store = Store::open(&path).expect("upgrade");
+    assert_eq!(store.schema_version().expect("version"), 4);
+    assert!(!foreign_key_violations(&store));
+
+    let mut expected = vec![ssh.clone(), ftp.clone()];
+    expected.sort_by(|a, b| a.name.cmp(&b.name));
+    let mut profiles = store.list_profiles().expect("list");
+    profiles.sort_by(|a, b| a.name.cmp(&b.name));
+    assert_eq!(
+        profiles, expected,
+        "profiles, tags, groups and secret flags are kept"
+    );
+    assert_eq!(store.list_groups().expect("groups"), vec![group]);
+    assert_eq!(store.list_workspaces().expect("workspaces"), vec![workspace]);
+    assert_eq!(store.list_known_hosts().expect("known hosts"), vec![host]);
+
+    // Local profiles are accepted after the upgrade, and can join a
+    // workspace.
+    store.upsert_profile(&local).expect("local profile");
+    assert_eq!(store.get_profile(local.id).expect("get"), Some(local.clone()));
+    store
+        .upsert_workspace(&SavedWorkspace::new("Shells", [local.id]))
+        .expect("workspace with a local terminal");
+
+    // Deleting a profile still cascades to its tags and workspace entries.
+    store.delete_profile(ssh.id).expect("delete");
+    let tags: i64 = store
+        .conn
+        .query_row(
+            "SELECT COUNT(*) FROM profile_tags WHERE profile_id = ?1",
+            params![ssh.id.to_string()],
+            |row| row.get(0),
+        )
+        .expect("count");
+    assert_eq!(tags, 0);
+
+    // Port 0 is only for local rows; unknown protocols are still refused.
+    for sql in [
+        "UPDATE connection_profiles SET port = 0 WHERE protocol = 'ftp'",
+        "UPDATE connection_profiles SET protocol = 'vnc' WHERE protocol = 'ftp'",
+        "UPDATE connection_profiles SET port = 70000 WHERE protocol = 'local'",
+        "UPDATE connection_profiles SET port = -1 WHERE protocol = 'local'",
+    ] {
+        assert!(store.conn.execute(sql, []).is_err(), "{sql}");
+    }
+    assert!(
+        store
+            .conn
+            .execute(
+                "INSERT INTO known_hosts VALUES ('local', 'h.example.test', 1, 'x', 'y', 'z')",
+                [],
+            )
+            .is_err(),
+        "known hosts need no local rows"
+    );
+    let index: Option<String> = store
+        .conn
+        .query_row(
+            "SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'connection_profiles_group'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .expect("index lookup");
+    assert!(index.is_some());
+}
+
+#[test]
+fn local_profiles_round_trip() {
+    let mut store = Store::open_in_memory().expect("open");
+    for shell in [
+        LocalShell::Default,
+        LocalShell::Program {
+            program: "/bin/bash".into(),
+            args: vec!["-l".into()],
+        },
+        LocalShell::Wsl {
+            distribution: "Ubuntu".into(),
+        },
+    ] {
+        let profile = local_profile("Shell", shell);
+        store.upsert_profile(&profile).expect("insert");
+        assert_eq!(store.get_profile(profile.id).expect("get"), Some(profile));
+    }
+}
+
+#[test]
+fn invalid_local_rows_are_skipped_when_loaded() {
+    let store = Store::open_in_memory().expect("open");
+    // A local row with a host, and one whose program carries a NUL.
+    for (id, host, options) in [
+        (
+            "4b7c6c1e-8d1f-4a5e-9f55-1a2b3c4d5e01",
+            "h.example.test",
+            r#"{"protocol":"local","shell":{"kind":"default"},"scrollback_lines":10}"#,
+        ),
+        (
+            "4b7c6c1e-8d1f-4a5e-9f55-1a2b3c4d5e02",
+            "",
+            r#"{"protocol":"local","shell":{"kind":"program","program":"sh\u0000","args":[]},"scrollback_lines":10}"#,
+        ),
+    ] {
+        store
+            .conn
+            .execute(
+                "INSERT INTO connection_profiles (id, name, protocol, host, port, username, group_id,
+                     options_version, options_json, has_saved_secret, created_at, updated_at)
+                 VALUES (?1, 'Bad', 'local', ?2, 0, '', NULL, 1, ?3, 0,
+                     '1970-01-01T00:00:00Z', '1970-01-01T00:00:00Z')",
+                params![id, host, options],
+            )
+            .expect("raw insert");
+    }
+    assert!(store.list_profiles().expect("list").is_empty());
 }
