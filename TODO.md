@@ -133,7 +133,7 @@ or cost decision from the owner first.
       Effort: low.
 - [ ] **Update PLAN.md and stale ADRs**: the status dates from before the
       three releases and does not mention ADR 0018 and 0019. Effort: low.
-- [ ] **Split the largest files**: `ui/src/root.rs` (~2,300 lines),
+- [x] **Split the largest files**: `ui/src/root.rs` (~2,300 lines),
       `ui/src/tests.rs`, `rdp-ffi/src/lib.rs` (~2,000 lines). Effort: medium.
 - [ ] **User guide and troubleshooting** separate from the README (logs
       location, certificate and host key prompts, how to report a bug).
