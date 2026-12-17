@@ -13,6 +13,7 @@ name = "rdp_ffi"
 
 [dependencies]
 thiserror.workspace = true
+zeroize.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

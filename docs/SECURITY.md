@@ -29,7 +29,9 @@ machine or a malicious local administrator.
   content and authenticates the header. Imports bound the key costs and
   sizes, and reject unknown fields (e.g. a `password` smuggled into a JSON
   export of an earlier version).
-- `SecretString` zeroizes on drop and never prints its content. Secrets typed
+- `SecretString` zeroizes on drop and never prints its content. The copy
+  of a string setting handed to FreeRDP (passwords included) is wiped once
+  FreeRDP has copied it; FreeRDP's own copy lives in its settings. Secrets typed
   for a session are kept in memory for that session only (for explicit
   reconnects); a secret typed again after a refusal replaces the previous
   one, wins over the saved one, and is saved only once the server accepted

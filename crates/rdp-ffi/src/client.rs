@@ -2,8 +2,10 @@
 //! clipboard and display requests, input, and native teardown.
 
 use std::ffi::CString;
+
 use std::ptr::{self, NonNull};
 use std::sync::{Arc, Mutex, PoisonError};
+use zeroize::Zeroize;
 
 use crate::callbacks::{client_free, client_new};
 use crate::clipboard::ClipboardChannel;
@@ -97,10 +99,16 @@ impl RdpClient {
             return Err(ClientError::Settings);
         }
         let set_str = |key: FreeRDP_Settings_Keys_String, value: &str| -> Result<(), ClientError> {
-            let value = CString::new(value).map_err(|_| ClientError::InvalidString)?;
+            let value = CString::new(value).map_err(|err| {
+                err.into_vec().zeroize();
+                ClientError::InvalidString
+            })?;
             // SAFETY: valid settings pointer and NUL-terminated string,
             // which FreeRDP copies.
-            if unsafe { freerdp_settings_set_string(settings, key, value.as_ptr()) } == FALSE {
+            let ok = unsafe { freerdp_settings_set_string(settings, key, value.as_ptr()) } != FALSE;
+            // The value may be a password: wipe this copy (SECURITY.md).
+            value.into_bytes_with_nul().zeroize();
+            if !ok {
                 return Err(ClientError::Settings);
             }
             Ok(())
