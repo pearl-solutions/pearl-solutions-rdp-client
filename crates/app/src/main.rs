@@ -7,6 +7,7 @@
 
 mod legacy;
 
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -134,6 +135,46 @@ fn init_logging(dirs: &Dirs, config: &AppConfig) -> Result<tracing_appender::non
     Ok(guard)
 }
 
+/// Largest `panic.log` the panic hook still appends to.
+const PANIC_LOG_MAX_BYTES: u64 = 1024 * 1024;
+
+/// Writes panics to the logs too: the Windows release has no console, so
+/// the default hook's message on stderr is lost.
+fn log_panics(logs: &Path) {
+    let file = logs.join("panic.log");
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let line = panic_line(info.payload(), info.location());
+        let thread = std::thread::current();
+        let thread = thread.name().unwrap_or("unnamed");
+        tracing::error!(thread, "{line}");
+        // Also written right away: a panic on the UI thread aborts the
+        // process before the background log writer gets to it.
+        let room = std::fs::metadata(&file).map_or(true, |m| m.len() < PANIC_LOG_MAX_BYTES);
+        if room && let Ok(mut out) = std::fs::OpenOptions::new().create(true).append(true).open(&file) {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs());
+            let _ = writeln!(out, "unix time {now}, thread {thread}: {line}");
+        }
+        default_hook(info);
+    }));
+}
+
+/// One line describing a panic. Only literal messages are kept: a
+/// formatted one may quote user data (a bad string slice quotes the text,
+/// which can be a password or terminal output).
+fn panic_line(payload: &(dyn std::any::Any + Send), location: Option<&std::panic::Location<'_>>) -> String {
+    let message = payload
+        .downcast_ref::<&'static str>()
+        .copied()
+        .unwrap_or("formatted message left out");
+    match location {
+        Some(at) => format!("panic at {}:{}: {message}", at.file(), at.line()),
+        None => format!("panic: {message}"),
+    }
+}
+
 /// The running build; the `PEARL_BUILD_*` values come from `build.rs`.
 fn build_info() -> ui::BuildInfo {
     ui::BuildInfo {
@@ -162,6 +203,7 @@ fn main() -> Result<()> {
         Err(err) => (AppConfig::default(), Some(err)),
     };
     let _log_guard = init_logging(&dirs, &config)?;
+    log_panics(&dirs.logs);
     if let Some(err) = config_error {
         tracing::warn!(%err, "invalid configuration file; using defaults");
     }
@@ -248,6 +290,19 @@ fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn panic_lines_keep_literal_messages_only() {
+        let literal: Box<dyn std::any::Any + Send> = Box::new("index out of range");
+        let formatted: Box<dyn std::any::Any + Send> = Box::new(String::from("byte index 3 of `hunter2`"));
+        let at = std::panic::Location::caller();
+        let line = panic_line(literal.as_ref(), Some(at));
+        assert!(line.starts_with("panic at "), "{line}");
+        assert!(line.ends_with(": index out of range"), "{line}");
+        let line = panic_line(formatted.as_ref(), None);
+        assert_eq!(line, "panic: formatted message left out");
+        assert!(!line.contains("hunter2"));
+    }
 
     #[test]
     fn noisy_targets_stay_quiet_at_debug() {

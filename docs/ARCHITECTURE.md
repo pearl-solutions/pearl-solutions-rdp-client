@@ -76,7 +76,11 @@ channels (session events, application events) consumed by GPUI tasks.
   the last window asks before closing sessions.
 - Explicit operations: `disconnect` (stop transport, keep session),
   `reconnect` (only from `Disconnected`/`Failed`), `close` (stop and remove).
-- A panicking engine marks only its session `Failed(Internal)`. An engine that
+- A panicking engine marks only its session `Failed(Internal)`. A panic
+  hook writes every panic to the log and, right away, to `panic.log` in the
+  log directory (up to 1 MiB), since the Windows release has no console and
+  a panic on the UI thread aborts before the log writer runs. Only literal
+  panic messages are kept: a formatted one may quote user data. An engine that
   does not stop within `stop_timeout` is aborted.
 
 ## Bounded queues and backpressure

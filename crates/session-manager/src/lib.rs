@@ -631,7 +631,7 @@ impl Supervisor {
             warn!(session = %self.id, "engine panicked");
             self.set_status(SessionStatus::Failed(SessionFailure::new(
                 FailureKind::Internal,
-                "the protocol engine stopped unexpectedly",
+                "the protocol engine stopped unexpectedly (the log file has the details)",
             )))
             .await;
             return;
