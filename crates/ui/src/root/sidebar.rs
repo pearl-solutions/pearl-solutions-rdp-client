@@ -1,6 +1,6 @@
-//! Left sidebar: connection search, connection groups (collapsible,
-//! drag-and-drop targets), profiles with the status of their open session,
-//! and background sessions.
+//! Left sidebar: connection search (also a keyboard launcher), recent
+//! connections, connection groups (collapsible, drag-and-drop targets),
+//! profiles with the status of their open session, and background sessions.
 
 use application::Catalog;
 use domain::{
@@ -11,7 +11,7 @@ use gpui::{
     Stateful, Window, div, prelude::*, px,
 };
 
-use super::shortcuts::{ClearSearch, SEARCH_CONTEXT};
+use super::shortcuts::{ClearSearch, SEARCH_CONTEXT, SelectNext, SelectPrevious, cycle_index};
 use super::{Dialog, RootView, SessionMenu, protocol_badge, section_label, status_dot};
 use crate::brand;
 use crate::state::NoticeLevel;
@@ -24,6 +24,9 @@ const DEFAULT_PROTOCOL: Protocol = Protocol::Rdp;
 
 /// Left padding of rows inside a group.
 const NESTED_INDENT: f32 = 22.0;
+
+/// Number of recent connections shown above the list.
+const RECENT_COUNT: usize = 5;
 
 /// A profile being dragged onto a group.
 #[derive(Clone)]
@@ -148,6 +151,21 @@ fn sidebar_sections(catalog: &Catalog, query: Option<&str>) -> (Vec<Section>, bo
     (sections, has_groups)
 }
 
+/// The connections used last, newest first. None while searching, nor
+/// when the whole list is not longer than this one (it would repeat it).
+fn recent_profiles(catalog: &Catalog, query: Option<&str>) -> Vec<ConnectionProfile> {
+    if query.is_some() || catalog.profiles.len() <= RECENT_COUNT {
+        return Vec::new();
+    }
+    let mut recent: Vec<&ConnectionProfile> = catalog
+        .profiles
+        .iter()
+        .filter(|p| p.last_connected_at.is_some())
+        .collect();
+    recent.sort_by_key(|p| std::cmp::Reverse(p.last_connected_at));
+    recent.into_iter().take(RECENT_COUNT).cloned().collect()
+}
+
 /// What the connection list shows for one section (used by tests).
 #[cfg(test)]
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -187,14 +205,93 @@ impl RootView {
 
     /// Clears the connection search.
     pub(crate) fn clear_search(&mut self, cx: &mut Context<Self>) {
+        self.launcher = None;
         self.search.update(cx, |input, cx| input.clear(cx));
         cx.notify();
+    }
+
+    /// Connections the arrow keys move through, in display order: the
+    /// recent ones, then those of the expanded sections.
+    pub(crate) fn launcher_profiles(&self, cx: &App) -> Vec<ConnectionProfile> {
+        let query = self.search_query(cx);
+        let state = self.state.read(cx);
+        let (sections, has_groups) = sidebar_sections(&state.catalog, query.as_deref());
+        let mut profiles = recent_profiles(&state.catalog, query.as_deref());
+        for section in sections {
+            let group = section.group.as_ref().map(|g| g.id);
+            if !has_groups || query.is_some() || !state.is_group_collapsed(group) {
+                profiles.extend(section.profiles);
+            }
+        }
+        profiles
+    }
+
+    /// Position of the connection picked with the arrow keys, if the
+    /// search text has not changed since. The pick follows its connection
+    /// when the list changes under it (a recent one moved up, a group
+    /// collapsed), and is dropped when the connection is no longer listed.
+    pub(crate) fn launcher_index(&self, cx: &App) -> Option<usize> {
+        let (text, index, id) = self.launcher.as_ref()?;
+        if text != self.search.read(cx).text() {
+            return None;
+        }
+        let profiles = self.launcher_profiles(cx);
+        if profiles.get(*index).is_some_and(|p| p.id == *id) {
+            Some(*index)
+        } else {
+            profiles.iter().position(|p| p.id == *id)
+        }
+    }
+
+    fn move_launcher(&mut self, forward: bool, cx: &mut Context<Self>) {
+        if self.overlay_open(cx) {
+            return;
+        }
+        let profiles = self.launcher_profiles(cx);
+        let current = self.launcher_index(cx);
+        let text = self.search.read(cx).text().to_owned();
+        self.launcher = cycle_index(current, profiles.len(), forward)
+            .and_then(|index| profiles.get(index).map(|p| (text, index, p.id)));
+        cx.notify();
+    }
+
+    /// Enter in the search field: opens the connection picked with the
+    /// arrow keys, or else the first match. Nothing while a dialog, the
+    /// connection form or a trust prompt is open (the field can keep the
+    /// focus behind a dialog that opened by itself).
+    pub(crate) fn launch_selected(&mut self, cx: &mut Context<Self>) {
+        if self.overlay_open(cx) {
+            return;
+        }
+        let index = self
+            .launcher_index(cx)
+            .or_else(|| self.search_query(cx).map(|_| 0));
+        let Some(profile) = index.and_then(|i| self.launcher_profiles(cx).into_iter().nth(i)) else {
+            return;
+        };
+        self.clear_search(cx);
+        self.open_profile(profile, cx);
+    }
+
+    /// Shows the open session of `profile`, or connects it.
+    pub(crate) fn open_profile(&mut self, profile: ConnectionProfile, cx: &mut Context<Self>) {
+        let session = self
+            .state
+            .read(cx)
+            .profile_session(profile.id)
+            .map(|s| s.snapshot.id);
+        match session {
+            Some(sid) => self.activate(sid, cx),
+            None => self.connect(profile, cx),
+        }
     }
 
     fn render_search(&self, query_active: bool, cx: &mut Context<Self>) -> AnyElement {
         div()
             .key_context(SEARCH_CONTEXT)
             .on_action(cx.listener(|this, _: &ClearSearch, _, cx| this.clear_search(cx)))
+            .on_action(cx.listener(|this, _: &SelectNext, _, cx| this.move_launcher(true, cx)))
+            .on_action(cx.listener(|this, _: &SelectPrevious, _, cx| this.move_launcher(false, cx)))
             .flex()
             .flex_row()
             .flex_none()
@@ -219,6 +316,8 @@ impl RootView {
         let version = state.build.version;
         let has_profiles = !state.catalog.profiles.is_empty();
         let (sections, has_groups) = sidebar_sections(&state.catalog, query.as_deref());
+        let recent = recent_profiles(&state.catalog, query.as_deref());
+        let selected = self.launcher_index(cx);
         let no_match = query.is_some() && sections.is_empty();
         let detached: Vec<(SessionId, String, SessionStatus)> = state
             .workspace
@@ -286,12 +385,38 @@ impl RootView {
             );
         }
         let searching = query.is_some();
+        // Position of the next row in the launcher order.
+        let mut position = 0;
+        if !recent.is_empty() {
+            let mut rows = div()
+                .id("recent-connections")
+                .flex()
+                .flex_col()
+                .gap(px(1.0))
+                .pb_1()
+                .child(section_label("RECENT"));
+            for profile in &recent {
+                let row = self.render_profile_row(profile, 0.0, true, selected == Some(position), cx);
+                rows = rows.child(row);
+                position += 1;
+            }
+            list = list.child(rows);
+        }
         for (index, section) in sections.into_iter().enumerate() {
             if has_groups {
-                list = list.child(self.render_group(index, section, searching, cx));
+                let group = section.group.as_ref().map(|g| g.id);
+                let rows = section.profiles.len();
+                let expanded = searching || !self.state.read(cx).is_group_collapsed(group);
+                let selected_here = selected.and_then(|s| s.checked_sub(position));
+                list = list.child(self.render_group(index, section, searching, selected_here, cx));
+                if expanded {
+                    position += rows;
+                }
             } else {
                 for profile in section.profiles {
-                    list = list.child(self.render_profile_row(&profile, 0.0, cx));
+                    let row = self.render_profile_row(&profile, 0.0, false, selected == Some(position), cx);
+                    list = list.child(row);
+                    position += 1;
                 }
             }
         }
@@ -467,11 +592,13 @@ impl RootView {
 
     /// Renders a group. While `searching`, it only holds matching profiles
     /// and is shown expanded without changing its saved collapsed state.
+    /// `selected`: position in the group of the row picked with the keys.
     fn render_group(
         &self,
         index: usize,
         section: Section,
         searching: bool,
+        selected: Option<usize>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let group_id = section.group.as_ref().map(|g| g.id);
@@ -627,18 +754,29 @@ impl RootView {
                         .child("Drag connections here"),
                 );
             }
-            for profile in &section.profiles {
-                body = body.child(self.render_profile_row(profile, NESTED_INDENT - 8.0, cx));
+            for (position, profile) in section.profiles.iter().enumerate() {
+                let row = self.render_profile_row(
+                    profile,
+                    NESTED_INDENT - 8.0,
+                    false,
+                    selected == Some(position),
+                    cx,
+                );
+                body = body.child(row);
             }
             column = column.child(body);
         }
         column.into_any_element()
     }
 
+    /// A connection row. `recent`: a copy shown in the recent list;
+    /// `selected`: picked with the arrow keys of the search field.
     fn render_profile_row(
         &self,
         profile: &ConnectionProfile,
         indent: f32,
+        recent: bool,
+        selected: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let state = self.state.read(cx);
@@ -649,7 +787,8 @@ impl RootView {
             state.workspace.window(self.window_id).and_then(|w| w.active) == Some(*sid)
         });
         let id = profile.id;
-        let hover_group = SharedString::from(format!("profile-row-{id}"));
+        let prefix = if recent { "recent" } else { "profile" };
+        let hover_group = SharedString::from(format!("{prefix}-row-{id}"));
         let edit_profile = profile.clone();
         let click_profile = profile.clone();
         let dragged = DraggedProfile {
@@ -659,8 +798,8 @@ impl RootView {
         };
 
         div()
-            .id(SharedString::from(format!("profile-{id}")))
-            .debug_selector(move || format!("profile-{id}"))
+            .id(SharedString::from(format!("{prefix}-{id}")))
+            .debug_selector(move || format!("{prefix}-{id}"))
             .group(hover_group.clone())
             .flex()
             .flex_row()
@@ -672,19 +811,13 @@ impl RootView {
             .py(px(5.0))
             .rounded_md()
             .when(shown_here, |s| s.bg(theme::surface()))
+            .when(selected, |s| s.bg(theme::accent_soft()))
             .hover(|s| s.bg(theme::surface()))
             .cursor_pointer()
             .on_drag(dragged, |dragged: &DraggedProfile, _, _, cx: &mut App| {
                 cx.new(|_| dragged.clone())
             })
-            .on_click(cx.listener(move |this, _, _, cx| {
-                // An open session is shown; otherwise the profile connects.
-                let session = this.state.read(cx).profile_session(id).map(|s| s.snapshot.id);
-                match session {
-                    Some(sid) => this.activate(sid, cx),
-                    None => this.connect(click_profile.clone(), cx),
-                }
-            }))
+            .on_click(cx.listener(move |this, _, _, cx| this.open_profile(click_profile.clone(), cx)))
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, event: &MouseDownEvent, _, cx| {
@@ -729,7 +862,7 @@ impl RootView {
                     .opacity(0.0)
                     .group_hover(hover_group, |s| s.opacity(1.0))
                     .child(
-                        icon_button(SharedString::from(format!("edit-{id}")), "✎")
+                        icon_button(SharedString::from(format!("{prefix}-edit-{id}")), "✎")
                             .tooltip(tooltip("Edit"))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
@@ -882,6 +1015,40 @@ mod tests {
         let tags: Vec<String> = tags.iter().map(|t| (*t).to_owned()).collect();
         let query = normalize_query(query).expect("query");
         text_matches(name, host, &tags, &query)
+    }
+
+    #[test]
+    fn recent_connections_are_the_last_used_newest_first() {
+        let start = time::OffsetDateTime::UNIX_EPOCH;
+        let profile = |name: &str, used: Option<i64>| {
+            let mut draft = domain::ProfileDraft::new(Protocol::Ssh);
+            draft.name = name.to_owned();
+            draft.host = "host.example.test".to_owned();
+            draft.username = "tester".to_owned();
+            let mut profile = draft.into_new_profile(start).expect("profile");
+            profile.last_connected_at = used.map(|s| start + time::Duration::seconds(s));
+            profile
+        };
+        let mut catalog = Catalog::default();
+        let names = |list: Vec<ConnectionProfile>| list.into_iter().map(|p| p.name).collect::<Vec<_>>();
+
+        // A short list is not repeated.
+        catalog.profiles = (0..RECENT_COUNT as i64)
+            .map(|i| profile(&format!("p{i}"), Some(i)))
+            .collect();
+        assert!(recent_profiles(&catalog, None).is_empty());
+
+        // Never used ones are left out; the newest comes first; at most
+        // RECENT_COUNT are kept.
+        catalog.profiles.push(profile("never", None));
+        catalog.profiles.push(profile("newest", Some(100)));
+        catalog.profiles.push(profile("p-old", Some(-5)));
+        assert_eq!(
+            names(recent_profiles(&catalog, None)),
+            ["newest", "p4", "p3", "p2", "p1"]
+        );
+        // Not while searching.
+        assert!(recent_profiles(&catalog, Some("p")).is_empty());
     }
 
     #[test]

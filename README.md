@@ -97,7 +97,7 @@ never disconnects it. Closing a session is always an explicit action.
 | RD Gateway (per profile, ADR 0024) | Connect through a Remote Desktop Gateway (HTTPS, port 443 by default) with the session's credentials, or with its own user name and a password kept in the system keychain; the gateway certificate is verified like the server's. Not yet verified against a real gateway |
 | Sessions | Explicit connect / disconnect / reconnect / close, typed failures, bounded queues, background sessions, multiple windows, tabs reordered by drag and drop |
 | Workspaces | Save the tabs of a window under a name; open a workspace to show its open sessions and connect the others in order, one credential prompt at a time (ADR 0014) |
-| Import/export | **Export…** / **Import…** at the bottom of the connection list: archive encrypted with a password (Argon2id, AES-256-GCM), saved passwords included only when ticked (ADR 0023); JSON exports of earlier versions still import. Strict validation, size limits |
+| Import/export | **Export…** / **Import…** at the bottom of the connection list (**Browse…** opens the system file dialog): archive encrypted with a password (Argon2id, AES-256-GCM), saved passwords included only when ticked (ADR 0023); JSON exports of earlier versions still import. Strict validation, size limits |
 | Updates | Checks GitHub Releases at startup (can be turned off) and on **Check for updates** in **About**; one click downloads the new version, verifies its SHA-256, installs it and restarts (ADR 0018). Install verified on Windows only |
 
 Not implemented in V1 (by design, see `PLAN.md`): RDP drive/printer/smart-card/port
@@ -128,7 +128,11 @@ test procedure.
 - **Search connections** (top of the list) filters by name, host or tag,
   ignoring case. Groups without a match are hidden and matching groups are
   shown expanded while the search is active (their saved state is kept).
-  **×** or `Esc` in the field clears the search.
+  **×** or `Esc` in the field clears the search. `Ctrl+K` shows the list and
+  puts the cursor in the search: `↓` / `↑` pick a connection, `Enter` opens
+  it (without an arrow, the first match).
+- **Recent** at the top of the list shows the five connections used last
+  (when there are more than five connections; hidden while searching).
 - A click on a connection opens a session in a tab (or shows its open
   session); **✎** on hover edits it. Unknown host keys and untrusted
   certificates require an explicit decision.
@@ -186,8 +190,9 @@ test procedure.
   | Show / hide the connections | `Ctrl+Alt+B` | `Ctrl+Alt+B` |
   | Full screen | `F11` | `Ctrl+Alt+Enter` |
   | New local terminal | `Ctrl+Alt+T` | `Ctrl+Alt+T` |
+  | Search the connections | `Ctrl+K` | — |
 
-  `Ctrl+Tab`, `Ctrl+Shift+Tab` and `F11` are left to the focused terminal or
+  `Ctrl+Tab`, `Ctrl+Shift+Tab`, `F11` and `Ctrl+K` are left to the focused terminal or
   remote desktop (remote applications use them); the `Ctrl+Alt` shortcuts are
   handled by Pearl Solutions Remote Client and are not sent to the remote side.
 - The layout is remembered across restarts: connections list shown or hidden,
@@ -198,8 +203,8 @@ test procedure.
   the platform's monospace font; set `"terminal_font_family": "Fira Code"`
   in that file (application closed) to use another installed font.
 - **Files** (SSH) opens the SFTP panel. Downloads go to the user's Downloads
-  directory. Upload by typing a local path or by dropping files from the file
-  explorer onto the panel (folders are skipped; existing remote names are
+  directory. Upload by typing a local path, with **Choose files…** or by
+  dropping files from the file explorer onto the panel (folders are skipped; existing remote names are
   never overwritten). **New folder** creates a folder; **…** on an entry
   offers **Rename** and **Delete** (with confirmation; only empty folders).
 - **SSH agent**: choose **SSH agent** as the authentication of an SSH

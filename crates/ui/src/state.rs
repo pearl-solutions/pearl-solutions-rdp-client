@@ -592,6 +592,16 @@ impl AppState {
                 {
                     info.snapshot.started_at = snapshot.started_at;
                 }
+                // The services record the time in storage; mirror it so the
+                // recent connections follow without a reload.
+                if let Some((profile_id, Some(at))) = self
+                    .session(id)
+                    .filter(|s| s.snapshot.status == SessionStatus::Connected)
+                    .map(|s| (s.snapshot.profile_id, s.snapshot.started_at))
+                    && let Some(profile) = self.catalog.profiles.iter_mut().find(|p| p.id == profile_id)
+                {
+                    profile.last_connected_at = Some(at);
+                }
                 if check_credentials {
                     self.check_credentials(id, cx);
                 }

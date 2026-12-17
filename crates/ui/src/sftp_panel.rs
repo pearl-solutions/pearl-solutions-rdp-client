@@ -1,6 +1,6 @@
 //! SFTP side panel of an SSH session: browse, download, upload (typed
-//! path or files dropped from the OS file explorer), create folders,
-//! rename and delete.
+//! path, files picked in the system dialog or dropped from the OS file
+//! explorer), create folders, rename and delete.
 //!
 //! Every SFTP operation runs on the services' Tokio runtime; the panel
 //! only keeps small view state. Names typed by the user are validated
@@ -10,7 +10,9 @@ use std::path::{Path, PathBuf};
 
 use application::Services;
 use domain::SessionId;
-use gpui::{Context, Entity, ExternalPaths, Focusable, SharedString, Window, div, prelude::*, px};
+use gpui::{
+    Context, Entity, ExternalPaths, Focusable, PathPromptOptions, SharedString, Window, div, prelude::*, px,
+};
 use sftp_engine::{
     Listing, MAX_UPLOAD_BATCH, SftpError, UploadOutcome, join_remote, normalize_new_name, remote_parent,
 };
@@ -188,6 +190,32 @@ impl SftpPanel {
             },
         );
         cx.notify();
+    }
+
+    /// Picks files in the system dialog and uploads them like dropped ones.
+    fn choose_files(&mut self, cx: &mut Context<Self>) {
+        let picked = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: None,
+        });
+        cx.spawn(async move |this, cx| {
+            let picked = picked.await;
+            let _ = this.update(cx, |panel, cx| match picked {
+                Ok(Ok(Some(paths))) => panel.upload_dropped(&paths, cx),
+                Ok(Err(err)) => {
+                    panel.message = Some((
+                        false,
+                        format!("Cannot open the file dialog ({err}); type the path instead."),
+                    ));
+                    cx.notify();
+                }
+                // Cancelled, or the panel went away.
+                Ok(Ok(None)) | Err(_) => {}
+            });
+        })
+        .detach();
     }
 
     /// Uploads files dropped from the OS file explorer into the current
@@ -690,8 +718,20 @@ impl Render for SftpPanel {
                     .border_color(theme::border())
                     .child(self.upload_path.clone())
                     .child(
-                        button("sftp-upload", "Upload to this folder", true)
-                            .on_click(cx.listener(|this, _, _, cx| this.upload(cx))),
+                        div()
+                            .flex()
+                            .flex_row()
+                            .gap_1()
+                            .child(
+                                button("sftp-upload", "Upload to this folder", true)
+                                    .flex_1()
+                                    .on_click(cx.listener(|this, _, _, cx| this.upload(cx))),
+                            )
+                            .child(
+                                small_button("sftp-choose", "Choose files…")
+                                    .tooltip(tooltip("Pick files to upload to this folder"))
+                                    .on_click(cx.listener(|this, _, _, cx| this.choose_files(cx))),
+                            ),
                     )
                     .child(
                         div()

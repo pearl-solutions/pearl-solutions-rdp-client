@@ -38,7 +38,7 @@ pub use about::BuildInfo;
 use crate::brand;
 use crate::profile_editor::{EditorEvent, ProfileEditor};
 use crate::state::{AppState, NoticeLevel, SessionView};
-use crate::text_input::TextInput;
+use crate::text_input::{Submitted, TextInput};
 use crate::theme;
 
 pub(crate) enum Dialog {
@@ -153,7 +153,9 @@ pub(crate) use credentials::RetryPrompt;
 #[cfg(test)]
 pub(crate) use dialogs::prompt_content;
 pub use shortcuts::bind_keys;
-pub(crate) use shortcuts::{NewLocalTerminal, NextTab, PreviousTab, ToggleFullScreen, ToggleSidebar};
+pub(crate) use shortcuts::{
+    FocusSearch, NewLocalTerminal, NextTab, PreviousTab, ToggleFullScreen, ToggleSidebar,
+};
 #[cfg(test)]
 pub(crate) use transfer::TransferDialog;
 pub use window::open_window;
@@ -175,6 +177,10 @@ pub struct RootView {
     pub(crate) sidebar_open: bool,
     /// Connection search field of the sidebar (per window).
     pub(crate) search: Entity<TextInput>,
+    /// Connection picked with the arrow keys of the search field: the
+    /// search text it was picked for, its position in the list and its
+    /// identifier. Dropped when the field loses the focus.
+    pub(crate) launcher: Option<(String, usize, ProfileId)>,
     focus_handle: FocusHandle,
     focus_active: bool,
     /// Give the focus to the secret field of the credentials dialog.
@@ -252,8 +258,11 @@ impl RootView {
             this.follow_credentials(cx);
             cx.notify();
         });
-        let search = cx.new(|cx| TextInput::new(cx, "Search connections"));
+        let search = cx.new(|cx| TextInput::new(cx, "Search connections (Ctrl+K)"));
         let observe_search = cx.observe(&search, |_, _, cx| cx.notify());
+        let launch = cx.subscribe(&search, |this: &mut Self, _, _: &Submitted, cx| {
+            this.launch_selected(cx);
+        });
         let sidebar_open = state.read(cx).layout_prefs().sidebar_open;
         Self {
             window_id,
@@ -265,13 +274,14 @@ impl RootView {
             keys_menu: None,
             sidebar_open,
             search,
+            launcher: None,
             focus_handle: cx.focus_handle(),
             focus_active: false,
             focus_credentials: false,
             credentials_unasked: false,
             connect_queue: VecDeque::new(),
             queue_busy: false,
-            _subscriptions: vec![observe, observe_search],
+            _subscriptions: vec![observe, observe_search, launch],
         }
     }
 
@@ -524,6 +534,27 @@ impl RootView {
 
     /// Shows or hides the connections sidebar of this window. Sessions are
     /// not affected; the RDP view reports its new size.
+    /// A dialog, the connection form or a trust prompt covers the window.
+    pub(crate) fn overlay_open(&self, cx: &App) -> bool {
+        self.dialog.is_some() || self.editor.is_some() || !self.state.read(cx).prompts.is_empty()
+    }
+
+    /// Ctrl+K: shows the sidebar and puts the cursor in the search field,
+    /// unless a dialog, the connection form or a trust prompt is open.
+    pub(crate) fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.overlay_open(cx) {
+            return;
+        }
+        self.launcher = None;
+        if !self.sidebar_open {
+            self.toggle_sidebar(cx);
+        }
+        self.profile_menu = None;
+        self.session_menu = None;
+        window.focus(&self.search.focus_handle(cx));
+        cx.notify();
+    }
+
     pub(crate) fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
         self.sidebar_open = !self.sidebar_open;
         if !self.sidebar_open {
@@ -761,6 +792,10 @@ impl Render for RootView {
             self.render_welcome()
         };
 
+        // A pick of the launcher lasts while the search field has the focus.
+        if self.launcher.is_some() && !self.search.focus_handle(cx).is_focused(window) {
+            self.launcher = None;
+        }
         let prompt = self.state.read(cx).prompts.front().cloned();
         if let Some(Dialog::Credentials { secret, .. }) = &self.dialog {
             let secret = secret.focus_handle(cx);
@@ -807,6 +842,7 @@ impl Render for RootView {
             .on_action(cx.listener(|this, _: &PreviousTab, _, cx| this.cycle_tab(false, cx)))
             .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| this.toggle_sidebar(cx)))
             .on_action(cx.listener(|this, _: &NewLocalTerminal, _, cx| this.open_local_terminal(cx)))
+            .on_action(cx.listener(|this, _: &FocusSearch, window, cx| this.focus_search(window, cx)))
             .on_action(
                 cx.listener(|this, _: &ToggleFullScreen, window, cx| this.toggle_full_screen(window, cx)),
             )

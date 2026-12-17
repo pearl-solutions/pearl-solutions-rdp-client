@@ -58,9 +58,10 @@ or cost decision from the owner first.
 
 ### Security
 
-- [ ] **Zeroize the RDP password copy** passed to FreeRDP. Effort: low.
-      `rdp-ffi/src/lib.rs` `set_str` copies it into a plain `CString` that is
-      freed without being wiped, against the promise in `docs/SECURITY.md`.
+- [x] **Zeroize the RDP password copy** passed to FreeRDP. Effort: low.
+      `rdp-ffi/src/client.rs` `set_str` copies it (and the gateway password)
+      into a plain `CString` that is freed without being wiped, against the
+      promise in `docs/SECURITY.md`.
 - [ ] **Sign `SHA256SUMS.txt`** (for example minisign) and check the
       signature in the updater before extracting. Effort: medium.
       *(decision: the owner creates the key and the GitHub secret)*. Today a
@@ -81,12 +82,12 @@ or cost decision from the owner first.
 
 ### User experience
 
-- [ ] **Native file picker** for profile import/export and SFTP upload
+- [x] **Native file picker** for profile import/export and SFTP upload
       instead of typing a path (GPUI has system open/save dialogs).
       Effort: low.
-- [ ] **Recent connections / sort by last used**: `last_connected_at` is
+- [x] **Recent connections / sort by last used**: `last_connected_at` is
       already stored on every connect but never shown. Effort: low.
-- [ ] **Keyboard launcher**: a shortcut to focus the search, arrows to pick,
+- [x] **Keyboard launcher**: a shortcut to focus the search, arrows to pick,
       Enter to connect. Effort: low.
 - [x] **Terminal font size** (Ctrl+= / Ctrl+- / Ctrl+0) and font family
       setting; the size is fixed at 14 px today. Mind the keys sent to the
@@ -99,9 +100,9 @@ or cost decision from the owner first.
 
 ### Reliability and performance
 
-- [ ] **Log panics** to the log file with a panic hook, and put the message
-      in the session failure. The Windows release has no console, so panics
-      leave no trace today. Effort: low.
+- [x] **Log panics** to the log file with a panic hook. The session
+      failure points to the log rather than quoting the message, which may
+      hold internal details. Effort: low.
 - [ ] **Coalesce SSH `TitleChanged` and `Bell` events** like `OutputReady`,
       so a server spamming them cannot fill the shared UI queue. Effort: low.
 - [ ] **Track RDP native threads left after the stop timeout** and block a
@@ -143,3 +144,84 @@ or cost decision from the owner first.
 - [x] **`CONTRIBUTING.md` and a vulnerability reporting channel**
       (`SECURITY.md` at the root or in `.github/`). Effort: low.
       *(decision: contact address)*
+
+## Improvements to existing features
+
+Found by a review of the code at version 1.5.0; each gap was checked against
+the current code.
+
+### Terminal (SSH and local)
+
+- [ ] **Right-click menu, double-click selects a word, triple-click a line**;
+      today only the left button is handled and selection is per character
+      (`ui/src/terminal_view.rs`). Effort: low.
+- [ ] **Search in the scrollback** (Ctrl+Shift+F); the engine has no search
+      API. Effort: medium.
+- [ ] **Cmd+C / Cmd+V on macOS** and shortcut labels per platform; Cmd
+      keystrokes are dropped today. Effort: low.
+- [ ] **Safe paste**: say when a paste is refused for size (silent today)
+      and confirm a multi-line paste. Effort: low.
+- [ ] **Clickable links** (Ctrl+click, http/https only, OSC 8). Effort:
+      medium.
+
+### Tabs and sessions
+
+- [ ] **Activity and bell marks** on background tabs and sidebar rows; the
+      bell event is dropped (`ui/src/state.rs`). Effort: low.
+- [ ] **Open a second session to the same connection** (duplicate tab).
+      Effort: low.
+- [ ] **Tab shortcuts**: middle-click closes, no confirmation for a session
+      already ended, Ctrl+W, Ctrl+1..9, reconnect. The close dialog says
+      "remote session" for a local terminal too. Effort: low.
+- [ ] **Local terminal**: pick the shell from the + button (detection
+      exists), and close or restart the tab cleanly after `exit`. Effort:
+      low.
+- [ ] **True full screen for RDP**: hide tabs and sidebar, show a bar on
+      hover. Effort: medium.
+
+### Files
+
+- [ ] **File explorer conflicts** (replace / rename / skip), rename and
+      delete on the local pane, keyboard shortcuts and a context menu; an
+      upload to an existing name fails today. Effort: medium.
+- [ ] **SFTP side panel on the explorer's transfer queue** (folders,
+      progress, cancel) and readable sizes in the progress notice. Effort:
+      medium.
+
+### Organisation
+
+- [ ] **Search on several words**, show tags in the list, pick the group
+      from a list in the editor, "Connect the whole group". Effort: low.
+
+## Features seen in competitors
+
+From a survey of Termius, MobaXterm, Tabby, Xshell, WindTerm, Royal TS,
+Devolutions RDM, mRemoteNG, Remmina, Windows App and Jump Desktop
+(December 2026). Not yet listed above.
+
+- [ ] **Snippets**: saved commands, run on one or several hosts. Effort: low.
+- [ ] **Broadcast input** to several terminals at once. Effort: medium.
+- [ ] **Split panes** inside a tab. Effort: medium.
+- [ ] **Shared credentials**: one saved identity reused by many
+      connections, inherited from the group. Effort: low.
+- [ ] **Import from other managers**: PuTTY sessions, mRemoteNG, RDCMan,
+      Royal, MobaXterm (extends the `~/.ssh/config` / `.rdp` item). Effort:
+      medium.
+- [ ] **Session logging** of terminal output to a file, off by default and
+      per profile. Effort: low.
+- [ ] **Highlight rules** in terminal output (errors, IPs, keywords).
+      Effort: low.
+- [ ] **Command palette** (all actions and connections from one shortcut).
+      Effort: low.
+- [ ] **App lock** with the OS (Windows Hello, Touch ID) or a master
+      password. Effort: medium.
+- [ ] **RDP multi-monitor** (span or pick monitors). Effort: medium.
+- [ ] **Templates and bulk edit** of connections. Effort: low.
+- [ ] **Web connections** in a tab (router, iDRAC/iLO, Proxmox admin
+      pages). Effort: high.
+- [ ] **Hypervisor and cloud inventory** (Proxmox, Hyper-V, AWS, Azure)
+      listed as dynamic folders. Effort: high. *(decision)*
+- [ ] **Encrypted sync** of connections across devices, then **team
+      vaults** with shared connections and roles. Effort: high.
+      *(decision: needs a hosted service; see the premium discussion)*
+

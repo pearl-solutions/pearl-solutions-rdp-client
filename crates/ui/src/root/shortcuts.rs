@@ -25,7 +25,13 @@ actions!(
         /// Clears the connection search.
         ClearSearch,
         /// Opens a local terminal with the default shell (ADR 0025).
-        NewLocalTerminal
+        NewLocalTerminal,
+        /// Shows the sidebar and puts the cursor in the connection search.
+        FocusSearch,
+        /// Picks the next connection of the search results.
+        SelectNext,
+        /// Picks the previous connection of the search results.
+        SelectPrevious
     ]
 );
 
@@ -51,7 +57,12 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-alt-b", ToggleSidebar, Some(ROOT_CONTEXT)),
         KeyBinding::new("ctrl-alt-enter", ToggleFullScreen, Some(ROOT_CONTEXT)),
         KeyBinding::new("ctrl-alt-t", NewLocalTerminal, Some(ROOT_CONTEXT)),
+        // Not `ctrl-alt-k`: GPUI reads AltGr+K as that on some layouts
+        // (Latvian, Croatian), which would take the key from sessions.
+        KeyBinding::new("ctrl-k", FocusSearch, Some(OUTSIDE_SESSIONS)),
         KeyBinding::new("escape", ClearSearch, Some(SEARCH_CONTEXT)),
+        KeyBinding::new("down", SelectNext, Some(SEARCH_CONTEXT)),
+        KeyBinding::new("up", SelectPrevious, Some(SEARCH_CONTEXT)),
     ]);
 }
 

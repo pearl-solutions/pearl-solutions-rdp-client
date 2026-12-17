@@ -3,14 +3,16 @@
 
 use application::import_export::archive::{ARCHIVE_EXTENSION, MIN_PASSWORD_CHARS};
 use domain::SecretString;
-use gpui::{AnyElement, AppContext, Context, Entity, Subscription, div, prelude::*};
+use std::path::PathBuf;
+
+use gpui::{AnyElement, AppContext, Context, Entity, PathPromptOptions, Subscription, div, prelude::*};
 
 use super::{Dialog, RootView, actions_row, plain_modal};
 use crate::brand;
 use crate::state::NoticeLevel;
 use crate::text_input::{Submitted, TextInput};
 use crate::theme;
-use crate::widgets::{button, checkbox};
+use crate::widgets::{button, checkbox, small_button};
 
 /// State of the export or import dialog.
 pub(crate) struct TransferDialog {
@@ -59,6 +61,65 @@ impl RootView {
             _submit: submit,
         })));
         cx.notify();
+    }
+
+    /// Picks the file in the system dialog and puts its path in the field.
+    pub(crate) fn browse_transfer_path(&mut self, cx: &mut Context<Self>) {
+        let Some(Dialog::Transfer(dialog)) = &self.dialog else {
+            return;
+        };
+        // The macOS and Linux pickers are not modal: the result only goes
+        // to the dialog that asked for it.
+        let target = dialog.path.entity_id();
+        let typed = PathBuf::from(dialog.path.read(cx).text().trim());
+        let picked = if dialog.export {
+            let dir = typed
+                .parent()
+                .filter(|dir| !dir.as_os_str().is_empty())
+                .unwrap_or_else(|| self.state.read(cx).services.downloads_dir())
+                .to_path_buf();
+            let name = typed.file_name().map(|n| n.to_string_lossy().into_owned());
+            Ok(cx.prompt_for_new_path(&dir, name.as_deref()))
+        } else {
+            Err(cx.prompt_for_paths(PathPromptOptions {
+                files: true,
+                directories: false,
+                multiple: false,
+                prompt: None,
+            }))
+        };
+        cx.spawn(async move |this, cx| {
+            let picked = match picked {
+                Ok(new_path) => new_path.await,
+                Err(paths) => paths
+                    .await
+                    .map(|r| r.map(|paths| paths.and_then(|p| p.into_iter().next()))),
+            };
+            let _ = this.update(cx, |this, cx| {
+                let Some(Dialog::Transfer(dialog)) = &mut this.dialog else {
+                    return;
+                };
+                if dialog.path.entity_id() != target {
+                    return;
+                }
+                match picked {
+                    Ok(Ok(Some(path))) => {
+                        let text = path.display().to_string();
+                        dialog.path.update(cx, |input, cx| input.set_text(text, cx));
+                        dialog.error = None;
+                    }
+                    Ok(Err(err)) => {
+                        dialog.error = Some(format!(
+                            "Cannot open the file dialog ({err}); type the path instead."
+                        ));
+                    }
+                    // Cancelled, or the window went away.
+                    Ok(Ok(None)) | Err(_) => {}
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub(crate) fn run_transfer(&mut self, cx: &mut Context<Self>) {
@@ -175,7 +236,19 @@ impl RootView {
             .flex_col()
             .gap_2()
             .child(hint_text(hint))
-            .child(dialog.path.clone())
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_1()
+                    .child(div().flex_1().min_w(gpui::px(0.0)).child(dialog.path.clone()))
+                    .child(
+                        small_button("transfer-browse", "Browse…")
+                            .debug_selector(|| "transfer-browse".into())
+                            .on_click(cx.listener(|this, _, _, cx| this.browse_transfer_path(cx))),
+                    ),
+            )
             .child(dialog.password.clone());
         if dialog.export {
             body = body.child(dialog.confirm.clone()).child(

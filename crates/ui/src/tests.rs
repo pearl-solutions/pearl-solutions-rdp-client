@@ -1,11 +1,13 @@
 //! Headless UI tests on GPUI's test platform: they build the real views,
 //! run layout and paint, and drive the main flows (profile creation,
 //! credential prompt, session tab, background, explicit close, search,
-//! connection menu, shortcuts, remembered layout).
+//! connection menu, shortcuts, keyboard launcher, recent connections,
+//! remembered layout).
 
 mod connections;
 mod credential_retry;
 mod file_explorer;
+mod launcher;
 mod layout;
 mod local_terminal;
 mod profile_editor;
