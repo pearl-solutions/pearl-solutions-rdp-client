@@ -1,4 +1,5 @@
-//! HTTPS requests to GitHub: latest release, checksum file, archive.
+//! HTTPS requests to GitHub: latest release and notes, checksum file,
+//! archive.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -9,8 +10,9 @@ use sha2::{Digest, Sha256};
 use tokio::io::AsyncWriteExt;
 
 use crate::{
-    MAX_API_BYTES, MAX_ARCHIVE_BYTES, MAX_SUMS_BYTES, PRODUCT, Platform, REPOSITORY, Release, SUMS_FILE,
-    UpdateError, Version, checksum_for, parse_latest_release,
+    MAX_API_BYTES, MAX_ARCHIVE_BYTES, MAX_LIST_BYTES, MAX_SUMS_BYTES, NOTES_RELEASES, PRODUCT, Platform,
+    REPOSITORY, Release, ReleaseNotes, SUMS_FILE, UpdateError, Version, checksum_for, parse_latest_release,
+    parse_release_notes,
 };
 
 /// Where releases are looked up and downloaded from.
@@ -105,28 +107,54 @@ impl Updater {
     }
 
     /// The latest published release, when it is newer than the running
-    /// version.
+    /// version, with its notes when they can be fetched.
     pub async fn latest_release(&self) -> Result<Option<Release>, UpdateError> {
+        let response = self.api("releases/latest").await?;
+        let mut release = match response.status() {
+            // No published release yet.
+            StatusCode::NOT_FOUND => return Ok(None),
+            status if status.is_success() => {
+                let body = read_limited(response, MAX_API_BYTES, "release information").await?;
+                match parse_latest_release(&body, &self.endpoints.repository, &self.current)? {
+                    Some(release) => release,
+                    None => return Ok(None),
+                }
+            }
+            status => return Err(UpdateError::Status(status.as_u16())),
+        };
+        // The notes are optional: without them, the update is still offered.
+        // A short timeout of its own: a stalled list must not hold the offer.
+        match tokio::time::timeout(Duration::from_secs(10), self.release_notes(&release.version)).await {
+            Ok(Ok(notes)) => release.notes = notes,
+            Ok(Err(err)) => tracing::debug!(%err, "release notes unavailable"),
+            Err(_) => tracing::debug!("release notes timed out"),
+        }
+        Ok(Some(release))
+    }
+
+    /// Notes of the published releases after the running version up to
+    /// `offered`.
+    async fn release_notes(&self, offered: &Version) -> Result<Vec<ReleaseNotes>, UpdateError> {
+        let response = self.api(&format!("releases?per_page={NOTES_RELEASES}")).await?;
+        if !response.status().is_success() {
+            return Err(UpdateError::Status(response.status().as_u16()));
+        }
+        let body = read_limited(response, MAX_LIST_BYTES, "release list").await?;
+        parse_release_notes(&body, &self.current, offered)
+    }
+
+    /// GET of `/repos/<repository>/<path>` on the GitHub API.
+    async fn api(&self, path: &str) -> Result<Response, UpdateError> {
         let url = format!(
-            "{}/repos/{}/releases/latest",
+            "{}/repos/{}/{path}",
             self.endpoints.api, self.endpoints.repository
         );
-        let response = self
-            .get(&url)?
+        self.get(&url)?
             .header("Accept", "application/vnd.github+json")
             .timeout(Duration::from_secs(30))
             .send()
             .await
-            .map_err(network)?;
-        match response.status() {
-            // No published release yet.
-            StatusCode::NOT_FOUND => Ok(None),
-            status if status.is_success() => {
-                let body = read_limited(response, MAX_API_BYTES, "release information").await?;
-                parse_latest_release(&body, &self.endpoints.repository, &self.current)
-            }
-            status => Err(UpdateError::Status(status.as_u16())),
-        }
+            .map_err(network)
     }
 
     /// Downloads the archive of `platform` for `release` into `dir` and
@@ -295,6 +323,7 @@ mod tests {
             tag: format!("v{version}"),
             page_url: String::new(),
             version,
+            notes: Vec::new(),
         }
     }
 
@@ -335,6 +364,57 @@ mod tests {
             .expect("check")
             .expect("newer");
         assert_eq!(release.version, Version::new(1, 2, 0));
+    }
+
+    #[tokio::test]
+    async fn notes_come_with_the_release_and_are_optional() {
+        let latest = format!("/repos/{REPOSITORY}/releases/latest");
+        let list = format!("/repos/{REPOSITORY}/releases?per_page={NOTES_RELEASES}");
+        let json = br#"{"tag_name":"v1.2.0","html_url":"x"}"#.to_vec();
+        let notes = br#"[{"tag_name":"v1.2.0","body":"- two"},{"tag_name":"v1.1.0","body":"- one"},
+            {"tag_name":"v1.0.0","body":"- running"}]"#
+            .to_vec();
+        let base = serve(HashMap::from([
+            (latest.clone(), (200, json.clone())),
+            (list.clone(), (200, notes)),
+        ]))
+        .await;
+        let release = updater(&base)
+            .latest_release()
+            .await
+            .expect("check")
+            .expect("newer");
+        let seen: Vec<_> = release
+            .notes
+            .iter()
+            .map(|n| (n.version.to_string(), n.text.as_str()))
+            .collect();
+        assert_eq!(
+            seen,
+            [("1.2.0".to_owned(), "- two"), ("1.1.0".to_owned(), "- one")]
+        );
+
+        // A missing, failing, malformed or oversized list still offers the
+        // update, without notes.
+        for answer in [
+            None,
+            Some((500, b"oops".to_vec())),
+            Some((200, b"not json".to_vec())),
+            Some((200, vec![b' '; MAX_LIST_BYTES as usize + 1])),
+        ] {
+            let mut routes = HashMap::from([(latest.clone(), (200, json.clone()))]);
+            if let Some(answer) = answer {
+                routes.insert(list.clone(), answer);
+            }
+            let base = serve(routes).await;
+            let release = updater(&base)
+                .latest_release()
+                .await
+                .expect("check")
+                .expect("newer");
+            assert_eq!(release.version, Version::new(1, 2, 0));
+            assert!(release.notes.is_empty());
+        }
     }
 
     #[tokio::test]

@@ -58,5 +58,7 @@ action receives a write token).
   adjustments. The "release not found" match depends on the gh CLI's
   message; if it changes, the first release of a tag fails safely (no
   release created) and the match must be updated.
-- `--generate-notes` depends on merged pull requests; direct pushes to
-  `main` do not appear in the notes.
+- The notes come from `scripts/release-notes.sh` (Conventional Commits
+  since the previous tag) rather than `--generate-notes`, which lists
+  merged pull requests only and missed direct pushes to `main`. Commit
+  subjects that are not Conventional Commits land in "Other changes".

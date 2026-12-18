@@ -1,7 +1,8 @@
 //! Updates from GitHub Releases (ADR 0018).
 //!
 //! * [`Updater::latest_release`] asks the GitHub API for the latest
-//!   published release and keeps it only when its tag is a newer version.
+//!   published release and keeps it only when its tag is a newer version,
+//!   with the notes of the releases up to it ([`parse_release_notes`]).
 //! * [`Updater::download`] fetches the archive of this platform and
 //!   `SHA256SUMS.txt` from the release, and checks the archive's SHA-256.
 //! * [`archive::extract`] unpacks it into a staging folder, refusing unsafe
@@ -30,6 +31,16 @@ pub const SUMS_FILE: &str = "SHA256SUMS.txt";
 
 /// Largest accepted GitHub API answer.
 pub const MAX_API_BYTES: u64 = 1024 * 1024;
+/// Largest accepted list of releases (the notes of an update).
+pub const MAX_LIST_BYTES: u64 = 4 * 1024 * 1024;
+/// Releases listed when gathering the notes of an update.
+// shortcut: notes of releases older than the 20 latest are not shown; page
+// through the list if users skip more versions than that.
+pub const NOTES_RELEASES: u8 = 20;
+/// Largest text kept from the notes, all releases together.
+pub const MAX_NOTES_BYTES: usize = 16 * 1024;
+/// Most lines kept from the notes, all releases together.
+pub const MAX_NOTES_LINES: usize = 200;
 /// Largest accepted checksum file.
 pub const MAX_SUMS_BYTES: u64 = 64 * 1024;
 /// Largest accepted archive.
@@ -44,6 +55,18 @@ pub struct Release {
     pub tag: String,
     /// Release page on GitHub.
     pub page_url: String,
+    /// Notes of the releases newer than the running version up to this
+    /// one, newest first. Empty when they could not be fetched.
+    pub notes: Vec<ReleaseNotes>,
+}
+
+/// Notes of one release, as bounded plain text (see [`parse_release_notes`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReleaseNotes {
+    /// Version of the release.
+    pub version: Version,
+    /// Lines of plain text, separated by `\n`.
+    pub text: String,
 }
 
 /// Update errors. Messages are shown to the user and contain no secrets.
@@ -160,12 +183,7 @@ pub fn parse_latest_release(
     if latest.draft || latest.prerelease {
         return Ok(None);
     }
-    let version = latest
-        .tag_name
-        .strip_prefix('v')
-        .and_then(|v| Version::parse(v).ok())
-        .filter(|v| v.build.is_empty())
-        .ok_or(UpdateError::Malformed("release tag"))?;
+    let version = tag_version(&latest.tag_name).ok_or(UpdateError::Malformed("release tag"))?;
     // Only a link to this repository's release pages is ever opened.
     let page_prefix = format!("https://github.com/{repository}/releases/");
     let page_url = if latest.html_url.starts_with(&page_prefix)
@@ -183,7 +201,128 @@ pub fn parse_latest_release(
         tag: format!("v{version}"),
         version,
         page_url,
+        notes: Vec::new(),
     }))
+}
+
+/// Version of a `v<semver>` tag without build metadata.
+fn tag_version(tag: &str) -> Option<Version> {
+    tag.strip_prefix('v')
+        .and_then(|v| Version::parse(v).ok())
+        .filter(|v| v.build.is_empty())
+}
+
+#[derive(serde::Deserialize)]
+struct ListedRelease {
+    tag_name: String,
+    #[serde(default)]
+    draft: bool,
+    #[serde(default)]
+    prerelease: bool,
+    #[serde(default)]
+    body: Option<String>,
+}
+
+/// Reads the GitHub list of releases and returns the notes of the published
+/// releases newer than `current` and not newer than `offered`, newest
+/// first. The notes are untrusted: they are turned into plain text and
+/// capped at [`MAX_NOTES_BYTES`] and [`MAX_NOTES_LINES`] in all.
+pub fn parse_release_notes(
+    json: &[u8],
+    current: &Version,
+    offered: &Version,
+) -> Result<Vec<ReleaseNotes>, UpdateError> {
+    let listed: Vec<ListedRelease> =
+        serde_json::from_slice(json).map_err(|_| UpdateError::Malformed("release list"))?;
+    let mut releases: Vec<(Version, String)> = listed
+        .into_iter()
+        .filter(|release| !release.draft && !release.prerelease)
+        .filter_map(|release| Some((tag_version(&release.tag_name)?, release.body.unwrap_or_default())))
+        .filter(|(version, _)| version.pre.is_empty() && version > current && version <= offered)
+        .collect();
+    releases.sort_by(|a, b| b.0.cmp(&a.0));
+    releases.dedup_by(|a, b| a.0 == b.0);
+    let (mut bytes, mut lines) = (MAX_NOTES_BYTES, MAX_NOTES_LINES);
+    let mut notes: Vec<ReleaseNotes> = Vec::new();
+    for (version, body) in releases {
+        if bytes == 0 || lines == 0 {
+            // Older releases left out: say so, unless the last note is cut.
+            if let Some(last) = notes.last_mut().filter(|n| !n.text.ends_with('…')) {
+                last.text.push_str("\n…");
+            }
+            break;
+        }
+        let text = plain_text(&body, &mut bytes, &mut lines);
+        notes.push(ReleaseNotes { version, text });
+    }
+    Ok(notes)
+}
+
+/// Markdown notes as plain text lines, within the remaining `bytes` and
+/// `lines`; a cut is marked with `…`.
+fn plain_text(markdown: &str, bytes: &mut usize, lines: &mut usize) -> String {
+    let mut kept = Vec::new();
+    for line in markdown.lines().filter_map(plain_line) {
+        if *bytes == 0 || *lines == 0 {
+            kept.push("…".to_owned());
+            break;
+        }
+        *lines -= 1;
+        if line.len() >= *bytes {
+            let mut cut = *bytes;
+            while !line.is_char_boundary(cut) {
+                cut -= 1;
+            }
+            kept.push(format!("{}…", &line[..cut]));
+            *bytes = 0;
+            break;
+        }
+        *bytes -= line.len() + 1;
+        kept.push(line);
+    }
+    kept.join("\n")
+}
+
+/// One Markdown line as plain text: no control or invisible formatting
+/// characters, no heading, bold or code markers; `*` and `+` bullets become
+/// `- `. `None` for blank lines, rules and HTML comments.
+fn plain_line(raw: &str) -> Option<String> {
+    let line: String = raw
+        .chars()
+        .map(|c| if c == '\t' { ' ' } else { c })
+        .filter(|&c| !c.is_control() && !is_invisible(c))
+        .collect();
+    let line = line.replace("**", "").replace('`', "");
+    let mut line = line.trim();
+    if let Some(rest) = line.trim_start_matches('#').strip_prefix(' ') {
+        line = rest.trim_start();
+    }
+    // Blank lines and rules (`---`, `***`) carry nothing.
+    if line.chars().all(|c| matches!(c, '-' | '*' | '_' | '=')) || line.starts_with("<!--") {
+        return None;
+    }
+    Some(
+        match line.strip_prefix("* ").or_else(|| line.strip_prefix("+ ")) {
+            Some(item) => format!("- {item}"),
+            None => line.to_owned(),
+        },
+    )
+}
+
+/// Zero-width, bidirectional, soft-hyphen, tag and line-separator
+/// characters: they could hide or reorder text.
+fn is_invisible(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00AD}'
+            | '\u{061C}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{2028}'..='\u{202E}'
+            | '\u{2060}'..='\u{2069}'
+            | '\u{FEFF}'
+            | '\u{E0000}'..='\u{E007F}'
+    )
 }
 
 /// Finds the SHA-256 of `name` in a `sha256sum` file (`<hex>  <name>` or
@@ -291,6 +430,114 @@ mod tests {
             release.page_url,
             format!("https://github.com/{REPOSITORY}/releases/tag/v2.0.0")
         );
+    }
+
+    fn listed(tag: &str, body: &str, extra: &str) -> serde_json::Value {
+        let mut release =
+            serde_json::json!({"tag_name": tag, "body": body, "draft": false, "prerelease": false});
+        if !extra.is_empty() {
+            release[extra] = serde_json::Value::Bool(true);
+        }
+        release
+    }
+
+    fn notes(list: &[serde_json::Value], current: &str, offered: &str) -> Vec<ReleaseNotes> {
+        let json = serde_json::to_vec(list).expect("json");
+        parse_release_notes(&json, &v(current), &v(offered)).expect("parse")
+    }
+
+    #[test]
+    fn notes_cover_the_skipped_versions_newest_first() {
+        let list = [
+            listed("v1.8.0", "after the offer", ""),
+            listed("v1.4.0", "four", ""),
+            listed("v1.7.0", "seven", ""),
+            listed("v1.3.0", "running", ""),
+            listed("v1.2.0", "older", ""),
+            listed("v1.6.0", "draft", "draft"),
+            listed("v1.6.0-rc.1", "flagged pre-release", "prerelease"),
+            listed("v1.5.0-rc.1", "pre-release by its version", ""),
+            listed("latest", "unparseable", ""),
+            listed("v1.5.0+build", "build metadata", ""),
+            listed("v1.5.0", "five", ""),
+            listed("v1.5.0", "duplicate", ""),
+        ];
+        let notes = notes(&list, "1.3.0", "1.7.0");
+        let seen: Vec<_> = notes
+            .iter()
+            .map(|n| (n.version.to_string(), n.text.as_str()))
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                ("1.7.0".to_owned(), "seven"),
+                ("1.5.0".to_owned(), "five"),
+                ("1.4.0".to_owned(), "four")
+            ]
+        );
+        // A null body is an empty one; nothing newer is none.
+        let null = serde_json::json!([{"tag_name": "v1.4.0", "body": null}]);
+        let json = serde_json::to_vec(&null).expect("json");
+        assert_eq!(
+            parse_release_notes(&json, &v("1.3.0"), &v("1.4.0")).expect("parse")[0].text,
+            ""
+        );
+        assert!(notes_for_one("v1.3.0", "x", "1.3.0").is_empty());
+        assert!(parse_release_notes(b"{}", &v("1.0.0"), &v("2.0.0")).is_err());
+    }
+
+    fn notes_for_one(tag: &str, body: &str, current: &str) -> Vec<ReleaseNotes> {
+        notes(&[listed(tag, body, "")], current, "9.0.0")
+    }
+
+    #[test]
+    fn notes_become_plain_text() {
+        let body = "## Features\r\n\r\n* **ui:** move with `Tab`\n+ second\n  - nested\n---\n\
+                    <!-- generated -->\n#42 stays\n\u{1b}[31mred\u{7}\tdone\u{202e}txt\u{200b}\u{61c}\u{ad}\u{e0041}\n\
+                    [link](https://example.test/x)";
+        let text = &notes_for_one("v2.0.0", body, "1.0.0")[0].text;
+        assert_eq!(
+            text,
+            "Features\n- ui: move with Tab\n- second\n- nested\n#42 stays\n[31mred donetxt\n\
+             [link](https://example.test/x)"
+        );
+        assert!(!text.chars().any(|c| c.is_control() && c != '\n'));
+    }
+
+    #[test]
+    fn notes_are_capped() {
+        // Many lines: at most MAX_NOTES_LINES, then a cut mark.
+        let many = "- line\n".repeat(MAX_NOTES_LINES * 2);
+        let text = &notes_for_one("v2.0.0", &many, "1.0.0")[0].text;
+        assert_eq!(text.lines().count(), MAX_NOTES_LINES + 1);
+        assert_eq!(text.lines().last(), Some("…"));
+
+        // One huge line, multi-byte: cut on a character boundary.
+        let huge = "é".repeat(MAX_NOTES_BYTES);
+        let text = &notes_for_one("v2.0.0", &huge, "1.0.0")[0].text;
+        assert!(text.len() <= MAX_NOTES_BYTES + "…".len());
+        assert!(text.ends_with('…'));
+
+        // The budget is shared: later (older) releases are dropped.
+        let half = "x".repeat(MAX_NOTES_BYTES / 2 + 1);
+        let list = [
+            listed("v3.0.0", &half, ""),
+            listed("v2.0.0", &half, ""),
+            listed("v1.5.0", "dropped", ""),
+        ];
+        let notes = notes(&list, "1.0.0", "3.0.0");
+        assert_eq!(notes.len(), 2);
+        let total: usize = notes.iter().map(|n| n.text.len()).sum();
+        assert!(total <= MAX_NOTES_BYTES + "…".len(), "{total}");
+
+        // The line budget ends exactly with a release: the dropped older
+        // releases are still marked.
+        let exact = "- line\n".repeat(MAX_NOTES_LINES);
+        let list = [listed("v3.0.0", &exact, ""), listed("v2.0.0", "dropped", "")];
+        let notes = self::notes(&list, "1.0.0", "3.0.0");
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].text.lines().count(), MAX_NOTES_LINES + 1);
+        assert!(notes[0].text.ends_with("\n…"));
     }
 
     #[test]

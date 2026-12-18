@@ -21,6 +21,15 @@ Users had to notice new versions themselves and replace the files by hand.
   address and the User-Agent `pearl-solutions-remote-client/<version>`.
 - **Notify.** A card offers "Install and restart", "Release notes" (the
   release page) and "Later". Nothing is downloaded before the click.
+  Under "What's new" it shows the notes of every published release newer
+  than the running version and not newer than the offered one (versions
+  skipped by the user included), newest first. They come from a second
+  request, `GET …/releases?per_page=20` (answer capped at 4 MiB; older
+  releases than the 20 latest are not shown). The notes are untrusted:
+  control and invisible formatting characters are dropped, Markdown
+  markers are removed, the text is shown as plain text (no clickable
+  links) and capped at 16 KiB and 200 lines in all. When this request
+  fails, the update is offered without notes.
 - **Download.** The archive name is built from the version and the platform
   (`pearl-solutions-remote-client-<version>-<os>-<arch>.<zip|tar.gz>`, the
   names of ADR 0015), and downloaded with `SHA256SUMS.txt` from

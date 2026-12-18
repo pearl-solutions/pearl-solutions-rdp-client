@@ -106,6 +106,8 @@ pub struct UpdateOffer {
     pub page_url: String,
     /// This copy can install it itself.
     pub installable: bool,
+    /// (version, plain-text notes) of the versions it brings, newest first.
+    pub notes: Vec<(String, String)>,
     /// Progress.
     pub phase: UpdatePhase,
     /// Why the last install failed.
@@ -714,11 +716,13 @@ impl AppState {
                 version,
                 page_url,
                 installable,
+                notes,
             } => {
                 self.update = Some(UpdateOffer {
                     version,
                     page_url,
                     installable,
+                    notes,
                     phase: UpdatePhase::Offered,
                     error: None,
                     restart_window: None,
@@ -736,6 +740,7 @@ impl AppState {
                     version: version.clone(),
                     page_url: String::new(),
                     installable: true,
+                    notes: Vec::new(),
                     phase: UpdatePhase::Installed,
                     error: None,
                     restart_window: None,

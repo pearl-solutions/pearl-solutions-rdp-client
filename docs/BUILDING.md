@@ -234,7 +234,8 @@ up-to-date `main`. In short:
    `Cargo.toml` version (`scripts/check-release-version.sh`; a mismatch
    stops the run before any build), builds the three archives, computes
    `SHA256SUMS.txt`, and creates a draft release `v0.2.0` with the four
-   files and notes generated from the merged pull requests. Pre-release
+   files and notes generated from the commits since the previous tag
+   (`scripts/release-notes.sh`). Pre-release
    tags (with `-`) create a pre-release. If any platform fails, no release
    is created. Re-running the workflow replaces the files of the draft; once
    the release is published, a re-run fails instead of changing its files

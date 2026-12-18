@@ -23,9 +23,24 @@ fn update_card_follows_the_install_and_asks_before_closing_sessions(cx: &mut Tes
             page_url: "https://github.com/pearl-solutions/pearl-solutions-rdp-client/releases/tag/v9.0.0"
                 .into(),
             installable: true,
+            notes: vec![
+                ("9.0.0".into(), "Features\n- ui: something new".into()),
+                ("8.0.0".into(), "line\n".repeat(200)),
+            ],
         },
     );
     assert_eq!(phase(cx), Some(UpdatePhase::Offered));
+    // "What's new" lists the notes in a bounded section inside the card,
+    // above its buttons.
+    let card = cx.debug_bounds("update-card").expect("update card");
+    let notes = cx.debug_bounds("update-whats-new").expect("notes shown");
+    assert!(notes.size.height <= px(160.0), "{notes:?}");
+    assert!(
+        notes.top() >= card.top() && notes.bottom() <= card.bottom(),
+        "{notes:?} {card:?}"
+    );
+    let install = cx.debug_bounds("update-install").expect("install button");
+    assert!(notes.bottom() <= install.top(), "{notes:?} {install:?}");
 
     // "Install and restart": progress, then a failure keeps the offer with
     // the reason, and "Later" is refused while installing.

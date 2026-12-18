@@ -120,9 +120,10 @@ or cost decision from the owner first.
       pushed. Effort: medium.
 - [ ] **Pin build inputs**: an exact Rust version in `rust-toolchain.toml`
       and the FreeRDP version on macOS and Linux. Effort: low.
-- [ ] **Release notes from Conventional Commits** (and a `CHANGELOG.md`):
-      `--generate-notes` only lists merged pull requests, and most commits go
-      straight to `main`. Effort: low.
+- [x] **Release notes from Conventional Commits**: `scripts/release-notes.sh`
+      writes the draft's notes, and the update card shows them. A
+      `CHANGELOG.md` file is out of scope (the GitHub releases are the
+      changelog). Effort: low.
 - [ ] **Installable packages**: per-user Windows installer with a winget
       manifest, a `.deb` that depends on FreeRDP, FreeRDP bundled in the
       macOS app. Effort: high. *(decision)*

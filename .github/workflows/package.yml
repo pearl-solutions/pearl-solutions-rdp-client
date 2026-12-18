@@ -6,8 +6,9 @@ name: Package
 #   artifacts only; nothing is published.
 # * Push a `v*` tag (e.g. v0.2.0, matching the [workspace.package] version
 #   of Cargo.toml): the version is checked first, the three archives are
-#   built, then a *draft* GitHub release is created with the archives and
-#   their SHA-256 sums. A maintainer reviews and publishes the draft.
+#   built, then a *draft* GitHub release is created with the archives,
+#   their SHA-256 sums and notes from the commits since the previous tag
+#   (scripts/release-notes.sh). A maintainer reviews and publishes the draft.
 #   Pre-release tags (v0.2.0-rc.1) create a pre-release draft. A re-run
 #   replaces the files of the draft; a published release is never changed.
 #
@@ -154,6 +155,11 @@ jobs:
     permissions:
       contents: write
     steps:
+      # The whole history and its tags: the notes list the commits since
+      # the previous v* tag.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/download-artifact@v4
         with:
           path: dist
@@ -185,8 +191,11 @@ jobs:
             # keep the notes.
             gh release upload "$TAG" dist/* --clobber
           elif grep -q "release not found" view-error.txt; then
+            # Notes from the Conventional Commits since the previous tag.
+            bash scripts/release-notes.sh "$TAG" > "$RUNNER_TEMP/release-notes.md"
             gh release create "$TAG" dist/* --verify-tag --draft \
-              --title "Pearl Solutions Remote Client $TAG" --generate-notes "${prerelease[@]}"
+              --title "Pearl Solutions Remote Client $TAG" \
+              --notes-file "$RUNNER_TEMP/release-notes.md" "${prerelease[@]}"
           else
             # Any other error (API, network, rate limit): stop rather than
             # risk a second draft for the same tag.

@@ -122,11 +122,13 @@ impl RootView {
                     } else {
                         "Install and restart"
                     };
-                    actions = actions.child(button("update-install", label, true).on_click(cx.listener(
-                        move |this, _, _, cx| {
-                            this.state.update(cx, |s, cx| s.install_update(window, cx));
-                        },
-                    )));
+                    actions = actions.child(
+                        button("update-install", label, true)
+                            .debug_selector(|| "update-install".into())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.state.update(cx, |s, cx| s.install_update(window, cx));
+                            })),
+                    );
                 }
             }
             UpdatePhase::Installing { .. } => {}
@@ -154,6 +156,7 @@ impl RootView {
         Some(
             div()
                 .id("update-card")
+                .debug_selector(|| "update-card".into())
                 .occlude()
                 .flex()
                 .flex_col()
@@ -178,8 +181,47 @@ impl RootView {
                         .text_color(if failed { theme::danger() } else { theme::muted() })
                         .child(detail)
                 }))
+                .children((!offer.notes.is_empty()).then(|| whats_new(&offer.notes)))
                 .child(actions)
                 .into_any_element(),
         )
     }
+}
+
+/// "What's new": the notes of the versions an update brings, newest first,
+/// in a bounded scrolling list. Plain text from GitHub: nothing is a link.
+fn whats_new(notes: &[(String, String)]) -> AnyElement {
+    let mut list = div()
+        .id("update-whats-new")
+        .debug_selector(|| "update-whats-new".into())
+        .flex()
+        .flex_col()
+        .gap_0p5()
+        .max_h(px(160.0))
+        .overflow_y_scroll()
+        .text_xs()
+        .text_color(theme::muted());
+    for (version, text) in notes {
+        list = list.child(
+            div()
+                .flex_none()
+                .pt_1()
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .text_color(theme::text())
+                .child(format!("Version {version}")),
+        );
+        list = list.children(text.lines().map(|line| div().flex_none().child(line.to_owned())));
+    }
+    div()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .child(
+            div()
+                .text_xs()
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .child("What's new"),
+        )
+        .child(list)
+        .into_any_element()
 }

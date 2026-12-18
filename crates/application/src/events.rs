@@ -70,6 +70,10 @@ pub enum AppEvent {
         page_url: String,
         /// This copy can install it itself.
         installable: bool,
+        /// (version, notes) of the releases after the running version up
+        /// to this one, newest first: bounded plain text from GitHub, never
+        /// links. Empty when unavailable.
+        notes: Vec<(String, String)>,
     },
     /// Download progress of the update (throttled).
     UpdateProgress {

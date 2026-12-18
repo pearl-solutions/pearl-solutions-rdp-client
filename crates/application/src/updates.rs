@@ -93,6 +93,11 @@ impl UpdateService {
             version: release.version.to_string(),
             page_url: release.page_url.clone(),
             installable: self.installable(),
+            notes: release
+                .notes
+                .iter()
+                .map(|notes| (notes.version.to_string(), notes.text.clone()))
+                .collect(),
         };
         {
             let mut state = self.state();
