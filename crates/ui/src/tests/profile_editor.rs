@@ -78,6 +78,37 @@ fn connection_form_keys_save_and_close(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn tab_moves_between_the_fields_of_the_connection_form(cx: &mut TestAppContext) {
+    let (h, cx) = Harness::new(cx, "form-tab");
+    let root = h.root.clone();
+    root.update(cx, |root, cx| root.new_profile(Protocol::Ssh, None, cx));
+    cx.run_until_parked();
+    let editor = root.read_with(cx, |r, _| r.editor.clone()).expect("editor open");
+
+    // The name field has the focus; Tab goes to the host, Shift+Tab back.
+    cx.simulate_keystrokes("a tab b shift-tab c");
+    cx.run_until_parked();
+    let (name, host) = editor.read_with(cx, |e, cx| {
+        (
+            e.name.read(cx).text().to_owned(),
+            e.host.read(cx).text().to_owned(),
+        )
+    });
+    assert_eq!((name.as_str(), host.as_str()), ("ac", "b"));
+
+    // Shift+Tab on the first field wraps to the form's last field, never to
+    // the sidebar search behind the form.
+    cx.simulate_keystrokes("shift-tab");
+    cx.run_until_parked();
+    let inside = cx.update(|window, cx| {
+        let handle = editor.read(cx).focus_handle.clone();
+        handle.contains_focused(window, cx)
+    });
+    assert!(inside, "the focus stays inside the connection form");
+    h.shutdown();
+}
+
+#[gpui::test]
 fn ssh_agent_profile_shows_no_secret_field_and_saves_none(cx: &mut TestAppContext) {
     let (h, cx) = Harness::new(cx, "agent-editor");
     cx.simulate_resize(size(px(1200.0), px(1000.0)));

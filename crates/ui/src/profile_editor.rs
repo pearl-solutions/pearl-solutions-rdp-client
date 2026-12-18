@@ -156,7 +156,7 @@ pub struct ProfileEditor {
     pub(crate) args: Entity<TextInput>,
     pub(crate) working_dir: Entity<TextInput>,
     /// Receives Escape when no field has the focus.
-    focus_handle: FocusHandle,
+    pub(crate) focus_handle: FocusHandle,
     /// The name field takes the focus at the first render.
     focus_name: bool,
     /// Enter in any field saves the form.
@@ -655,6 +655,24 @@ impl ProfileEditor {
 }
 
 impl ProfileEditor {
+    /// Moves the focus to the next (or previous) field of the form, in the
+    /// order they are drawn, wrapping around. Fields of the window behind
+    /// the form (the sidebar search) are skipped.
+    fn cycle_field(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // Bounded: GPUI's tab order wraps, so the form is reached again.
+        for _ in 0..64 {
+            if forward {
+                window.focus_next();
+            } else {
+                window.focus_prev();
+            }
+            if self.focus_handle.contains_focused(window, cx) {
+                break;
+            }
+        }
+        cx.stop_propagation();
+    }
+
     /// Shell choice, custom command and terminal fields of a local
     /// terminal.
     fn render_local(&self, form: gpui::Div, cx: &mut Context<Self>) -> gpui::Div {
@@ -1210,6 +1228,14 @@ impl Render for ProfileEditor {
         div()
             .id("profile-editor")
             .track_focus(&self.focus_handle)
+            .on_action(cx.listener(|this, _: &crate::text_input::NextField, window, cx| {
+                this.cycle_field(true, window, cx)
+            }))
+            .on_action(
+                cx.listener(|this, _: &crate::text_input::PreviousField, window, cx| {
+                    this.cycle_field(false, window, cx)
+                }),
+            )
             // Escape closes the form (Enter in a field saves it).
             .on_key_down(cx.listener(|_, event: &KeyDownEvent, _, cx| {
                 if event.keystroke.key == "escape" {
