@@ -427,7 +427,15 @@ impl AppState {
             cx,
             async move { services.load().await },
             |state, result, cx| match result {
-                Ok(catalog) => {
+                Ok(mut catalog) => {
+                    // A load that raced with a connection may predate the
+                    // stored time of its use: keep the latest one seen.
+                    for profile in &mut catalog.profiles {
+                        if let Some(known) = state.catalog.profiles.iter().find(|p| p.id == profile.id) {
+                            profile.last_connected_at =
+                                profile.last_connected_at.max(known.last_connected_at);
+                        }
+                    }
                     // Forget collapsed groups that no longer exist.
                     let before = state.collapsed_groups.len();
                     state
