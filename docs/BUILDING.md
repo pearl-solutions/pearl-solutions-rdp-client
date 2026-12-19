@@ -296,6 +296,42 @@ The script starts Xvfb and a FreeRDP shadow server on `127.0.0.1` with a
 throw-away NLA account and runs `crates/rdp-engine/tests/shadow_e2e.rs`. Without
 the `RM_RDP_TEST_*` variables these tests are skipped.
 
+### Multi-session RDP measurements
+
+Run from the repository root with Python 3.9+ and the native RDP build
+dependencies installed. Each command runs 4, 8, 16 and 32 sessions in
+separate release-mode test processes. The default is 900 seconds per
+level. For a smoke test, replace 900 with 10. Append `--sessions 8` to
+run just one level.
+
+```bash
+# macOS or Linux, synthetic frame transport only, no server or network
+python3 scripts/rdp-soak.py frames 900
+
+# Linux, in addition to the shadow dependencies above
+sudo apt-get install -y x11-xserver-utils
+scripts/rdp-shadow-test.sh --soak 900
+```
+
+The manual **RDP soak** workflow runs the second workload on four
+independent Ubuntu runners. It does not publish artifacts.
+
+- **Frames** exercises the shared 1920×1080 BGRA buffer, dirty rectangles
+  (320×180, full refresh every twentieth copy) and coalescing signal with
+  one producer per session and a 50 ms delay between writes.
+- **Shadow** connects native FreeRDP clients to a single disposable
+  Xvfb desktop on loopback. The background changes twice a second. Each
+  session must receive pixels, keep updating and stop within the shared
+  30-second shutdown deadline. Only this test exercises RDP connections.
+- Both workloads rotate the active buffer with a 250 ms delay. The
+  95th percentile measures time to lock and copy a frame before GPU
+  upload. CPU is process CPU time divided by wall time (100% per core).
+  Peak RSS is in MiB. Both include client startup and shutdown and exclude
+  compilation and the server. Record OS, CPU, RAM, FreeRDP version for
+  shadow, session count, resolution and duration alongside the results.
+  These measurements do not cover GPUI rendering, WAN latency, or Windows
+  Server interoperability.
+
 ## Third-party patch
 
 `third_party/xattr` is a one-line patch of `xattr 0.2.3`, a transitive GPUI

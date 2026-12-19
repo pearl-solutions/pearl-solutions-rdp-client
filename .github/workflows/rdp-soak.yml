@@ -1,0 +1,30 @@
+name: RDP soak
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  shadow:
+    name: ${{ matrix.sessions }} sessions
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        sessions: [4, 8, 16, 32]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install test dependencies
+        run: >-
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends
+          pkg-config clang libclang-dev freerdp3-dev freerdp3-shadow-x11 winpr3-utils
+          xvfb x11-xserver-utils
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Measure 15 minutes on an isolated local display
+        run: |
+          nproc
+          free -m
+          scripts/rdp-shadow-test.sh --soak 900 --sessions ${{ matrix.sessions }}
