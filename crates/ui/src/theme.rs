@@ -43,6 +43,18 @@ pub fn muted() -> Rgba {
     rgb(0x8d9396)
 }
 
+/// Local profile markers. Keep them distinct from the session status dot.
+pub fn profile_color(color: domain::ProfileColor) -> Hsla {
+    use domain::ProfileColor::*;
+    hsla_from_u32(match color {
+        Red => 0xff9189,
+        Orange => 0xf1ba75,
+        Green => 0x82d999,
+        Blue => 0x89bfff,
+        Purple => 0xcaa7ff,
+    })
+}
+
 /// Accent: pearl mint (focus rings, active tab, selected options).
 pub fn accent() -> Rgba {
     rgb(0xa8ece1)

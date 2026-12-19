@@ -44,6 +44,8 @@ use crate::transfers::{MAX_QUEUED_TRANSFERS, NewTransfer, TransferInfo, Transfer
 use crate::trust::{PromptId, TrustDecision, TrustHandle, TrustService};
 use crate::updates::UpdateService;
 
+mod profile_details;
+
 /// Default terminal size before the view reports its real size.
 const INITIAL_COLS: u16 = 80;
 const INITIAL_ROWS: u16 = 24;
@@ -180,6 +182,8 @@ pub enum SecretUpdate {
 pub struct Catalog {
     /// Profiles sorted by name.
     pub profiles: Vec<ConnectionProfile>,
+    /// Local annotations, absent for profiles with default settings.
+    pub details: HashMap<ProfileId, domain::ProfileDetails>,
     /// Groups sorted by name.
     pub groups: Vec<ConnectionGroup>,
     /// Saved workspaces sorted by name.
@@ -554,6 +558,7 @@ impl Services {
         self.blocking(|store| {
             Ok(Catalog {
                 profiles: store.list_profiles()?,
+                details: store.list_profile_details()?,
                 groups: store.list_groups()?,
                 workspaces: store.list_workspaces()?,
             })
@@ -591,6 +596,23 @@ impl Services {
         secret: SecretUpdate,
         gateway_secret: SecretUpdate,
     ) -> Result<ConnectionProfile, AppError> {
+        self.save_profile_with_details(id, draft, secret, gateway_secret, None)
+            .await
+    }
+
+    /// Saves the profile and its local annotations in one database transaction.
+    /// Passing `None` preserves existing annotations.
+    pub async fn save_profile_with_details(
+        &self,
+        id: Option<ProfileId>,
+        draft: ProfileDraft,
+        secret: SecretUpdate,
+        gateway_secret: SecretUpdate,
+        details: Option<domain::ProfileDetails>,
+    ) -> Result<ConnectionProfile, AppError> {
+        if let Some(details) = &details {
+            details.validate()?;
+        }
         let now = OffsetDateTime::now_utc();
         let (mut profile, had_gateway_secret) = match id {
             Some(id) => {
@@ -633,7 +655,8 @@ impl Services {
             self.credentials(move |c| c.delete(gateway_key)).await?;
         }
         let saved = profile.clone();
-        self.blocking(move |store| store.upsert_profile(&saved)).await?;
+        self.blocking(move |store| store.upsert_profile_with_details(&saved, details.as_ref()))
+            .await?;
         info!(profile = %profile.id, "profile saved");
         Ok(profile)
     }
@@ -686,24 +709,14 @@ impl Services {
     /// not affected. Fails with [`AppError::NotFound`] for an unknown
     /// profile or group.
     pub async fn move_profile_to_group(&self, id: ProfileId, group: Option<GroupId>) -> Result<(), AppError> {
-        let mut profile = self.profile(id).await?;
-        if profile.group_id == group {
-            return Ok(());
-        }
-        profile.group_id = group;
-        profile.updated_at = OffsetDateTime::now_utc();
-        let moved = self
-            .blocking(move |store| {
-                if let Some(group) = group
-                    && !store.list_groups()?.iter().any(|g| g.id == group)
-                {
-                    return Ok(false);
-                }
-                store.upsert_profile(&profile)?;
-                Ok(true)
-            })
-            .await?;
-        if moved { Ok(()) } else { Err(AppError::NotFound) }
+        self.edit_profiles(
+            vec![id],
+            domain::ProfileBatchEdit {
+                group_id: Some(group),
+                ..Default::default()
+            },
+        )
+        .await
     }
 
     // ----- connections ----------------------------------------------------

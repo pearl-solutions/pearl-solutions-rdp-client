@@ -4,6 +4,70 @@
 use super::*;
 
 #[gpui::test]
+fn local_profile_details_are_editable_and_stay_with_the_original(cx: &mut TestAppContext) {
+    use domain::{ProfileColor, ProfileDetails};
+
+    let (h, cx) = Harness::new(cx, "profile-details");
+    cx.simulate_resize(size(px(1200.0), px(1000.0)));
+    let profile = h.add_profile(cx, "One", "one.example.test", &["lab"], None);
+    let open = |cx: &mut VisualTestContext| {
+        h.root.update(cx, |r, cx| r.edit_profile(profile.clone(), cx));
+        cx.run_until_parked();
+        h.root
+            .read_with(cx, |r, _| r.editor.clone())
+            .expect("editor open")
+    };
+    let editor = open(cx);
+    click_inside(cx, "profile-favorite");
+    click_inside(cx, "profile-color-blue");
+    editor.update(cx, |e, cx| {
+        e.notes.update(cx, |i, cx| {
+            i.set_text("x".repeat(domain::MAX_PROFILE_NOTES_CHARS + 1), cx)
+        });
+        e.save(cx);
+        assert!(e.error.is_some());
+        e.notes.update(cx, |i, cx| i.set_text("Local reminder", cx));
+        e.save(cx);
+    });
+    let expected = ProfileDetails {
+        favorite: true,
+        color: Some(ProfileColor::Blue),
+        notes: "Local reminder".into(),
+    };
+    wait_until(cx, "local details saved", |cx| {
+        h.state
+            .read_with(cx, |s, _| s.catalog.details.get(&profile.id) == Some(&expected))
+    });
+    h.root
+        .update(cx, |r, cx| r.duplicate_profile(profile.clone(), cx));
+    wait_until(cx, "duplicate saved", |cx| {
+        h.state.read_with(cx, |s, _| s.catalog.profiles.len() == 2)
+    });
+    h.state.read_with(cx, |s, _| {
+        assert_eq!(s.catalog.details.len(), 1);
+        assert!(s.catalog.profiles.iter().all(|p| p.tags == ["lab"]));
+        let json =
+            application::import_export::export(&s.catalog.profiles, &s.catalog.groups).expect("export");
+        assert!(!json.contains("Local reminder"));
+    });
+    let editor = open(cx);
+    assert_eq!(
+        editor.read_with(cx, |e, cx| e.notes.read(cx).text().to_owned()),
+        expected.notes
+    );
+    click_inside(cx, "profile-favorite");
+    click_inside(cx, "profile-color-none");
+    editor.update(cx, |e, cx| {
+        e.notes.update(cx, |i, cx| i.clear(cx));
+        e.save(cx);
+    });
+    wait_until(cx, "all details cleared", |cx| {
+        h.state.read_with(cx, |s, _| s.catalog.details.is_empty())
+    });
+    h.shutdown();
+}
+
+#[gpui::test]
 fn connection_form_opens_in_front_and_notices_float(cx: &mut TestAppContext) {
     let (h, cx) = Harness::new(cx, "form-overlay");
     let profile = h.create_ssh_profile(cx, "saved-test-secret");

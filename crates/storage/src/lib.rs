@@ -6,13 +6,14 @@
 //! * The schema is versioned (`schema_migrations`). Migrations run in a
 //!   transaction with foreign keys off and checked before commit; a
 //!   database created by a newer version is refused instead of being
-//!   modified. Schema 3 (FTP, ADR 0022) is refused by earlier versions.
+//!   modified. Schema 5 adds local profile details (ADR 0027).
 //! * The API is synchronous. Callers must not use it on the UI thread
 //!   (the application layer runs it on Tokio's blocking pool).
 //! * Rows are validated when loaded; invalid rows are skipped and logged
 //!   rather than crashing the application.
 
 mod migrations;
+mod profile_details;
 
 use std::path::Path;
 
@@ -47,6 +48,9 @@ pub enum StorageError {
     /// The profile or group does not pass validation.
     #[error("invalid data: {0}")]
     Invalid(#[from] domain::ValidationError),
+    /// Corrupt local annotations must not be overwritten by a batch edit.
+    #[error("the saved connection details are invalid")]
+    InvalidDetails,
     /// Referenced row does not exist.
     #[error("not found")]
     NotFound,
@@ -186,7 +190,7 @@ impl Store {
         let mut profiles = Vec::new();
         for row in rows {
             let raw = row?;
-            match self.raw_to_profile(raw) {
+            match Self::raw_to_profile(&self.conn, raw) {
                 Some(profile) => profiles.push(profile),
                 None => warn!("skipping invalid profile row"),
             }
@@ -196,8 +200,11 @@ impl Store {
 
     /// One profile.
     pub fn get_profile(&self, id: ProfileId) -> Result<Option<ConnectionProfile>> {
-        let raw = self
-            .conn
+        Self::read_profile(&self.conn, id)
+    }
+
+    fn read_profile(conn: &Connection, id: ProfileId) -> Result<Option<ConnectionProfile>> {
+        let raw = conn
             .query_row(
                 "SELECT id, name, protocol, host, port, username, group_id, options_version,
                         options_json, has_saved_secret, created_at, updated_at, last_connected_at
@@ -206,20 +213,18 @@ impl Store {
                 row_to_raw,
             )
             .optional()?;
-        Ok(raw.and_then(|raw| self.raw_to_profile(raw)))
+        Ok(raw.and_then(|raw| Self::raw_to_profile(conn, raw)))
     }
 
-    fn tags_of(&self, id: &str) -> Result<Vec<String>> {
-        let mut stmt = self
-            .conn
-            .prepare("SELECT tag FROM profile_tags WHERE profile_id = ?1 ORDER BY tag")?;
+    fn tags_of(conn: &Connection, id: &str) -> Result<Vec<String>> {
+        let mut stmt = conn.prepare("SELECT tag FROM profile_tags WHERE profile_id = ?1 ORDER BY tag")?;
         let tags = stmt
             .query_map(params![id], |row| row.get::<_, String>(0))?
             .collect::<std::result::Result<Vec<_>, _>>()?;
         Ok(tags)
     }
 
-    fn raw_to_profile(&self, raw: RawProfile) -> Option<ConnectionProfile> {
+    fn raw_to_profile(conn: &Connection, raw: RawProfile) -> Option<ConnectionProfile> {
         let id: ProfileId = raw.id.parse().ok()?;
         let protocol = Protocol::parse(&raw.protocol)?;
         let options = migrations::decode_options(raw.options_version, &raw.options_json)?;
@@ -230,7 +235,7 @@ impl Store {
             Some(g) => Some(g.parse::<GroupId>().ok()?),
             None => None,
         };
-        let tags = self.tags_of(&raw.id).ok()?;
+        let tags = Self::tags_of(conn, &raw.id).ok()?;
         let profile = ConnectionProfile {
             id,
             name: raw.name,
@@ -251,10 +256,13 @@ impl Store {
 
     /// Inserts or updates a profile (validated first).
     pub fn upsert_profile(&mut self, profile: &ConnectionProfile) -> Result<()> {
+        self.upsert_profile_with_details(profile, None)
+    }
+
+    fn write_profile(tx: &rusqlite::Transaction<'_>, profile: &ConnectionProfile) -> Result<()> {
         profile.validate()?;
         let options_json = serde_json::to_string(&profile.options)?;
         let id = profile.id.to_string();
-        let tx = self.conn.transaction()?;
         tx.execute(
             "INSERT INTO connection_profiles (id, name, protocol, host, port, username, group_id,
                  options_version, options_json, has_saved_secret, created_at, updated_at,
@@ -289,7 +297,6 @@ impl Store {
                 params![id, tag],
             )?;
         }
-        tx.commit()?;
         Ok(())
     }
 

@@ -150,6 +150,17 @@ fn sidebar_sections(catalog: &Catalog, query: Option<&str>) -> (Vec<Section>, bo
     (sections, has_groups)
 }
 
+/// Pinned copies stay visible even when the parent group is collapsed.
+fn favorite_profiles(catalog: &Catalog, query: Option<&str>) -> Vec<ConnectionProfile> {
+    catalog
+        .profiles
+        .iter()
+        .filter(|p| catalog.details.get(&p.id).is_some_and(|d| d.favorite))
+        .filter(|p| query.is_none_or(|q| profile_matches(p, q)))
+        .cloned()
+        .collect()
+}
+
 /// The connections used last, newest first. None while searching, nor
 /// when the whole list is not longer than this one (it would repeat it).
 fn recent_profiles(catalog: &Catalog, query: Option<&str>) -> Vec<ConnectionProfile> {
@@ -159,7 +170,7 @@ fn recent_profiles(catalog: &Catalog, query: Option<&str>) -> Vec<ConnectionProf
     let mut recent: Vec<&ConnectionProfile> = catalog
         .profiles
         .iter()
-        .filter(|p| p.last_connected_at.is_some())
+        .filter(|p| p.last_connected_at.is_some() && !catalog.details.get(&p.id).is_some_and(|d| d.favorite))
         .collect();
     recent.sort_by_key(|p| std::cmp::Reverse(p.last_connected_at));
     recent.into_iter().take(RECENT_COUNT).cloned().collect()
@@ -210,12 +221,13 @@ impl RootView {
     }
 
     /// Connections the arrow keys move through, in display order: the
-    /// recent ones, then those of the expanded sections.
+    /// favorites, recent connections, then the expanded sections.
     pub(crate) fn launcher_profiles(&self, cx: &App) -> Vec<ConnectionProfile> {
         let query = self.search_query(cx);
         let state = self.state.read(cx);
         let (sections, has_groups) = sidebar_sections(&state.catalog, query.as_deref());
-        let mut profiles = recent_profiles(&state.catalog, query.as_deref());
+        let mut profiles = favorite_profiles(&state.catalog, query.as_deref());
+        profiles.extend(recent_profiles(&state.catalog, query.as_deref()));
         for section in sections {
             let group = section.group.as_ref().map(|g| g.id);
             if !has_groups || query.is_some() || !state.is_group_collapsed(group) {
@@ -315,6 +327,7 @@ impl RootView {
         let version = state.build.version;
         let has_profiles = !state.catalog.profiles.is_empty();
         let (sections, has_groups) = sidebar_sections(&state.catalog, query.as_deref());
+        let favorites = favorite_profiles(&state.catalog, query.as_deref());
         let recent = recent_profiles(&state.catalog, query.as_deref());
         let selected = self.launcher_index(cx);
         let no_match = query.is_some() && sections.is_empty();
@@ -393,16 +406,22 @@ impl RootView {
         let searching = query.is_some();
         // Position of the next row in the launcher order.
         let mut position = 0;
-        if !recent.is_empty() {
+        for (label, prefix, id, profiles) in [
+            ("FAVORITES", "favorite", "favorite-connections", favorites),
+            ("RECENT", "recent", "recent-connections", recent),
+        ] {
+            if profiles.is_empty() {
+                continue;
+            }
             let mut rows = div()
-                .id("recent-connections")
+                .id(id)
                 .flex()
                 .flex_col()
                 .gap(px(1.0))
                 .pb_1()
-                .child(section_label("RECENT"));
-            for profile in &recent {
-                let row = self.render_profile_row(profile, 0.0, true, selected == Some(position), cx);
+                .child(section_label(label));
+            for profile in &profiles {
+                let row = self.render_profile_row(profile, 0.0, prefix, selected == Some(position), cx);
                 rows = rows.child(row);
                 position += 1;
             }
@@ -420,7 +439,8 @@ impl RootView {
                 }
             } else {
                 for profile in section.profiles {
-                    let row = self.render_profile_row(&profile, 0.0, false, selected == Some(position), cx);
+                    let row =
+                        self.render_profile_row(&profile, 0.0, "profile", selected == Some(position), cx);
                     list = list.child(row);
                     position += 1;
                 }
@@ -765,7 +785,7 @@ impl RootView {
                 let row = self.render_profile_row(
                     profile,
                     NESTED_INDENT - 8.0,
-                    false,
+                    "profile",
                     selected == Some(position),
                     cx,
                 );
@@ -776,13 +796,13 @@ impl RootView {
         column.into_any_element()
     }
 
-    /// A connection row. `recent`: a copy shown in the recent list;
+    /// A connection row. Each section uses a distinct ID prefix.
     /// `selected`: picked with the arrow keys of the search field.
     fn render_profile_row(
         &self,
         profile: &ConnectionProfile,
         indent: f32,
-        recent: bool,
+        prefix: &'static str,
         selected: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -790,7 +810,7 @@ impl RootView {
         let session = state.profile_session(profile.id);
         let shown_here = session.is_some_and(|s| state.active_session(self.window_id) == Some(s.snapshot.id));
         let id = profile.id;
-        let prefix = if recent { "recent" } else { "profile" };
+        let details = state.catalog.details.get(&id);
         let hover_group = SharedString::from(format!("{prefix}-row-{id}"));
         let edit_profile = profile.clone();
         let click_profile = profile.clone();
@@ -838,9 +858,18 @@ impl RootView {
                     .child(
                         div()
                             .text_sm()
-                            .text_color(theme::text())
+                            .text_color(
+                                details
+                                    .and_then(|d| d.color)
+                                    .map(theme::profile_color)
+                                    .unwrap_or_else(|| theme::text().into()),
+                            )
                             .truncate()
-                            .child(profile.name.clone()),
+                            .child(if details.is_some_and(|d| d.favorite) {
+                                format!("★ {}", profile.name)
+                            } else {
+                                profile.name.clone()
+                            }),
                     )
                     .child(match session {
                         Some(info) => div()
@@ -858,6 +887,16 @@ impl RootView {
                             .text_color(theme::muted())
                             .truncate()
                             .child(profile_detail(profile)),
+                    })
+                    .when(!profile.tags.is_empty(), |row| {
+                        row.child(
+                            div()
+                                .debug_selector(move || format!("{prefix}-tags"))
+                                .text_xs()
+                                .text_color(theme::muted())
+                                .truncate()
+                                .child(format!("#{}", profile.tags.join("  #"))),
+                        )
                     }),
             )
             .child(

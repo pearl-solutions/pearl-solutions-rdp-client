@@ -7,6 +7,8 @@ use domain::{
 
 use super::*;
 
+mod profile_details;
+
 fn ssh_profile(name: &str) -> ConnectionProfile {
     ProfileDraft {
         name: name.into(),
@@ -288,16 +290,8 @@ fn v1_database_is_upgraded_to_v2_without_losing_profiles() {
     let path = dir.path().join("db.sqlite");
     let profile = ssh_profile("Kept");
     {
-        let mut store = Store::open(&path).expect("open");
+        let mut store = open_at(&path, 1);
         store.upsert_profile(&profile).expect("insert");
-        store
-            .conn
-            .execute_batch(
-                "DROP TABLE saved_workspace_entries;
-                 DROP TABLE saved_workspaces;
-                 DELETE FROM schema_migrations WHERE version > 1;",
-            )
-            .expect("downgrade to v1");
         assert_eq!(store.schema_version().expect("version"), 1);
     }
     let mut store = Store::open(&path).expect("reopen");
@@ -779,7 +773,7 @@ fn v3_database_is_upgraded_to_v4_without_losing_data() {
     }
 
     let mut store = Store::open(&path).expect("upgrade");
-    assert_eq!(store.schema_version().expect("version"), 4);
+    assert_eq!(store.schema_version().expect("version"), CURRENT_SCHEMA_VERSION);
     assert!(!foreign_key_violations(&store));
 
     let mut expected = vec![ssh.clone(), ftp.clone()];

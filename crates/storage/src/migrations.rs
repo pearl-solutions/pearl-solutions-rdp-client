@@ -8,7 +8,7 @@ use time::format_description::well_known::Rfc3339;
 use crate::{Result, StorageError};
 
 /// Schema version written by this build.
-pub const CURRENT_SCHEMA_VERSION: i64 = 4;
+pub const CURRENT_SCHEMA_VERSION: i64 = 5;
 
 /// Ordered migrations; index `i` upgrades the schema to version `i + 1`.
 ///
@@ -168,6 +168,16 @@ pub(crate) const MIGRATIONS: &[&str] = &[
     DROP TABLE connection_profiles;
     ALTER TABLE connection_profiles_v4 RENAME TO connection_profiles;
     CREATE INDEX connection_profiles_group ON connection_profiles(group_id);
+    ",
+    // Version 5: profile annotations stay local (ADR 0027). Missing rows
+    // mean no details, including for all profiles created before this migration.
+    r"
+    CREATE TABLE profile_details (
+        profile_id TEXT PRIMARY KEY NOT NULL REFERENCES connection_profiles(id) ON DELETE CASCADE,
+        favorite   INTEGER NOT NULL CHECK (favorite IN (0, 1)),
+        color      TEXT CHECK (color IN ('red', 'orange', 'green', 'blue', 'purple')),
+        notes      TEXT NOT NULL CHECK (length(notes) <= 512)
+    );
     ",
 ];
 

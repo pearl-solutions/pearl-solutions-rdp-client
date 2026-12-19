@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 
 use crate::ids::{GroupId, ProfileId};
+use crate::profile_details::{MAX_PROFILE_BATCH, MAX_PROFILE_NOTES_CHARS};
 
 /// Maximum length of a profile or group name, in characters.
 pub const MAX_NAME_CHARS: usize = 128;
@@ -650,6 +651,18 @@ impl ProfileDraft {
 /// contain the rejected value.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ValidationError {
+    /// Local profile notes must fit the single-line editor.
+    #[error("notes must contain at most {MAX_PROFILE_NOTES_CHARS} printable characters")]
+    InvalidNotes,
+    /// A bulk edit needs a bounded selection without duplicates.
+    #[error("select 1 to {MAX_PROFILE_BATCH} distinct connections")]
+    InvalidProfileSelection,
+    /// No settings were selected for a bulk edit.
+    #[error("choose at least one setting to change")]
+    EmptyProfileEdit,
+    /// A desktop size cannot be applied to non-RDP profiles.
+    #[error("select only RDP connections to change the desktop size")]
+    NonRdpSelection,
     /// Name empty, too long or containing control characters.
     #[error("the name must contain 1 to {MAX_NAME_CHARS} printable characters")]
     InvalidName,

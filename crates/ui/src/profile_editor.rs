@@ -5,8 +5,8 @@ use std::path::PathBuf;
 use application::{DetectedShell, SecretUpdate};
 use domain::{
     ConnectionGroup, ConnectionOptions, ConnectionProfile, FtpOptions, FtpSecurity, GroupId, LocalShell,
-    LocalTerminalOptions, ProfileDraft, ProfileId, Protocol, RdpGateway, RdpOptions, RdpSecurityMode,
-    SecretString, SshAuthMethod, SshOptions,
+    LocalTerminalOptions, ProfileColor, ProfileDetails, ProfileDraft, ProfileId, Protocol, RdpGateway,
+    RdpOptions, RdpSecurityMode, SecretString, SshAuthMethod, SshOptions,
 };
 use gpui::{
     App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, KeyDownEvent,
@@ -16,7 +16,7 @@ use gpui::{
 use crate::state::{AppState, NoticeLevel, spawn_then};
 use crate::text_input::{Submitted, TextInput};
 use crate::theme;
-use crate::widgets::{button, checkbox, chip, danger_button, field};
+use crate::widgets::{button, checkbox, chip, danger_button, field, tooltip};
 
 /// Events emitted by the editor.
 pub enum EditorEvent {
@@ -130,6 +130,9 @@ pub struct ProfileEditor {
     pub(crate) username: Entity<TextInput>,
     group: Entity<TextInput>,
     tags: Entity<TextInput>,
+    favorite: bool,
+    color: Option<ProfileColor>,
+    pub(crate) notes: Entity<TextInput>,
     pub(crate) secret: Entity<TextInput>,
     key_path: Entity<TextInput>,
     term: Entity<TextInput>,
@@ -197,6 +200,11 @@ impl ProfileEditor {
         cx: &mut Context<Self>,
     ) -> Self {
         let protocol = draft.options.protocol();
+        let details = editing
+            .as_ref()
+            .and_then(|profile| state.read(cx).catalog.details.get(&profile.id))
+            .cloned()
+            .unwrap_or_default();
         let group_name = draft
             .group_id
             .and_then(|id| state.read(cx).catalog.groups.iter().find(|g| g.id == id))
@@ -234,6 +242,13 @@ impl ProfileEditor {
             username: input(cx, "User name", draft.username.clone()),
             group: input(cx, "Group (optional)", group_name),
             tags: input(cx, "Tags, comma separated", draft.tags.join(", ")),
+            favorite: details.favorite,
+            color: details.color,
+            notes: input(
+                cx,
+                "Optional. Keep passwords and other secrets out of notes.",
+                details.notes,
+            ),
             secret: cx.new(|cx| TextInput::new(cx, "Leave empty to keep / not save").masked()),
             key_path: input(cx, "/home/me/.ssh/id_ed25519", key_path),
             term: input(cx, "TERM", ssh.term.clone()),
@@ -322,6 +337,7 @@ impl ProfileEditor {
             &editor.username,
             &editor.group,
             &editor.tags,
+            &editor.notes,
             &editor.secret,
             &editor.key_path,
             &editor.term,
@@ -490,6 +506,16 @@ impl ProfileEditor {
         if self.saving {
             return;
         }
+        let details = ProfileDetails {
+            favorite: self.favorite,
+            color: self.color,
+            notes: self.text(&self.notes, cx),
+        };
+        if let Err(error) = details.validate() {
+            self.error = Some(error.to_string());
+            cx.notify();
+            return;
+        }
         let group_name = self.text(&self.group, cx);
         let existing_group = self
             .state
@@ -575,7 +601,7 @@ impl ProfileEditor {
                         services.save_group(group).await?;
                     }
                     services
-                        .save_profile_with_gateway(id, draft, secret, gateway_secret)
+                        .save_profile_with_details(id, draft, secret, gateway_secret, Some(details))
                         .await
                 },
                 move |state, result, cx| {
@@ -655,6 +681,73 @@ impl ProfileEditor {
 }
 
 impl ProfileEditor {
+    /// Local annotations are independent of the selected protocol.
+    fn render_details(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let mut colors = div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .child(div().mr_1().text_xs().text_color(theme::muted()).child("Color"));
+        for color in std::iter::once(None).chain(ProfileColor::ALL.map(Some)) {
+            let label = color.map_or("none", ProfileColor::as_str);
+            let selected = self.color == color;
+            colors = colors.child(
+                div()
+                    .id(SharedString::from(format!("profile-color-{label}")))
+                    .debug_selector(move || format!("profile-color-{label}"))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .w(px(26.0))
+                    .h(px(26.0))
+                    .rounded_full()
+                    .border_1()
+                    .border_color(if selected { theme::text() } else { theme::border() })
+                    .cursor_pointer()
+                    .hover(|s| s.bg(theme::surface_hover()))
+                    .tooltip(tooltip(if color.is_some() { label } else { "Clear color" }))
+                    .child(match color {
+                        Some(value) => div()
+                            .rounded_full()
+                            .w(px(16.0))
+                            .h(px(16.0))
+                            .bg(theme::profile_color(value)),
+                        None => div().text_sm().text_color(theme::muted()).child("×"),
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.color = color;
+                        cx.notify();
+                    })),
+            );
+        }
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                row()
+                    .items_center()
+                    .justify_between()
+                    .flex_wrap()
+                    .child(
+                        checkbox("profile-favorite", "Favorite", self.favorite)
+                            .debug_selector(|| "profile-favorite".into())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.favorite = !this.favorite;
+                                cx.notify();
+                            })),
+                    )
+                    .child(colors),
+            )
+            .child(field(
+                format!(
+                    "Local notes (plain text, up to {} characters, never exported)",
+                    domain::MAX_PROFILE_NOTES_CHARS
+                ),
+                self.notes.clone(),
+            ))
+    }
+
     /// Moves the focus to the next (or previous) field of the form, in the
     /// order they are drawn, wrapping around. Fields of the window behind
     /// the form (the sidebar search) are skipped.
@@ -874,11 +967,13 @@ impl Render for ProfileEditor {
                 )
                 .child(field("User name", self.username.clone()));
         }
-        form = form.child(
-            row()
-                .child(div().flex_1().child(field("Group", self.group.clone())))
-                .child(div().flex_1().child(field("Tags", self.tags.clone()))),
-        );
+        form = form
+            .child(
+                row()
+                    .child(div().flex_1().child(field("Group", self.group.clone())))
+                    .child(div().flex_1().child(field("Tags", self.tags.clone()))),
+            )
+            .child(self.render_details(cx));
 
         match self.protocol {
             Protocol::Ssh => {
