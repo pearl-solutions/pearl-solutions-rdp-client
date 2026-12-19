@@ -2,17 +2,17 @@
 
 use gpui::{AnyElement, Context, SharedString, div, prelude::*, px};
 
-use super::RootView;
+use super::{RootView, dashboard::retry_label};
 use crate::state::{NoticeLevel, UpdatePhase};
 use crate::theme;
-use crate::widgets::button;
+use crate::widgets::{button, small_button};
 
 impl RootView {
     pub(super) fn render_notices(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let update = self.render_update(cx);
         let state = self.state.read(cx);
         let transfers: Vec<_> = state.transfers.values().cloned().collect();
         let notices = state.notices.clone();
-        let update = self.render_update(cx);
         if transfers.is_empty() && notices.is_empty() && update.is_none() {
             return None;
         }
@@ -44,6 +44,19 @@ impl RootView {
         }
         for notice in notices {
             let id = notice.id;
+            let lost = notice.lost_session.and_then(|session| state.session(session));
+            let retry = lost.and_then(|info| {
+                let session = info.snapshot.id;
+                retry_label(state, session).map(|label| (session, label))
+            });
+            let message = div()
+                .flex_1()
+                .min_w(px(0.0))
+                .text_center()
+                .child(notice.text)
+                .when_some(lost, |message, info| {
+                    message.child(div().text_xs().truncate().child(info.snapshot.title.clone()))
+                });
             let (bg, edge) = match notice.level {
                 NoticeLevel::Info => (theme::surface(), theme::border()),
                 NoticeLevel::Error => (theme::danger_soft(), theme::danger()),
@@ -68,7 +81,16 @@ impl RootView {
                     .border_color(edge)
                     .text_sm()
                     .text_color(theme::text())
-                    .child(div().flex_1().min_w(px(0.0)).text_center().child(notice.text))
+                    .child(message)
+                    .when_some(retry, |row, (session, label)| {
+                        row.child(
+                            small_button(("notice-retry", id), label)
+                                .debug_selector(|| "notice-retry".into())
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.reconnect_session(session, cx);
+                                })),
+                        )
+                    })
                     .child(
                         div()
                             .id(SharedString::from(format!("notice-close-{id}")))

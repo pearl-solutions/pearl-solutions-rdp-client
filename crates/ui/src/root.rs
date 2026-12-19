@@ -9,6 +9,7 @@
 mod about;
 mod bulk_import;
 mod credentials;
+mod dashboard;
 mod dialogs;
 mod notices;
 mod profile_menu;
@@ -43,6 +44,9 @@ use crate::text_input::{Submitted, TextInput};
 use crate::theme;
 
 pub(crate) enum Dialog {
+    Dashboard {
+        attention_only: bool,
+    },
     BulkImport(Box<bulk_import::BulkImport>),
     Credentials {
         profile: Box<ConnectionProfile>,

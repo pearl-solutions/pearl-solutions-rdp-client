@@ -125,6 +125,8 @@ pub struct Notice {
     pub level: NoticeLevel,
     /// Text (never contains secrets).
     pub text: String,
+    /// Connection-loss action, valid only until the next status change.
+    pub lost_session: Option<SessionId>,
 }
 
 /// A session known to the UI.
@@ -136,6 +138,8 @@ pub struct SessionInfo {
     pub remote_title: Option<String>,
     /// One unread terminal bell, regardless of how often the bell rang.
     pub bell_pending: bool,
+    /// Lost after connecting, independently of whether the notice was dismissed.
+    pub connection_lost: bool,
     /// Opened from a plain FTP profile. Decided when the session opens:
     /// later edits or the deletion of the profile do not change how the
     /// running session connects.
@@ -143,6 +147,23 @@ pub struct SessionInfo {
 }
 
 impl SessionInfo {
+    /// Explicit disconnects and normal local terminal exits stay in All.
+    pub fn needs_attention(&self) -> bool {
+        self.connection_lost || self.bell_pending || matches!(self.snapshot.status, SessionStatus::Failed(_))
+    }
+
+    /// Distinguish a file explorer from the shell of the same profile.
+    pub fn protocol_label(&self) -> &'static str {
+        match self.snapshot.protocol {
+            Protocol::Ssh if self.snapshot.kind == SessionKind::Files => "SFTP",
+            Protocol::Ssh => "SSH",
+            Protocol::Ftp if self.plain_ftp => "FTP",
+            Protocol::Ftp => "FTPS",
+            Protocol::Rdp => "RDP",
+            Protocol::Local => "Local",
+        }
+    }
+
     /// Label for tabs.
     pub fn label(&self) -> String {
         match &self.remote_title {
@@ -395,12 +416,23 @@ impl AppState {
 
     /// Adds a notice.
     pub fn notify_user(&mut self, level: NoticeLevel, text: impl Into<String>, cx: &mut Context<Self>) {
+        self.push_notice(level, text.into(), None, cx);
+    }
+
+    fn push_notice(
+        &mut self,
+        level: NoticeLevel,
+        text: String,
+        lost_session: Option<SessionId>,
+        cx: &mut Context<Self>,
+    ) {
         let id = self.next_notice;
         self.next_notice += 1;
         self.notices.push(Notice {
             id,
             level,
-            text: text.into(),
+            text,
+            lost_session,
         });
         if self.notices.len() > MAX_NOTICES {
             self.notices.remove(0);
@@ -597,12 +629,14 @@ impl AppState {
                         snapshot,
                         remote_title: None,
                         bell_pending: false,
+                        connection_lost: false,
                         plain_ftp,
                     });
                 }
                 self.workspace.ensure_known(id);
             }
             SessionEvent::StatusChanged { id, status } => {
+                self.notices.retain(|n| n.lost_session != Some(id));
                 if !status.is_active() {
                     self.drop_prompts_of(id);
                 }
@@ -610,6 +644,10 @@ impl AppState {
                 let check_credentials =
                     matches!(&status, SessionStatus::Failed(f) if CredentialRetry::may_fix(f.kind));
                 if let Some(info) = self.sessions.iter_mut().find(|s| s.snapshot.id == id) {
+                    info.connection_lost = false;
+                    if !status.is_active() {
+                        info.bell_pending = false;
+                    }
                     info.snapshot.status = status;
                 }
                 if let Some(snapshot) = self.services.sessions().snapshot(id)
@@ -631,6 +669,18 @@ impl AppState {
                     self.check_credentials(id, cx);
                 }
                 self.refresh_view(id, cx);
+            }
+            SessionEvent::ConnectionLost { id } => {
+                if let Some(info) = self.sessions.iter_mut().find(|s| s.snapshot.id == id)
+                    && info.snapshot.protocol != Protocol::Local
+                    && info.snapshot.status.can_reconnect()
+                    && !info.connection_lost
+                {
+                    info.connection_lost = true;
+                    let text = format!("{} connection ended", info.protocol_label());
+                    self.push_notice(NoticeLevel::Error, text, Some(id), cx);
+                }
+                return;
             }
             SessionEvent::OutputReady { id } => {
                 // Hidden sessions keep running; only visible views redraw.
@@ -657,6 +707,7 @@ impl AppState {
                 info.bell_pending = true;
             }
             SessionEvent::Removed { id } => {
+                self.notices.retain(|n| n.lost_session != Some(id));
                 self.drop_prompts_of(id);
                 self.credential_checks.remove(&id);
                 self.sessions.retain(|s| s.snapshot.id != id);

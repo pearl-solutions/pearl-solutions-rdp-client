@@ -554,13 +554,21 @@ impl RootView {
                             })),
                     )
                     .child(
-                        div().flex().flex_row().gap_1().child(
-                            small_button("known-hosts", "Trusted hosts")
-                                .flex_1()
-                                .on_click(cx.listener(|this, _, _, cx| {
+                        div()
+                            .flex()
+                            .flex_row()
+                            .gap_1()
+                            .child(
+                                small_button("dashboard", "Dashboard")
+                                    .flex_1()
+                                    .debug_selector(|| "dashboard-button".into())
+                                    .on_click(cx.listener(|this, _, _, cx| this.open_dashboard(cx))),
+                            )
+                            .child(small_button("known-hosts", "Trusted hosts").flex_1().on_click(
+                                cx.listener(|this, _, _, cx| {
                                     this.open_known_hosts(cx);
-                                })),
-                        ),
+                                }),
+                            )),
                     ),
             )
             .child(self.render_workspaces(cx))

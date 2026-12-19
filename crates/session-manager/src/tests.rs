@@ -316,6 +316,12 @@ async fn remote_close_disconnects_and_explicit_reconnect_works() {
         .send(id, EngineCommand::TerminalInput(b"exit".to_vec()))
         .expect("send");
     h.wait_status(id, |s| *s == SessionStatus::Disconnected).await;
+    assert_eq!(
+        tokio::time::timeout(WAIT, h.events.recv())
+            .await
+            .expect("loss event"),
+        Some(SessionEvent::ConnectionLost { id })
+    );
     // No automatic reconnection.
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(factory.stats.created.load(Ordering::SeqCst), 1);
@@ -344,6 +350,17 @@ async fn explicit_disconnect_keeps_the_session() {
     assert_eq!(
         h.manager.disconnect(id),
         Err(ManagerError::InvalidState("disconnected"))
+    );
+    h.manager.close(id).expect("close");
+    // Closing serves as a barrier. A loss event would have arrived first.
+    assert_eq!(
+        tokio::time::timeout(WAIT, h.events.recv())
+            .await
+            .expect("closing event"),
+        Some(SessionEvent::StatusChanged {
+            id,
+            status: SessionStatus::Closing
+        })
     );
 }
 
@@ -397,6 +414,12 @@ async fn engine_panic_fails_only_its_session() {
         .wait_status(crash_id, |s| matches!(s, SessionStatus::Failed(_)))
         .await;
     assert!(matches!(status, SessionStatus::Failed(f) if f.kind == FailureKind::Internal));
+    assert_eq!(
+        tokio::time::timeout(WAIT, h.events.recv())
+            .await
+            .expect("loss event"),
+        Some(SessionEvent::ConnectionLost { id: crash_id })
+    );
     assert_eq!(
         h.manager.snapshot(good_id).map(|s| s.status),
         Some(SessionStatus::Connected)

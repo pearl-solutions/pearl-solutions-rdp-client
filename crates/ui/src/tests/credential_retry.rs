@@ -246,8 +246,13 @@ fn refused_password_is_asked_again_and_never_resent(cx: &mut TestAppContext) {
         Some(ReconnectAction::AskCredentials(_))
     ));
 
-    // "Reconnect" (session menu) and the banner button ask again instead
-    // of sending the refused password.
+    // The dashboard, session menu and banner ask again instead of sending
+    // the refused password.
+    h.root.update(cx, |r, cx| r.open_dashboard(cx));
+    cx.run_until_parked();
+    click(cx, "dashboard-retry");
+    assert_eq!(h.wait_asked(cx).session, session);
+    click(cx, "cred-cancel");
     h.root.update(cx, |r, cx| r.reconnect_session(session, cx));
     assert_eq!(h.wait_asked(cx).session, session);
     click(cx, "cred-cancel");

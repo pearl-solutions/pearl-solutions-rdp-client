@@ -123,6 +123,7 @@ impl RootView {
 
     pub(super) fn render_dialog(&self, dialog: &Dialog, cx: &mut Context<Self>) -> AnyElement {
         match dialog {
+            Dialog::Dashboard { .. } => self.render_dashboard(cx),
             Dialog::BulkImport(import) => self.render_bulk_import(import, cx),
             Dialog::Credentials { .. } => self.render_credentials(dialog, cx),
             Dialog::CloseSession(id) => {

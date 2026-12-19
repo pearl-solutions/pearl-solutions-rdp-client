@@ -65,6 +65,12 @@ pub enum SessionEvent {
         /// New status.
         status: SessionStatus,
     },
+    /// A previously connected remote engine reported a disconnection or
+    /// failure. Follows the status event, never an explicit disconnect.
+    ConnectionLost {
+        /// Session.
+        id: SessionId,
+    },
     /// New output is available on the session surface.
     OutputReady {
         /// Session.
@@ -279,6 +285,7 @@ impl SessionManager {
         info!(session = %id, protocol = %request.protocol, kind = %request.kind, "session opened");
         let supervisor = Supervisor {
             id,
+            remote: request.protocol != Protocol::Local,
             inner: Arc::clone(&self.inner),
             factory: request.factory,
             status: SessionStatus::Created,
@@ -459,6 +466,7 @@ enum Wake {
 
 struct Supervisor {
     id: SessionId,
+    remote: bool,
     inner: Arc<Inner>,
     factory: Arc<dyn EngineFactory>,
     status: SessionStatus,
@@ -479,8 +487,20 @@ impl Supervisor {
             match wake {
                 Wake::Close | Wake::Control(None) => break,
                 Wake::Control(Some(ctrl)) => self.handle_control(ctrl).await,
-                Wake::Engine(Some(event)) => self.handle_event(event).await,
-                Wake::Engine(None) => self.engine_finished().await,
+                Wake::Engine(event) => {
+                    // A user disconnect is handled above, even when stopping
+                    // the engine also causes it to drop its event sender.
+                    let connected = self.remote && self.status == SessionStatus::Connected;
+                    match event {
+                        Some(event) => self.handle_event(event).await,
+                        None => self.engine_finished().await,
+                    }
+                    if connected && self.status.can_reconnect() {
+                        self.inner
+                            .emit(SessionEvent::ConnectionLost { id: self.id })
+                            .await;
+                    }
+                }
             }
         }
         self.set_status(SessionStatus::Closing).await;

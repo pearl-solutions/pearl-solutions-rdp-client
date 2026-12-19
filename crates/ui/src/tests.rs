@@ -7,6 +7,7 @@
 mod bulk_import;
 mod connections;
 mod credential_retry;
+mod dashboard;
 mod file_explorer;
 mod launcher;
 mod layout;
