@@ -13,6 +13,7 @@ mod local_terminal;
 mod profile_editor;
 mod prompts;
 mod rdp;
+mod terminal;
 
 use std::path::PathBuf;
 use std::sync::Arc;

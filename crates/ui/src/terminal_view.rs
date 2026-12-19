@@ -10,7 +10,7 @@ use std::sync::{Arc, PoisonError};
 
 use application::Services;
 use application::ui_prefs::{DEFAULT_TERMINAL_FONT_SIZE, clamp_terminal_font_size};
-use domain::SessionId;
+use domain::{Protocol, SessionId};
 use gpui::{
     App, Bounds, ClipboardItem, Context, Entity, FocusHandle, Focusable, FontStyle, FontWeight, Global,
     KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, ScrollDelta,
@@ -18,8 +18,10 @@ use gpui::{
     font, point, prelude::*, px, size,
 };
 use protocol_api::{EngineCommand, RenderSignal, SharedTerminal};
-use terminal_engine::input::{Key, MAX_PASTE_BYTES, Modifiers, encode_key, encode_paste};
-use terminal_engine::{TerminalSnapshot, clamp_size};
+use terminal_engine::input::{
+    Key, MAX_PASTE_BYTES, MAX_SSH_INPUT_BYTES, Modifiers, encode_key, encode_paste,
+};
+use terminal_engine::{InputMode, TerminalSnapshot, clamp_size};
 
 use crate::sftp_panel::SftpPanel;
 use crate::theme;
@@ -85,7 +87,31 @@ struct Geometry {
     font_size: Pixels,
 }
 
-/// Terminal view of one SSH session.
+/// A paste was refused before queuing any of its contents.
+#[derive(Debug)]
+pub(crate) struct PasteRefused(pub &'static str);
+
+impl gpui::EventEmitter<PasteRefused> for TerminalView {}
+
+fn prepare_paste(text: &str, mode: InputMode, protocol: Protocol) -> Result<Vec<u8>, PasteRefused> {
+    if text.len() > MAX_PASTE_BYTES {
+        return Err(PasteRefused("Paste refused. The clipboard text exceeds 1 MiB."));
+    }
+    // Bracketed paste adds markers, while newline normalization can shorten
+    // the text. Check the actual command before handing it to the engine.
+    let bytes = encode_paste(text, mode);
+    if protocol == Protocol::Ssh && bytes.len() > MAX_SSH_INPUT_BYTES {
+        return Err(PasteRefused(
+            "Paste refused. SSH accepts up to 64 KiB after encoding.",
+        ));
+    }
+    if bytes.len() > MAX_PASTE_BYTES {
+        return Err(PasteRefused("Paste refused. The encoded text exceeds 1 MiB."));
+    }
+    Ok(bytes)
+}
+
+/// Terminal view of one SSH or local session.
 pub struct TerminalView {
     session: SessionId,
     terminal: SharedTerminal,
@@ -149,16 +175,13 @@ impl TerminalView {
         self.sftp_available
     }
 
-    fn send(&self, bytes: Vec<u8>) {
-        if bytes.is_empty() {
-            return;
-        }
-        // Dropped input (queue full or session not connected) is reported
-        // by the session state; it is never buffered without bound.
-        let _ = self
-            .services
-            .sessions()
-            .send(self.session, EngineCommand::TerminalInput(bytes));
+    fn send(&self, bytes: Vec<u8>) -> bool {
+        bytes.is_empty()
+            || self
+                .services
+                .sessions()
+                .send(self.session, EngineCommand::TerminalInput(bytes))
+                .is_ok()
     }
 
     /// Copies the selection to the clipboard.
@@ -178,15 +201,24 @@ impl TerminalView {
         let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
             return;
         };
-        if text.len() > MAX_PASTE_BYTES {
+        let Some(snapshot) = self.services.sessions().snapshot(self.session) else {
             return;
-        }
+        };
         let mode = self
             .terminal
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .input_mode();
-        self.send(encode_paste(&text, mode));
+        match prepare_paste(&text, mode, snapshot.protocol) {
+            Err(error) => cx.emit(error),
+            Ok(bytes) => {
+                if !self.send(bytes) {
+                    cx.emit(PasteRefused(
+                        "Paste refused. The terminal is busy or disconnected.",
+                    ));
+                }
+            }
+        }
     }
 
     fn cell_at(&self, position: gpui::Point<Pixels>) -> Option<(u16, u16)> {
@@ -522,6 +554,31 @@ impl Render for TerminalView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ssh_paste_limit_applies_to_encoded_bytes() {
+        let plain = InputMode::default();
+        let bracketed = InputMode {
+            bracketed_paste: true,
+            ..plain
+        };
+        let limit = MAX_SSH_INPUT_BYTES;
+        let paste = |text: &str, mode| prepare_paste(text, mode, Protocol::Ssh);
+        for n in [limit - 1, limit] {
+            assert_eq!(paste(&"a".repeat(n), plain).unwrap().len(), n);
+        }
+        assert!(paste(&"a".repeat(limit + 1), plain).is_err());
+        assert_eq!(
+            paste(&"é".repeat((limit - 12) / 2), bracketed).unwrap().len(),
+            limit
+        );
+        assert!(paste(&"a".repeat(limit - 11), bracketed).is_err());
+        assert_eq!(paste(&"\r\n".repeat(limit), plain).unwrap().len(), limit);
+        assert!(paste(&"a".repeat(100 * 1024), plain).is_err());
+        assert!(prepare_paste(&"a".repeat(MAX_PASTE_BYTES), plain, Protocol::Local).is_ok());
+        assert!(prepare_paste(&"a".repeat(MAX_PASTE_BYTES + 1), plain, Protocol::Local).is_err());
+        assert!(prepare_paste(&"a".repeat(MAX_PASTE_BYTES), bracketed, Protocol::Local).is_err());
+    }
 
     fn mods(primary: bool, shift: bool, alt: bool) -> gpui::Modifiers {
         gpui::Modifiers {

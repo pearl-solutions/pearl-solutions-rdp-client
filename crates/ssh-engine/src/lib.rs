@@ -50,13 +50,12 @@ use tracing::{debug, info, warn};
 
 pub use agent::{AGENT_MIN_BUDGET, AgentConnection, AgentConnector, MAX_AGENT_IDENTITIES, SystemAgent};
 pub use errors::map_russh_error;
+pub use terminal_engine::input::MAX_SSH_INPUT_BYTES as MAX_INPUT_CHUNK;
 
 /// Maximum size of a private key file.
 pub const MAX_KEY_FILE_BYTES: u64 = 64 * 1024;
 /// Capacity of the outgoing data queue (chunks).
 const WRITE_QUEUE_CAPACITY: usize = 256;
-/// Maximum size of one input chunk.
-pub const MAX_INPUT_CHUNK: usize = 64 * 1024;
 /// Time allowed for the server to accept a subsystem (SFTP) request.
 const SUBSYSTEM_TIMEOUT: Duration = Duration::from_secs(15);
 /// Time allowed for a graceful SSH disconnect.

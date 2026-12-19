@@ -148,8 +148,10 @@ pub fn encode_key(key: &Key, mods: Modifiers, mode: InputMode) -> Option<Vec<u8>
     Some(bytes)
 }
 
-/// Maximum paste size, in bytes. Larger pastes are refused by the UI.
+/// Maximum clipboard text size before paste encoding, in bytes.
 pub const MAX_PASTE_BYTES: usize = 1024 * 1024;
+/// Maximum size of one input command accepted by SSH, including paste markers.
+pub const MAX_SSH_INPUT_BYTES: usize = 64 * 1024;
 
 /// Encodes pasted text.
 ///

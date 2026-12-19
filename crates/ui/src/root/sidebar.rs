@@ -3,15 +3,14 @@
 //! profiles with the status of their open session, and background sessions.
 
 use application::Catalog;
-use domain::{
-    ConnectionGroup, ConnectionOptions, ConnectionProfile, GroupId, Protocol, SessionId, SessionStatus,
-};
+use domain::{ConnectionGroup, ConnectionOptions, ConnectionProfile, GroupId, Protocol, SessionId};
 use gpui::{
     AnyElement, App, AppContext, Context, ElementId, FontWeight, MouseButton, MouseDownEvent, SharedString,
     Stateful, Window, div, prelude::*, px,
 };
 
 use super::shortcuts::{ClearSearch, SEARCH_CONTEXT, SelectNext, SelectPrevious, cycle_index};
+use super::tabs::bell_badge;
 use super::{Dialog, RootView, SessionMenu, protocol_badge, section_label, status_dot};
 use crate::brand;
 use crate::state::NoticeLevel;
@@ -319,12 +318,19 @@ impl RootView {
         let recent = recent_profiles(&state.catalog, query.as_deref());
         let selected = self.launcher_index(cx);
         let no_match = query.is_some() && sections.is_empty();
-        let detached: Vec<(SessionId, String, SessionStatus)> = state
+        let detached: Vec<_> = state
             .workspace
             .detached()
             .iter()
             .filter_map(|id| state.session(*id))
-            .map(|s| (s.snapshot.id, s.label(), s.snapshot.status.clone()))
+            .map(|s| {
+                (
+                    s.snapshot.id,
+                    s.label(),
+                    s.snapshot.status.clone(),
+                    s.bell_pending,
+                )
+            })
             .collect();
 
         let mut list = div()
@@ -427,7 +433,7 @@ impl RootView {
                 .border_t_1()
                 .border_color(theme::border())
                 .child(section_label("BACKGROUND SESSIONS"));
-            for (id, label, status) in detached {
+            for (id, label, status, bell_pending) in detached {
                 background = background.child(
                     div()
                         .id(SharedString::from(format!("bg-{id}")))
@@ -449,6 +455,7 @@ impl RootView {
                             }),
                         )
                         .child(status_dot(&status))
+                        .when(bell_pending, |row| row.child(bell_badge("background-bell")))
                         .child(
                             div()
                                 .flex_1()
@@ -780,12 +787,8 @@ impl RootView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let state = self.state.read(cx);
-        let session = state
-            .profile_session(profile.id)
-            .map(|s| (s.snapshot.id, s.snapshot.status.clone()));
-        let shown_here = session.as_ref().is_some_and(|(sid, _)| {
-            state.workspace.window(self.window_id).and_then(|w| w.active) == Some(*sid)
-        });
+        let session = state.profile_session(profile.id);
+        let shown_here = session.is_some_and(|s| state.active_session(self.window_id) == Some(s.snapshot.id));
         let id = profile.id;
         let prefix = if recent { "recent" } else { "profile" };
         let hover_group = SharedString::from(format!("{prefix}-row-{id}"));
@@ -839,16 +842,17 @@ impl RootView {
                             .truncate()
                             .child(profile.name.clone()),
                     )
-                    .child(match &session {
-                        Some((_, status)) => div()
+                    .child(match session {
+                        Some(info) => div()
                             .flex()
                             .flex_row()
                             .items_center()
                             .gap_1()
                             .text_xs()
-                            .text_color(theme::status_color(status))
-                            .child(status_dot(status))
-                            .child(div().truncate().child(status.to_string())),
+                            .text_color(theme::status_color(&info.snapshot.status))
+                            .child(status_dot(&info.snapshot.status))
+                            .when(info.bell_pending, |row| row.child(bell_badge("profile-bell")))
+                            .child(div().truncate().child(info.snapshot.status.to_string())),
                         None => div()
                             .text_xs()
                             .text_color(theme::muted())

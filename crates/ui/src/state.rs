@@ -17,14 +17,14 @@ use domain::{
     ConnectionOptions, FtpSecurity, GroupId, ProfileId, Protocol, SessionId, SessionKind, SessionSnapshot,
     SessionStatus,
 };
-use gpui::{AnyWindowHandle, App, AppContext, Context, Entity};
+use gpui::{AnyWindowHandle, AppContext, Context, Entity};
 use protocol_api::SessionSurface;
 use session_manager::SessionEvent;
 
 use crate::file_explorer::FileExplorer;
 use crate::rdp_view::RdpView;
 use crate::root::BuildInfo;
-use crate::terminal_view::TerminalView;
+use crate::terminal_view::{PasteRefused, TerminalView};
 
 /// Runs `fut` on the Tokio runtime, then applies `then` to the view on the
 /// UI thread and redraws it; nothing happens once the view is gone. The UI
@@ -134,6 +134,8 @@ pub struct SessionInfo {
     pub snapshot: SessionSnapshot,
     /// Title set by the remote side (terminal).
     pub remote_title: Option<String>,
+    /// One unread terminal bell, regardless of how often the bell rang.
+    pub bell_pending: bool,
     /// Opened from a plain FTP profile. Decided when the session opens:
     /// later edits or the deletion of the profile do not change how the
     /// running session connects.
@@ -458,8 +460,14 @@ impl AppState {
         self.sessions.iter().find(|s| s.snapshot.id == id)
     }
 
-    /// View of a session, created on first use.
-    pub fn view(&mut self, id: SessionId, cx: &mut App) -> Option<SessionView> {
+    /// View of the active session, created on first use. Presenting the
+    /// session acknowledges a pending bell across all windows.
+    pub fn view(&mut self, id: SessionId, cx: &mut Context<Self>) -> Option<SessionView> {
+        if let Some(info) = self.sessions.iter_mut().find(|s| s.snapshot.id == id)
+            && std::mem::take(&mut info.bell_pending)
+        {
+            cx.notify();
+        }
         if let Some(view) = self.views.get(&id) {
             return Some(view.clone());
         }
@@ -470,9 +478,15 @@ impl AppState {
                 terminal,
                 signal,
                 channels,
-            } => SessionView::Terminal(
-                cx.new(|cx| TerminalView::new(id, terminal, signal, channels.is_some(), services, cx)),
-            ),
+            } => {
+                let view =
+                    cx.new(|cx| TerminalView::new(id, terminal, signal, channels.is_some(), services, cx));
+                cx.subscribe(&view, |state, _, error: &PasteRefused, cx| {
+                    state.notify_user(NoticeLevel::Error, error.0, cx);
+                })
+                .detach();
+                SessionView::Terminal(view)
+            }
             SessionSurface::Frame { frame, signal } => {
                 SessionView::Rdp(cx.new(|cx| RdpView::new(id, frame, signal, services, cx)))
             }
@@ -582,6 +596,7 @@ impl AppState {
                     self.sessions.push(SessionInfo {
                         snapshot,
                         remote_title: None,
+                        bell_pending: false,
                         plain_ftp,
                     });
                 }
@@ -629,7 +644,18 @@ impl AppState {
                     info.remote_title = Some(title);
                 }
             }
-            SessionEvent::Bell { .. } => return,
+            SessionEvent::Bell { id } => {
+                if self.visible(id) {
+                    return;
+                }
+                let Some(info) = self.sessions.iter_mut().find(|s| s.snapshot.id == id) else {
+                    return;
+                };
+                if info.bell_pending {
+                    return;
+                }
+                info.bell_pending = true;
+            }
             SessionEvent::Removed { id } => {
                 self.drop_prompts_of(id);
                 self.credential_checks.remove(&id);

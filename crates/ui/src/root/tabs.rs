@@ -117,6 +117,7 @@ impl RootView {
                         }),
                     )
                     .child(status_dot(&info.snapshot.status))
+                    .when(info.bell_pending, |tab| tab.child(bell_badge("tab-bell")))
                     .when(info.snapshot.kind == SessionKind::Files, |tab| {
                         tab.child(
                             div()
@@ -216,6 +217,19 @@ impl RootView {
         });
         cx.notify();
     }
+}
+
+/// One visual alert per background terminal, shared by tabs and sidebar rows.
+pub(super) fn bell_badge(selector: &'static str) -> gpui::Div {
+    div()
+        .debug_selector(move || selector.into())
+        .flex_none()
+        .rounded_sm()
+        .px_1()
+        .text_xs()
+        .bg(theme::accent_soft())
+        .text_color(theme::accent())
+        .child("Bell")
 }
 
 /// Small square button of a tab.
