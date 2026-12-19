@@ -144,7 +144,7 @@ impl RemoteFs for FakeFs {
 
 /// Opens a connected mock session of `profile` and shows it. A files
 /// session gets `fs` as its file system.
-fn open_session(
+pub(super) fn open_session(
     h: &Harness,
     cx: &mut VisualTestContext,
     profile: ProfileId,
@@ -385,6 +385,41 @@ fn explorer_queues_transfers_dragged_between_panes_and_cancels_them(cx: &mut Tes
     wait_names(cx, &explorer, Side::Remote, &["big.bin", "notes.txt"]);
     // The global overlay does not repeat the explorer's queue.
     assert!(h.state.read_with(cx, |s, _| s.transfers.is_empty()));
+    h.shutdown();
+}
+
+#[gpui::test]
+fn scrolling_a_full_transfer_queue_reaches_the_last_cancel_button(cx: &mut TestAppContext) {
+    let (h, cx) = Harness::new(cx, "explorer-long-queue");
+    cx.simulate_resize(size(px(1200.0), px(800.0)));
+    local_files(&h, &["local.txt"]);
+    let fs = Arc::new(FakeFs::default());
+    let names: Vec<_> = (0..1000).map(|i| format!("file-{i:03}.txt")).collect();
+    fs.entries
+        .lock()
+        .unwrap()
+        .extend(names.iter().map(|name| (name.clone(), (false, 100))));
+    let id = open_session(&h, cx, ProfileId::new(), Protocol::Ssh, Some(fs));
+    let explorer = explorer(&h, cx, id);
+    wait_names(cx, &explorer, Side::Local, &["local.txt"]);
+    explorer.update(cx, |e, cx| e.download("/".into(), names, cx));
+    wait_until(cx, "first transfer row", |cx| {
+        cx.debug_bounds("explorer-cancel-row-0").is_some()
+    });
+    assert_eq!(h.services.transfers_of(id).len(), 1000);
+    assert!(cx.debug_bounds("explorer-cancel-row-999").is_none());
+    let position = cx.debug_bounds("explorer-queue").unwrap().center();
+    cx.simulate_event(gpui::ScrollWheelEvent {
+        position,
+        delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-30000.))),
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    click_inside(cx, "explorer-cancel-row-999");
+    wait_until(cx, "last transfer cancelled", |cx| {
+        explorer.read_with(cx, |e, _| e.finished()) == [("file-999.txt".into(), TransferOutcome::Cancelled)]
+    });
+    assert_eq!(h.services.transfers_of(id).len(), 999);
     h.shutdown();
 }
 

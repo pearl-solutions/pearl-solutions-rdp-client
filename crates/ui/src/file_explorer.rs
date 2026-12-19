@@ -36,9 +36,7 @@ use crate::widgets::{button, danger_button, small_button, tooltip};
 
 /// Finished transfers kept in the queue area.
 const MAX_FINISHED: usize = 50;
-/// Unfinished transfers listed in the queue area; the others are counted.
-const MAX_LISTED: usize = 50;
-/// Height of a pane row (`uniform_list` needs rows of equal height).
+/// Height of a pane or transfer row (`uniform_list` needs rows of equal height).
 const ROW_HEIGHT: f32 = 26.0;
 
 /// Inline operation waiting for a name or a confirmation. Each one
@@ -1155,22 +1153,69 @@ impl FileExplorer {
 
     fn render_queue(&self, cx: &mut Context<Self>) -> Option<gpui::Stateful<gpui::Div>> {
         let live = self.services.transfers_of(self.session);
-        if live.is_empty() && self.finished.is_empty() {
+        let count = live.len() + self.finished.len();
+        if count == 0 {
             return None;
         }
-        let mut list = div()
-            .id("explorer-queue")
-            .debug_selector(|| "explorer-queue".into())
+        let header = div()
             .flex()
-            .flex_col()
-            .max_h(px(160.0))
-            .overflow_y_scroll()
-            .border_t_1()
-            .border_color(theme::border())
-            .px_2()
-            .py_1();
-        let more = live.len().saturating_sub(MAX_LISTED);
-        for transfer in live.iter().take(MAX_LISTED) {
+            .items_center()
+            .justify_between()
+            .h(px(24.0))
+            .text_xs()
+            .text_color(theme::muted())
+            .child(format!("Transfers · {} pending", live.len()))
+            .when(!self.finished.is_empty(), |row| {
+                row.child(
+                    small_button("explorer-clear-finished", "Clear finished").on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.finished.clear();
+                            cx.notify();
+                        },
+                    )),
+                )
+            });
+        let rows = uniform_list(
+            "explorer-queue-rows",
+            count,
+            cx.processor(move |this, range: Range<usize>, _, cx| this.render_queue_rows(&live, range, cx)),
+        )
+        .h(px(ROW_HEIGHT * count.min(5) as f32));
+        Some(
+            div()
+                .id("explorer-queue")
+                .debug_selector(|| "explorer-queue".into())
+                .flex()
+                .flex_col()
+                .overflow_hidden()
+                .border_t_1()
+                .border_color(theme::border())
+                .px_2()
+                .py(px(2.0))
+                .child(header)
+                .child(rows),
+        )
+    }
+
+    fn render_queue_rows(
+        &self,
+        live: &[TransferInfo],
+        range: Range<usize>,
+        cx: &mut Context<Self>,
+    ) -> Vec<gpui::Div> {
+        let mut rows = Vec::with_capacity(range.len());
+        for index in range {
+            let Some(transfer) = live.get(index) else {
+                if let Some((transfer, outcome)) = self.finished.get(index - live.len()) {
+                    let (ok, text) = outcome_text(outcome);
+                    rows.push(queue_row(
+                        transfer,
+                        text,
+                        if ok { theme::muted() } else { theme::danger() },
+                    ));
+                }
+                continue;
+            };
             let id = transfer.id;
             let progress = match (transfer.state, transfer.total) {
                 (TransferState::Queued, _) => "queued".to_owned(),
@@ -1179,40 +1224,15 @@ impl FileExplorer {
                 }
                 (TransferState::Running, None) => human_size(transfer.done),
             };
-            list = list.child(
+            rows.push(
                 queue_row(transfer, progress, theme::muted()).child(
                     small_button(("explorer-cancel", id.0), "Cancel")
+                        .debug_selector(move || format!("explorer-cancel-row-{index}"))
                         .on_click(cx.listener(move |this, _, _, cx| this.cancel_transfer(id, cx))),
                 ),
             );
         }
-        if more > 0 {
-            list = list.child(
-                div()
-                    .text_xs()
-                    .text_color(theme::muted())
-                    .child(format!("and {more} more queued")),
-            );
-        }
-        for (transfer, outcome) in &self.finished {
-            let (ok, text) = outcome_text(outcome);
-            list = list.child(queue_row(
-                transfer,
-                text,
-                if ok { theme::muted() } else { theme::danger() },
-            ));
-        }
-        if !self.finished.is_empty() {
-            list = list.child(div().flex().flex_row().justify_end().child(
-                small_button("explorer-clear-finished", "Clear finished").on_click(cx.listener(
-                    |this, _, _, cx| {
-                        this.finished.clear();
-                        cx.notify();
-                    },
-                )),
-            ));
-        }
-        Some(list)
+        rows
     }
 
     #[cfg(test)]
@@ -1264,7 +1284,7 @@ fn queue_row(transfer: &TransferInfo, text: String, color: gpui::Rgba) -> gpui::
         .flex_row()
         .items_center()
         .gap_2()
-        .min_h(px(26.0))
+        .h(px(ROW_HEIGHT))
         .text_xs()
         .child(div().flex_none().child(arrow))
         .child(
