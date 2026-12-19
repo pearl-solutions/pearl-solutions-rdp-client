@@ -161,9 +161,12 @@ test procedure.
   entries are in the session menu (**⋯**), under **Send keys**.
 - **Workspaces** (top of the connections list): **+ Save tabs** saves the
   connections open as tabs in this window, in tab order. **Open** (or a
-  click on the workspace) shows the sessions already open and connects the
-  others one after the other; connections that need a password ask for it
-  in turn. Hover a workspace for **⟳** (replace with the current tabs),
+  click on the workspace) brings existing sessions into this window and
+  starts new ones in saved order. Password prompts appear one at a time.
+  If the workspace exceeds the global session limit, review the counts
+  before any tabs move. **Open what fits** reuses existing sessions and
+  opens the first new connections that fit. **Cancel** leaves the layout
+  unchanged. Hover a workspace for **⟳** (replace with the current tabs),
   **✎** (rename) and **×** (delete; connections and sessions are kept).
   Nothing connects when the application starts.
 - **RDP file copy-paste** (tick **Copy and paste files** in the connection
@@ -182,6 +185,13 @@ test procedure.
   font size: `Ctrl+=` / `Ctrl+-` / `Ctrl+0` (`Cmd` on macOS), for every
   terminal (these keystrokes are not sent to the remote side; `Ctrl+Shift+-`
   still sends `Ctrl+_`).
+- A background terminal bell shows a **Bell** badge until you view that
+  session. The terminal refuses oversized pastes with a notice. Clipboard
+  text is limited to 1 MiB. Encoded input, including bracketed paste
+  markers, is limited to 64 KiB for SSH and 1 MiB for local terminals.
+- An RDP connection that is still stopping must release its native thread
+  before you can reconnect. Retry explicitly once it has stopped. A
+  closing session keeps its slot until then.
 - Keyboard shortcuts:
 
   | Action | Outside a session | Everywhere, including inside a session |
@@ -224,7 +234,8 @@ test procedure.
   **Refresh** and sorting by name, size or date; select with Ctrl/Cmd and
   Shift click. **Upload →** and **← Download** (or drag and drop between the
   panes, or from your file manager onto the server pane) queue the
-  selection; the queue shows progress and **Cancel** for each transfer.
+  selection. Scroll through all pending transfers (up to 1,000 per
+  session) for progress and **Cancel**. The last 50 results are retained.
   Existing files are never overwritten: downloads get a numbered name, and
   an upload to a name that exists fails for that file. **New folder** works
   on both panes; **Rename** and **Delete** act on the server only (Delete

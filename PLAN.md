@@ -8,7 +8,7 @@
 
 ---
 
-## Implementation status (2026-12-15)
+## Implementation status (2026-12-19)
 
 The V1 scope below is implemented in the workspace described in `README.md`
 and `docs/ARCHITECTURE.md`. Decisions taken during implementation are recorded
@@ -58,6 +58,11 @@ Summary:
   command execution allowed for this feature by owner decision. Storage
   schema 4 adds the `local` protocol. Tested on macOS; Windows and WSL not
   yet run.
+- **Session lifetime and workspaces (1.9.0):** supervised RDP attempts keep
+  their slot through native thread exit, including after an async stop
+  timeout (ADR 0003). A saved workspace checks global capacity before
+  opening a subset and orders new and reused tabs together (ADR 0014).
+  See `docs/BUILDING.md` for the opt-in frame and native RDP soak tests.
 - **Phase gates:** session survival across tab switch/move/detach/window close
   is covered by `application::workspace` tests; SSH integration tests run
   against an in-process server; RDP end-to-end tests run against a local

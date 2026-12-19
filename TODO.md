@@ -105,11 +105,11 @@ or cost decision from the owner first.
       hold internal details. Effort: low.
 - [ ] **Coalesce SSH `TitleChanged` and `Bell` events** like `OutputReady`,
       so a server spamming them cannot fill the shared UI queue. Effort: low.
-- [ ] **Track RDP native threads left after the stop timeout** and block a
-      reconnect while they live; today the thread is detached and keeps its
-      socket and memory. Effort: medium.
-- [ ] **Benchmarks and a multi-session soak test** (PLAN.md §7.3, §13.4),
-      starting with the RDP frame path. Effort: medium.
+- [x] **Track RDP native threads after the stop timeout** and block
+      reconnection until the thread has joined (ADR 0003).
+- [x] **Benchmarks and a multi-session soak test** (PLAN.md §7.3, §13.4).
+      Frame-only and FreeRDP shadow workloads for 4/8/16/32 sessions
+      are documented in `docs/BUILDING.md`.
 - [ ] **Exportable diagnostic report** with preview and confirmation, and a
       size cap on log files (PLAN.md §8.6). Effort: medium.
 
@@ -160,15 +160,18 @@ the current code.
       API. Effort: medium.
 - [ ] **Cmd+C / Cmd+V on macOS** and shortcut labels per platform; Cmd
       keystrokes are dropped today. Effort: low.
-- [ ] **Safe paste**: say when a paste is refused for size (silent today)
-      and confirm a multi-line paste. Effort: low.
+- [x] **Paste size**: validate encoded SSH and local terminal input and
+      show a notice when a paste is refused.
+- [ ] **Safe paste**: confirm a multi-line paste. Effort: low.
 - [ ] **Clickable links** (Ctrl+click, http/https only, OSC 8). Effort:
       medium.
 
 ### Tabs and sessions
 
-- [ ] **Activity and bell marks** on background tabs and sidebar rows; the
-      bell event is dropped (`ui/src/state.rs`). Effort: low.
+- [x] **Bell marks** on background terminal tabs and sidebar rows.
+- [ ] **Activity marks** for other background output. Effort: low.
+- [x] **Saved workspace order and capacity**: keep new and existing
+      sessions in order and ask before opening a subset (ADR 0014).
 - [ ] **Open a second session to the same connection** (duplicate tab).
       Effort: low.
 - [ ] **Tab shortcuts**: middle-click closes, no confirmation for a session
@@ -182,6 +185,8 @@ the current code.
 
 ### Files
 
+- [x] **Transfer queue**: scroll to and cancel any of the 1,000 pending
+      transfers in an explorer session.
 - [ ] **File explorer conflicts** (replace / rename / skip), rename and
       delete on the local pane, keyboard shortcuts and a context menu; an
       upload to an existing name fails today. Effort: medium.
