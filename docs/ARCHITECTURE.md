@@ -80,8 +80,11 @@ channels (session events, application events) consumed by GPUI tasks.
   hook writes every panic to the log and, right away, to `panic.log` in the
   log directory (up to 1 MiB), since the Windows release has no console and
   a panic on the UI thread aborts before the log writer runs. Only literal
-  panic messages are kept: a formatted one may quote user data. An engine that
-  does not stop within `stop_timeout` is aborted.
+  panic messages are kept: a formatted one may quote user data. After
+  `stop_timeout` the supervisor aborts the async engine task. Native RDP
+  threads have a separate lifetime token held through the OS thread join.
+  The manager refuses reconnects while that token is outstanding and
+  retains the session slot during explicit close (ADR 0003).
 
 ## Bounded queues and backpressure
 

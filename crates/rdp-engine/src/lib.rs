@@ -6,8 +6,8 @@
 //! * the async side forwards input commands through a bounded channel and
 //!   wakes the thread with a winpr event;
 //! * cancellation aborts a blocking connect through FreeRDP's thread-safe
-//!   abort function, then waits for the thread to release every native
-//!   resource;
+//!   abort function. An independent task joins the native thread even if
+//!   the forwarding task times out during shutdown;
 //! * frames are copied (dirty rectangle only) into the shared
 //!   [`protocol_api::FrameBuffer`]; notifications are coalesced by the
 //!   [`protocol_api::RenderSignal`];
@@ -182,7 +182,7 @@ impl SessionEngine for RdpEngine {
     fn run(self: Box<Self>, ctx: EngineContext) -> BoxFuture<'static, ()> {
         #[cfg(feature = "freerdp")]
         {
-            Box::pin(native::run(*self, ctx))
+            Box::pin(native::run(*self, ctx, None))
         }
         #[cfg(not(feature = "freerdp"))]
         {
@@ -201,6 +201,15 @@ impl SessionEngine for RdpEngine {
                 .await;
             })
         }
+    }
+
+    #[cfg(feature = "freerdp")]
+    fn run_tracked(
+        self: Box<Self>,
+        ctx: EngineContext,
+        worker: tokio_util::task::task_tracker::TaskTrackerToken,
+    ) -> BoxFuture<'static, ()> {
+        Box::pin(native::run(*self, ctx, Some(worker)))
     }
 }
 

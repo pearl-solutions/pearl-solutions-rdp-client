@@ -1,6 +1,9 @@
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+use protocol_api::{BoxFuture, SessionEngine};
+use tokio_util::task::task_tracker::TaskTrackerToken;
+
 use super::testing::{MockBehavior, MockFactory};
 use super::*;
 
@@ -440,6 +443,101 @@ async fn hanging_engine_is_aborted_on_close() {
     // The aborted task dropped its guard.
     tokio::time::sleep(Duration::from_millis(50)).await;
     assert_eq!(factory.stats.running.load(Ordering::SeqCst), 0);
+}
+
+/// Simulates an engine whose independently owned worker outlives the async
+/// task. The test holds its lifetime token until the worker would exit.
+#[derive(Clone)]
+struct SlowWorker(mpsc::Sender<TaskTrackerToken>);
+
+impl EngineFactory for SlowWorker {
+    fn create(&self) -> BoxFuture<'static, Result<Box<dyn SessionEngine>, SessionFailure>> {
+        let engine = self.clone();
+        Box::pin(async move { Ok(Box::new(engine) as Box<dyn SessionEngine>) })
+    }
+}
+
+impl SessionEngine for SlowWorker {
+    fn run(self: Box<Self>, ctx: EngineContext) -> BoxFuture<'static, ()> {
+        Box::pin(async move {
+            ctx.status(SessionStatus::Connecting).await;
+            ctx.status(SessionStatus::Connected).await;
+            std::future::pending().await
+        })
+    }
+
+    fn run_tracked(self: Box<Self>, ctx: EngineContext, worker: TaskTrackerToken) -> BoxFuture<'static, ()> {
+        self.0.try_send(worker).expect("one worker at a time");
+        self.run(ctx)
+    }
+}
+
+fn open_slow_worker(manager: &SessionManager) -> (SessionId, mpsc::Receiver<TaskTrackerToken>) {
+    let (tx, rx) = mpsc::channel(1);
+    let id = manager
+        .open(OpenSession {
+            profile_id: ProfileId::new(),
+            title: "mock".into(),
+            protocol: Protocol::Rdp,
+            kind: SessionKind::Desktop,
+            surface: SessionSurface::Frame {
+                frame: Default::default(),
+                signal: Default::default(),
+            },
+            factory: Arc::new(SlowWorker(tx)),
+        })
+        .expect("open");
+    (id, rx)
+}
+
+#[tokio::test(start_paused = true)]
+async fn reconnect_requires_the_previous_worker_to_exit_after_a_timeout() {
+    let mut h = Harness::new(SessionManagerConfig {
+        stop_timeout: Duration::from_secs(1),
+        ..SessionManagerConfig::default()
+    });
+    let (id, mut workers) = open_slow_worker(&h.manager);
+    h.wait_status(id, is_connected).await;
+    let worker = workers.try_recv().expect("first worker");
+    h.manager.disconnect(id).expect("disconnect");
+    h.wait_status(id, |s| *s == SessionStatus::Disconnected).await;
+    assert_eq!(h.manager.reconnect(id), Err(ManagerError::EngineStopping));
+    let other = h
+        .open(&MockFactory::new(MockBehavior::Echo))
+        .expect("other session");
+    h.wait_status(other, is_connected).await;
+    assert_eq!(h.manager.reconnect(id), Err(ManagerError::EngineStopping));
+    drop(worker);
+    tokio::task::yield_now().await;
+    assert!(workers.try_recv().is_err(), "no deferred or automatic retry");
+    h.manager.reconnect(id).expect("explicit retry");
+    h.wait_status(id, is_connected).await;
+    drop(workers.try_recv().expect("second worker"));
+    assert!(h.manager.shutdown(WAIT).await);
+}
+
+#[tokio::test(start_paused = true)]
+async fn closing_reserves_the_slot_until_the_worker_exits_and_shutdown_is_bounded() {
+    let mut h = Harness::new(SessionManagerConfig {
+        stop_timeout: Duration::from_secs(1),
+        max_sessions: 1,
+    });
+    let (id, mut workers) = open_slow_worker(&h.manager);
+    h.wait_status(id, is_connected).await;
+    let worker = workers.try_recv().expect("worker");
+    h.manager.close(id).expect("close");
+    h.wait_status(id, |s| *s == SessionStatus::Closing).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(h.manager.reconnect(id), Err(ManagerError::Closing));
+    assert_eq!(h.manager.len(), h.manager.max_sessions());
+    assert_eq!(
+        h.open(&MockFactory::new(MockBehavior::Echo)),
+        Err(ManagerError::LimitReached(1))
+    );
+    assert!(!h.manager.shutdown(WAIT).await);
+    drop(worker);
+    h.wait_removed(id).await;
+    assert!(h.manager.shutdown(WAIT).await);
 }
 
 #[tokio::test]

@@ -104,6 +104,9 @@ pub enum ManagerError {
     /// The engine input queue is full; the input was dropped.
     #[error("the session is busy; input was dropped")]
     Busy,
+    /// A worker of the previous connection still owns session resources.
+    #[error("the previous connection is still stopping; try reconnecting later")]
+    EngineStopping,
     /// The operation is not valid in the current state.
     #[error("operation not allowed while the session is {0}")]
     InvalidState(&'static str),
@@ -143,6 +146,7 @@ struct SessionEntry {
     surface: SessionSurface,
     control: mpsc::Sender<Control>,
     close: CancellationToken,
+    workers: TaskTracker,
     /// Latest text copied on the remote side, waiting for the view (latest
     /// wins: at most one bounded value per session).
     remote_clipboard: Option<ClipboardText>,
@@ -238,6 +242,7 @@ impl SessionManager {
         let id = SessionId::new();
         let (control_tx, control_rx) = mpsc::channel(CONTROL_CAPACITY);
         let close = CancellationToken::new();
+        let workers = TaskTracker::new();
         let snapshot = SessionSnapshot {
             id,
             profile_id: request.profile_id,
@@ -260,6 +265,7 @@ impl SessionManager {
                     surface: request.surface,
                     control: control_tx,
                     close: close.clone(),
+                    workers: workers.clone(),
                     remote_clipboard: None,
                     clipboard_sharing: false,
                     clipboard_connections: 0,
@@ -277,6 +283,7 @@ impl SessionManager {
             factory: request.factory,
             status: SessionStatus::Created,
             engine: None,
+            workers,
         };
         let inner = Arc::clone(&self.inner);
         self.inner.tracker.spawn_on(
@@ -309,6 +316,11 @@ impl SessionManager {
     /// Number of sessions.
     pub fn len(&self) -> usize {
         self.inner.sessions().len()
+    }
+
+    /// Maximum number of sessions, including those still closing.
+    pub fn max_sessions(&self) -> usize {
+        self.inner.config.max_sessions
     }
 
     /// Whether there is no session.
@@ -367,51 +379,46 @@ impl SessionManager {
             .unwrap_or_default()
     }
 
-    fn control(&self, id: SessionId) -> Result<(mpsc::Sender<Control>, SessionStatus), ManagerError> {
+    fn control(&self, id: SessionId, command: Control) -> Result<(), ManagerError> {
         let sessions = self.inner.sessions();
         let entry = sessions.get(&id).ok_or(ManagerError::NotFound)?;
         if entry.close.is_cancelled() {
             return Err(ManagerError::Closing);
         }
-        Ok((entry.control.clone(), entry.snapshot.status.clone()))
+        let status = &entry.snapshot.status;
+        if matches!(command, Control::Reconnect) {
+            if !status.can_reconnect() {
+                return Err(ManagerError::InvalidState(status.name()));
+            }
+            if !entry.workers.is_empty() {
+                return Err(ManagerError::EngineStopping);
+            }
+        } else if !status.is_active() {
+            return Err(ManagerError::InvalidState(status.name()));
+        }
+        entry.control.try_send(command).map_err(|err| match err {
+            mpsc::error::TrySendError::Full(_) => ManagerError::Busy,
+            mpsc::error::TrySendError::Closed(_) => ManagerError::Closing,
+        })
     }
 
     /// Sends a command to the session engine. Fails with
     /// [`ManagerError::Busy`] instead of buffering without bound.
     pub fn send(&self, id: SessionId, command: EngineCommand) -> Result<(), ManagerError> {
-        let (control, status) = self.control(id)?;
-        if !status.is_active() {
-            return Err(ManagerError::InvalidState(status.name()));
-        }
-        control
-            .try_send(Control::Forward(command))
-            .map_err(|err| match err {
-                mpsc::error::TrySendError::Full(_) => ManagerError::Busy,
-                mpsc::error::TrySendError::Closed(_) => ManagerError::Closing,
-            })
+        self.control(id, Control::Forward(command))
     }
 
     /// Disconnects the transport but keeps the session (and its surface)
     /// so that it can be reconnected explicitly.
     pub fn disconnect(&self, id: SessionId) -> Result<(), ManagerError> {
-        let (control, status) = self.control(id)?;
-        if !status.is_active() {
-            return Err(ManagerError::InvalidState(status.name()));
-        }
-        control
-            .try_send(Control::Disconnect)
-            .map_err(|_| ManagerError::Busy)
+        self.control(id, Control::Disconnect)
     }
 
     /// Reconnects a disconnected or failed session (explicit user action).
+    /// Returns [`ManagerError::EngineStopping`] while the previous connection
+    /// is releasing its resources. No retry is queued in that case.
     pub fn reconnect(&self, id: SessionId) -> Result<(), ManagerError> {
-        let (control, status) = self.control(id)?;
-        if !status.can_reconnect() {
-            return Err(ManagerError::InvalidState(status.name()));
-        }
-        control
-            .try_send(Control::Reconnect)
-            .map_err(|_| ManagerError::Busy)
+        self.control(id, Control::Reconnect)
     }
 
     /// Closes a session: stops its engine, releases its resources and
@@ -456,6 +463,7 @@ struct Supervisor {
     factory: Arc<dyn EngineFactory>,
     status: SessionStatus,
     engine: Option<RunningEngine>,
+    workers: TaskTracker,
 }
 
 impl Supervisor {
@@ -477,6 +485,10 @@ impl Supervisor {
         }
         self.set_status(SessionStatus::Closing).await;
         self.stop_engine().await;
+        // A task abort cannot stop an independent worker. Keep the slot
+        // reserved until its resources are released, even after a timeout.
+        self.workers.close();
+        self.workers.wait().await;
         self.set_status(SessionStatus::Closed).await;
         self.inner.sessions().remove(&self.id);
         self.inner.emit(SessionEvent::Removed { id: self.id }).await;
@@ -510,7 +522,10 @@ impl Supervisor {
             commands: cmd_rx,
             cancel: cancel.clone(),
         };
-        let join = self.inner.runtime.spawn(engine.run(ctx));
+        let join = self
+            .inner
+            .runtime
+            .spawn(engine.run_tracked(ctx, self.workers.token()));
         self.engine = Some(RunningEngine {
             commands: cmd_tx,
             events: event_rx,
@@ -552,7 +567,7 @@ impl Supervisor {
                 }
             }
             Control::Reconnect => {
-                if self.status.can_reconnect() {
+                if self.status.can_reconnect() && self.workers.is_empty() {
                     self.stop_engine().await;
                     self.set_status(SessionStatus::Reconnecting).await;
                     self.start_engine().await;

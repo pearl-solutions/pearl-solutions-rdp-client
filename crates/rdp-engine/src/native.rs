@@ -21,6 +21,7 @@ use rdp_ffi::{
 use tokio::runtime::Handle;
 use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
+use tokio_util::task::task_tracker::TaskTrackerToken;
 use tracing::{debug, info, warn};
 
 use crate::resize::ResizeDebouncer;
@@ -80,7 +81,25 @@ fn queue_input(
 /// Minimum interval between two progress events of a file copy.
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(250);
 
-pub(crate) async fn run(engine: RdpEngine, mut ctx: EngineContext) {
+/// Owns the join handle independently of the abortable forwarding task.
+/// Wait asynchronously for the native loop to return or unwind before
+/// borrowing a blocking worker for the final OS thread join.
+async fn join_thread(
+    thread: std::thread::JoinHandle<()>,
+    done: oneshot::Receiver<()>,
+    worker: Option<TaskTrackerToken>,
+) -> bool {
+    let _ = done.await;
+    tokio::task::spawn_blocking(move || {
+        let joined = thread.join().is_ok();
+        drop(worker);
+        joined
+    })
+    .await
+    .unwrap_or(false)
+}
+
+pub(crate) async fn run(engine: RdpEngine, mut ctx: EngineContext, worker: Option<TaskTrackerToken>) {
     // Before the first status: the view redrawn for it must already see the
     // new connection and no cursor of the previous one.
     engine
@@ -91,8 +110,10 @@ pub(crate) async fn run(engine: RdpEngine, mut ctx: EngineContext) {
     if !ctx.status(SessionStatus::Connecting).await {
         return;
     }
-    let cancel = ctx.cancel.clone();
-    let cancelled = Arc::new(AtomicBool::new(false));
+    // The thread also sees cancellation if the forwarding task is dropped
+    // before its select loop can run. Keep the caller's token independent.
+    let cancel = ctx.cancel.child_token();
+    let _cancel_on_drop = cancel.clone().drop_guard();
     let controls = Arc::new(Mutex::new(Controls::default()));
     let (input_tx, input_rx) = std_mpsc::sync_channel::<RdpInput>(INPUT_QUEUE_CAPACITY);
     let release_due = Arc::new(AtomicBool::new(false));
@@ -104,7 +125,6 @@ pub(crate) async fn run(engine: RdpEngine, mut ctx: EngineContext) {
 
     let thread = {
         let events = ctx.events.clone();
-        let cancelled = Arc::clone(&cancelled);
         let controls = Arc::clone(&controls);
         let cancel = cancel.clone();
         let session_id = ctx.session_id;
@@ -122,26 +142,33 @@ pub(crate) async fn run(engine: RdpEngine, mut ctx: EngineContext) {
                     clipboard: clipboard_slot,
                     files: files_slot,
                 };
-                thread_main(engine, session_id, events, channels, cancelled, cancel, controls);
+                thread_main(engine, session_id, events, channels, cancel, controls);
                 let _ = done_tx.send(());
             })
     };
-    if thread.is_err() {
+    let Ok(thread) = thread else {
         ctx.status(SessionStatus::Failed(SessionFailure::new(
             FailureKind::ResourceLimit,
             "could not start the RDP thread",
         )))
         .await;
         return;
-    }
+    };
 
-    let mut done_rx = done_rx;
+    let mut joined = tokio::spawn(join_thread(thread, done_rx, worker));
     let mut commands_open = true;
     loop {
         tokio::select! {
-            _ = &mut done_rx => break,
+            result = &mut joined => {
+                if !matches!(result, Ok(true)) && !cancel.is_cancelled() {
+                    ctx.status(SessionStatus::Failed(SessionFailure::new(
+                        FailureKind::Internal,
+                        "the RDP thread stopped unexpectedly",
+                    ))).await;
+                }
+                break;
+            }
             () = cancel.cancelled() => {
-                cancelled.store(true, Ordering::SeqCst);
                 {
                     let controls = controls.lock().unwrap_or_else(PoisonError::into_inner);
                     if let Some(abort) = &controls.abort {
@@ -153,7 +180,7 @@ pub(crate) async fn run(engine: RdpEngine, mut ctx: EngineContext) {
                 }
                 // Wait for the thread to release native resources. The
                 // session manager bounds this wait with its stop timeout.
-                let _ = done_rx.await;
+                let _ = joined.await;
                 break;
             }
             command = ctx.commands.recv(), if commands_open => match command {
@@ -673,7 +700,6 @@ fn thread_main(
     session_id: SessionId,
     events: mpsc::Sender<EngineEvent>,
     channels: ThreadChannels,
-    cancelled: Arc<AtomicBool>,
     cancel: CancellationToken,
     controls: Arc<Mutex<Controls>>,
 ) {
@@ -711,7 +737,7 @@ fn thread_main(
         events: events.clone(),
         verifier: engine.verifier,
         runtime: engine.runtime,
-        cancel,
+        cancel: cancel.clone(),
     };
     let mut client = match RdpClient::new(&config, Box::new(callbacks)) {
         Ok(client) => client,
@@ -729,7 +755,7 @@ fn thread_main(
         controls.wake = Some(client.wake_handle());
     }
     // A cancellation that happened before the handles were published.
-    if cancelled.load(Ordering::SeqCst) {
+    if cancel.is_cancelled() {
         drop(controls.lock().map(|mut c| *c = Controls::default()));
         return;
     }
@@ -737,7 +763,7 @@ fn thread_main(
     match client.connect() {
         Ok(()) => {}
         Err(err) => {
-            if !cancelled.load(Ordering::SeqCst) {
+            if !cancel.is_cancelled() {
                 info!(session = %session_id, error = %err.name, "rdp connection failed");
                 reset_cursor(&frame);
                 send_status(
@@ -770,7 +796,7 @@ fn thread_main(
     let mut debouncer = ResizeDebouncer::default();
     let mut last_progress = None;
     loop {
-        if cancelled.load(Ordering::SeqCst) {
+        if cancel.is_cancelled() {
             break;
         }
         // Before the input queue, so that a paste typed right after the
@@ -790,7 +816,7 @@ fn thread_main(
         match outcome {
             ProcessOutcome::Running => {}
             ProcessOutcome::Disconnected(reason) => {
-                if !cancelled.load(Ordering::SeqCst) {
+                if !cancel.is_cancelled() {
                     info!(session = %session_id, reason = ?reason, "rdp session ended by server or network");
                     reset_cursor(&frame);
                     send_status(&events, SessionStatus::Disconnected);
@@ -809,7 +835,46 @@ fn thread_main(
 
 #[cfg(test)]
 mod tests {
+    use protocol_api::SessionEngine;
+    use tokio_util::task::TaskTracker;
+
     use super::*;
+
+    #[tokio::test]
+    async fn detaching_the_forwarder_keeps_the_worker_tracked_through_join() {
+        let workers = TaskTracker::new();
+        let (done, done_rx) = oneshot::channel();
+        let (release, gate) = std_mpsc::channel();
+        let thread = std::thread::spawn(move || {
+            done.send(()).expect("loop finished");
+            // The thread has signalled completion but is still unwinding.
+            let _ = gate.recv_timeout(Duration::from_secs(5));
+        });
+        let joined = tokio::spawn(join_thread(thread, done_rx, Some(workers.token())));
+        drop(joined);
+        workers.close();
+        assert!(
+            tokio::time::timeout(Duration::from_millis(20), workers.wait())
+                .await
+                .is_err()
+        );
+        release.send(()).expect("worker still running");
+        tokio::time::timeout(Duration::from_secs(5), workers.wait())
+            .await
+            .expect("joined");
+    }
+
+    #[tokio::test]
+    async fn a_panicking_worker_releases_its_token_and_reports_failure() {
+        let workers = TaskTracker::new();
+        let (done, done_rx) = oneshot::channel();
+        let thread = std::thread::spawn(move || {
+            let _guard = done;
+            panic!("simulated native loop panic");
+        });
+        assert!(!join_thread(thread, done_rx, Some(workers.token())).await);
+        assert!(workers.is_empty());
+    }
 
     fn err(name: &str) -> ConnectError {
         ConnectError {
@@ -1073,14 +1138,15 @@ mod tests {
         };
         let (events, mut rx) = mpsc::channel(8);
         let (_commands, commands) = mpsc::channel(8);
-        let engine = tokio::spawn(run(
-            engine,
+        let workers = TaskTracker::new();
+        let engine = tokio::spawn(Box::new(engine).run_tracked(
             EngineContext {
                 session_id: SessionId::new(),
                 events,
                 commands,
                 cancel: CancellationToken::new(),
             },
+            workers.token(),
         ));
         let first = rx.recv().await.expect("event");
         assert!(matches!(first, EngineEvent::Status(SessionStatus::Connecting)));
@@ -1095,6 +1161,7 @@ mod tests {
             .expect("event");
         assert!(matches!(last, EngineEvent::Status(SessionStatus::Failed(_))));
         engine.await.expect("engine task");
+        assert!(workers.is_empty());
     }
 
     #[test]

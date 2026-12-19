@@ -26,6 +26,7 @@ use terminal_engine::TerminalEmulator;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
+use tokio_util::task::task_tracker::TaskTrackerToken;
 
 pub use cursor::{CursorImage, RemoteCursor};
 pub use files::{FileSlot, RemoteFs};
@@ -459,6 +460,13 @@ pub trait SessionEngine: Send + 'static {
     /// * when `cancel` fires, release resources and return without further
     ///   status events.
     fn run(self: Box<Self>, ctx: EngineContext) -> BoxFuture<'static, ()>;
+
+    /// Runs under supervision. Engines with workers that may outlive their
+    /// future must keep the token until all such workers have stopped, even
+    /// when the future is aborted. The default has no independent workers.
+    fn run_tracked(self: Box<Self>, ctx: EngineContext, _worker: TaskTrackerToken) -> BoxFuture<'static, ()> {
+        self.run(ctx)
+    }
 }
 
 /// Creates fresh engine instances for a session (initial connection and
