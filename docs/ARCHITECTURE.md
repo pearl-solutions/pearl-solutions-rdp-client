@@ -123,7 +123,16 @@ SQLite (`profiles.sqlite3` in the data directory): `connection_profiles`,
 `saved_workspaces`, `saved_workspace_entries` (schema v2, ADR 0014),
 `schema_migrations`. Schema v3 (ADR 0022) rebuilds `connection_profiles` and
 `known_hosts` to allow the `ftp` protocol (SQLite cannot alter their `CHECK`
-constraint); tags and workspace entries are kept. Connection options are a
-typed, versioned JSON blob. Rows failing validation are skipped when loading.
-A database created by a newer version is refused, so a database upgraded to
-schema v3 cannot be opened by older versions.
+constraint). Tags and workspace entries are kept. Schema v4 adds local
+terminals (ADR 0025). Schema v5 adds optional `profile_details` rows for
+local favorites, colors and notes (ADR 0027). Earlier clients refuse v5.
+Connection options are a typed, versioned JSON blob. Rows failing validation
+are skipped when loading.
+
+Bulk edits re-read the selection in one write transaction. External RDP
+and CSV imports use an insert-only transaction after the user confirms
+the preview (ADR 0026). Neither operation starts or changes live sessions.
+The group picker shares the workspace capacity check and ordered credential
+queue. The dashboard observes session events across windows. After a
+connected remote engine reports a loss, the manager emits `ConnectionLost`
+and the UI offers the usual manual retry action.

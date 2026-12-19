@@ -53,6 +53,20 @@ machine or a malicious local administrator.
 - Errors from the credential store are mapped to categories without their
   source (`keyring::Error::BadEncoding` carries raw bytes).
 
+### Catalog and group operations
+
+- Local notes are plain text in SQLite. They are excluded from exports,
+  duplicates and diagnostics. Do not enter credentials there (ADR 0027).
+- Remove credentials before using **RDP / CSV**. This import accepts a
+  fixed set of fields, rejects unsupported CSV headers and saved RDP
+  password fields, and never opens sessions. Imported desktop profiles
+  use a direct connection and start with sharing and graphics disabled.
+  Review the destination before connecting (ADR 0026).
+- Group launch excludes local terminals, even when the group also contains
+  shell commands. Each new session follows the ordinary credential and
+  trust flow. A connection loss alert requires a click to retry.
+- Bulk edits cannot set credentials, trust decisions or device redirection.
+
 ### SSH
 
 - Every host key goes through the trust service: known and matching → accepted;

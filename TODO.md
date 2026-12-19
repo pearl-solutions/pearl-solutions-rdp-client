@@ -92,9 +92,10 @@ or cost decision from the owner first.
 - [x] **Terminal font size** (Ctrl+= / Ctrl+- / Ctrl+0) and font family
       setting; the size is fixed at 14 px today. Mind the keys sent to the
       remote side. Effort: low.
-- [ ] **Import `~/.ssh/config` and `.rdp` files**, and open a `.rdp` passed
-      on the command line, with a strict, size-limited parser and malformed
-      input tests. Effort: medium.
+- [x] **Bulk import of RDP and CSV profiles** with validation, preview and
+      duplicate detection (ADR 0026).
+- [ ] **Import `~/.ssh/config`** and open a `.rdp` passed on the command
+      line. Effort: medium.
 - [ ] **French interface** with a string catalogue so other languages can
       follow. Effort: high. *(decision)*
 
@@ -168,6 +169,8 @@ the current code.
 
 ### Tabs and sessions
 
+- [x] **Session dashboard** across all windows with an attention filter.
+- [x] **In-app alerts for remote connection loss** with manual retry.
 - [x] **Bell marks** on background terminal tabs and sidebar rows.
 - [ ] **Activity marks** for other background output. Effort: low.
 - [x] **Saved workspace order and capacity**: keep new and existing
@@ -196,8 +199,11 @@ the current code.
 
 ### Organisation
 
-- [ ] **Search on several words**, show tags in the list, pick the group
-      from a list in the editor, "Connect the whole group". Effort: low.
+- [x] **Group connection** with a server picker, session reuse and capacity check.
+- [x] **Pinned favorites, colors, visible tags and local notes** (ADR 0027).
+- [x] **Bulk edit** of groups, tags, favorites, colors and RDP resolution.
+- [ ] **Search on several words** and pick the group from a list in the
+      single-profile editor. Effort: low.
 
 ## Features seen in competitors
 
@@ -222,7 +228,7 @@ Devolutions RDM, mRemoteNG, Remmina, Windows App and Jump Desktop
 - [ ] **App lock** with the OS (Windows Hello, Touch ID) or a master
       password. Effort: medium.
 - [ ] **RDP multi-monitor** (span or pick monitors). Effort: medium.
-- [ ] **Templates and bulk edit** of connections. Effort: low.
+- [ ] **Connection templates**. Effort: low.
 - [ ] **Web connections** in a tab (router, iDRAC/iLO, Proxmox admin
       pages). Effort: high.
 - [ ] **Hypervisor and cloud inventory** (Proxmox, Hyper-V, AWS, Azure)

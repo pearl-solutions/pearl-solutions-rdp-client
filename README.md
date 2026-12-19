@@ -44,6 +44,10 @@ runs in it.
 
 ## Install
 
+**Upgrading to 1.10.0** — Before the first launch, back up your profile
+database if you might need to downgrade. Startup migrates it to schema 5.
+Older clients refuse the upgraded database.
+
 Download the file for your system from the [latest release](https://github.com/pearl-solutions/pearl-solutions-rdp-client/releases/latest).
 
 | System | File | First launch |
@@ -124,15 +128,49 @@ test procedure.
   choose SSH, RDP, FTP or Local terminal at the top. `Enter` in a field saves, `Esc` closes it.
   Passwords typed in the form are saved in the system keychain; leave the
   field empty to be asked at connection time.
-- **+ Group** creates a group; drag a connection onto a group to move it.
+- **Dashboard** shows open sessions across all windows, including background
+  sessions. **Needs attention** gathers errors, remote disconnections and
+  unread terminal bells. Use **View** or **Move here** to see a session.
+  When a connected remote session ends, an in-app alert offers a manual
+  retry. A server-initiated logout can also trigger it. Disconnecting or
+  closing a session yourself leaves it quiet. Nothing reconnects automatically.
+- **+ Group** creates a group. Drag a connection onto a group to move it.
+  Click **↗** next to its name to review the matching servers, uncheck any
+  you want to skip, then click **Connect**. Clear the search first to see
+  the whole group. Local terminals are excluded. As with workspaces, open
+  sessions move to this window and a capacity check precedes partial opens.
+- In the connection editor, set **Favorite** to pin a copy above the list.
+  Pick a label color or add a one-line note of up to 512 characters.
+  These three settings stay on this device and are excluded from exports
+  and duplicates. Notes are plain text. Keep passwords out of them.
+  Tags appear in the sidebar and travel with the profile.
+- **Edit…** beside **Connections** selects up to 1,000 profiles from the
+  current search. Click **Next** to change the group, favorite flag or
+  color, replace all tags, or set the initial resolution for an RDP-only
+  selection. An empty replacement clears tags. Unselected fields stay
+  unchanged. The edit succeeds or fails as a whole and leaves open sessions
+  running with their existing settings.
+- **RDP / CSV** previews up to 128 files at once (2 MiB total, 5,000
+  profiles). Remove credentials first. Confirm to save only valid new
+  entries. Duplicates match by protocol, host, port and account. This
+  never opens sessions or overwrites profiles. Imported RDP profiles
+  start with audio, clipboard and graphics pipeline disabled. Gateway
+  and command settings are ignored.
+  - CSV uses UTF-8, commas and one record per line. The header must include
+    `host`. Optional columns are `name`, `port`, `username`, `domain` and
+    `protocol`. RDP is the default. SSH and FTPS require a username. FTP
+    selects explicit TLS. Only RDP accepts a domain.
+  - A `.rdp` file needs `full address:s:` and may include a port, username,
+    domain and desktop size. See [the full format and limits](docs/decisions/0026-bulk-profile-import.md).
 - **Search connections** (top of the list) filters by name, host or tag,
   ignoring case. Groups without a match are hidden and matching groups are
   shown expanded while the search is active (their saved state is kept).
   **×** or `Esc` in the field clears the search. `Ctrl+K` shows the list and
   puts the cursor in the search: `↓` / `↑` pick a connection, `Enter` opens
   it (without an arrow, the first match).
-- **Recent** at the top of the list shows the five connections used last
-  (when there are more than five connections; hidden while searching).
+- **Recent** shows up to five recently used connections below favorites,
+  excluding pinned profiles. It is hidden during search and when there are
+  five or fewer connections.
 - A click on a connection opens a session in a tab (or shows its open
   session); **✎** on hover edits it. Unknown host keys and untrusted
   certificates require an explicit decision.

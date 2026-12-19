@@ -29,3 +29,5 @@ Each record states context, options, decision, consequences, risks and date.
 | [0023](0023-encrypted-connection-archive.md) | Export/import through an archive encrypted with a password (Argon2id, AES-256-GCM); saved passwords only when ticked; replaces the plain JSON export |
 | [0024](0024-rd-gateway.md) | RD Gateway per RDP profile: session credentials by default, otherwise its own user name and keychain password; gateway certificate verified like the server's |
 | [0025](0025-local-terminal.md) | Local terminal (`local-engine`, `alacritty_terminal::tty`): default shell, detected shells, WSL or a custom command, quick tab without saving, storage schema 4; imports skip custom commands |
+| [0026](0026-bulk-profile-import.md) | Preview bounded RDP and CSV imports and insert only new profiles after confirmation |
+| [0027](0027-local-profile-details.md) | Store favorites, colors and plain-text notes locally in schema 5 and edit selected profiles in one transaction |

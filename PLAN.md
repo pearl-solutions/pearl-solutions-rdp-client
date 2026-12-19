@@ -63,6 +63,12 @@ Summary:
   timeout (ADR 0003). A saved workspace checks global capacity before
   opening a subset and orders new and reused tabs together (ADR 0014).
   See `docs/BUILDING.md` for the opt-in frame and native RDP soak tests.
+- **Session and profile management (1.10.0)** includes a cross-window
+  dashboard, local alerts with manual retry and a group picker using the
+  saved workspace queue. Bulk import previews RDP and CSV files before
+  inserting new profiles (ADR 0026). Schema 5 adds local favorites, colors
+  and notes. Bulk editing updates only the selected settings in a single
+  transaction (ADR 0027).
 - **Phase gates:** session survival across tab switch/move/detach/window close
   is covered by `application::workspace` tests; SSH integration tests run
   against an in-process server; RDP end-to-end tests run against a local
