@@ -7,6 +7,7 @@
 //! connection of the sidebar has its own menu (right click).
 
 mod about;
+mod bulk_import;
 mod credentials;
 mod dialogs;
 mod notices;
@@ -42,6 +43,7 @@ use crate::text_input::{Submitted, TextInput};
 use crate::theme;
 
 pub(crate) enum Dialog {
+    BulkImport(Box<bulk_import::BulkImport>),
     Credentials {
         profile: Box<ConnectionProfile>,
         need: CredentialNeed,

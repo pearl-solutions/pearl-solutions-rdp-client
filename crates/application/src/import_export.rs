@@ -21,6 +21,7 @@
 use std::collections::HashSet;
 
 pub mod archive;
+pub mod bulk;
 
 use domain::{
     ConnectionGroup, ConnectionOptions, ConnectionProfile, GroupId, LocalShell, ProfileDraft, ProfileId,
@@ -129,6 +130,9 @@ pub enum ImportError {
     /// Too many entries.
     #[error("the file contains too many profiles or groups")]
     TooManyEntries,
+    /// Unsupported or invalid bulk selection. The reason contains no file data.
+    #[error("{0}")]
+    Bulk(&'static str),
     /// The file is an encrypted archive and no password was given.
     #[error("this archive is encrypted: enter its password")]
     PasswordRequired,

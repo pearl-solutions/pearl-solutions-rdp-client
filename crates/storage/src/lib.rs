@@ -54,6 +54,9 @@ pub enum StorageError {
     /// Referenced row does not exist.
     #[error("not found")]
     NotFound,
+    /// An insert-only batch conflicts with an existing profile.
+    #[error("a profile with this identifier already exists")]
+    ProfileExists,
     /// A schema upgrade would leave rows referencing missing rows; the
     /// upgrade was rolled back and the database left unchanged.
     #[error("the database contains broken references; the schema upgrade was not applied")]
@@ -318,6 +321,25 @@ impl Store {
             "UPDATE connection_profiles SET last_connected_at = ?2 WHERE id = ?1",
             params![id.to_string(), fmt_time(at)],
         )?;
+        Ok(())
+    }
+
+    /// Inserts a whole batch or none of it. An existing identifier, even
+    /// one repeated within the batch, rolls back the transaction.
+    pub fn insert_profiles(&mut self, profiles: &[ConnectionProfile]) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        for profile in profiles {
+            let exists: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM connection_profiles WHERE id = ?1)",
+                params![profile.id.to_string()],
+                |row| row.get(0),
+            )?;
+            if exists {
+                return Err(StorageError::ProfileExists);
+            }
+            Self::write_profile(&tx, profile)?;
+        }
+        tx.commit()?;
         Ok(())
     }
 

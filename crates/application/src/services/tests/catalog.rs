@@ -505,3 +505,44 @@ async fn gateway_settings_and_password_travel_in_archives() {
         None
     );
 }
+
+#[tokio::test]
+async fn bulk_import_commits_only_the_reviewed_snapshot_and_never_opens_sessions() {
+    let (services, _events, dir) = services_with(Arc::new(MemoryStore::unavailable()));
+    let desktop = dir.path().join("Desktop.rdp");
+    let list = dir.path().join("Hosts.csv");
+    std::fs::write(&desktop, "full address:s:desk.example.test\nserver port:i:3390").expect("RDP");
+    std::fs::write(
+        &list,
+        "host,port\nDESK.example.test,3390\nsecond.example.test,\nbad host,",
+    )
+    .expect("CSV");
+    let review = services
+        .preview_bulk_import(vec![desktop.clone(), list.clone()])
+        .await
+        .expect("preview");
+    assert_eq!(
+        (review.ready(), review.duplicates(), review.rows().len()),
+        (2, 1, 4)
+    );
+    assert!(services.load().await.expect("preview only").profiles.is_empty());
+
+    // A second window approves the same endpoint while the first is reviewing.
+    let other = services
+        .preview_bulk_import(vec![desktop])
+        .await
+        .expect("preview");
+    assert_eq!(services.import_bulk(other).await.expect("second import"), 1);
+    let updated = services
+        .preview_bulk_import(vec![list.clone()])
+        .await
+        .expect("preview");
+    assert_eq!(updated.duplicates(), 1);
+    std::fs::write(&list, "host\nchanged.example.test").expect("change source");
+    assert_eq!(services.import_bulk(review).await.expect("original import"), 1);
+    let profiles = services.load().await.expect("catalog").profiles;
+    assert_eq!(profiles.len(), 2);
+    assert!(profiles.iter().any(|p| p.host == "second.example.test"));
+    assert!(profiles.iter().all(|p| !p.has_saved_secret));
+    assert!(services.sessions().is_empty());
+}

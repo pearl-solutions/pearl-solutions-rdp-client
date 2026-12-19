@@ -4,6 +4,7 @@
 //! connection menu, shortcuts, keyboard launcher, recent connections,
 //! remembered layout).
 
+mod bulk_import;
 mod connections;
 mod credential_retry;
 mod file_explorer;

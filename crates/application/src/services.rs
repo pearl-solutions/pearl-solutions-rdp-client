@@ -38,6 +38,7 @@ use crate::config::AppConfig;
 use crate::events::{APP_EVENT_CAPACITY, AppEvent, TransferId};
 use crate::factories::{FtpFactory, LocalFactory, RdpFactory, SshFactory, SshSurface, TypedSecrets};
 use crate::import_export::archive::{self, ArchiveError, ArchiveSecrets};
+use crate::import_export::bulk::{self, BulkPreview};
 use crate::import_export::{self, ImportError};
 use crate::local_fs::{self, LocalListing, MAX_LOCAL_ENTRIES};
 use crate::transfers::{MAX_QUEUED_TRANSFERS, NewTransfer, TransferInfo, TransferJob, TransferQueues};
@@ -1209,6 +1210,27 @@ impl Services {
     }
 
     // ----- import / export --------------------------------------------------
+
+    /// Validate selected external files without writing to the catalog or
+    /// reading any saved credentials.
+    pub async fn preview_bulk_import(&self, paths: Vec<PathBuf>) -> Result<BulkPreview, AppError> {
+        let catalog = self.blocking(|store| store.list_profiles()).await?;
+        tokio::task::spawn_blocking(move || bulk::preview(&paths, &catalog))
+            .await
+            .map_err(|_| AppError::Internal)?
+            .map_err(AppError::from)
+    }
+
+    /// Insert the approved preview atomically. Returns the number inserted,
+    /// excluding endpoints added by another window after the preview.
+    pub async fn import_bulk(&self, preview: BulkPreview) -> Result<usize, AppError> {
+        self.blocking(move |store| {
+            let profiles = preview.into_profiles(&store.list_profiles()?);
+            store.insert_profiles(&profiles)?;
+            Ok(profiles.len())
+        })
+        .await
+    }
 
     /// Writes every profile and group to `path` as an archive encrypted
     /// with `password` (ADR 0023). With `include_secrets`, the saved

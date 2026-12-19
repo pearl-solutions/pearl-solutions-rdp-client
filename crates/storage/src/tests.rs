@@ -143,6 +143,32 @@ fn profile_round_trip() {
 }
 
 #[test]
+fn profile_batches_are_insert_only_and_atomic() {
+    let mut store = Store::open_in_memory().expect("store");
+    let original = rdp_profile("Existing");
+    store.upsert_profile(&original).expect("existing");
+    let added = rdp_profile("New");
+    let mut conflict = original.clone();
+    conflict.name = "Changed".into();
+    assert!(matches!(
+        store.insert_profiles(&[added.clone(), conflict]),
+        Err(StorageError::ProfileExists)
+    ));
+    assert_eq!(store.list_profiles().expect("unchanged"), [original]);
+    let mut invalid = rdp_profile("Invalid");
+    invalid.port = 0;
+    assert!(matches!(
+        store.insert_profiles(&[added.clone(), invalid]),
+        Err(StorageError::Invalid(_))
+    ));
+    assert!(store.get_profile(added.id).expect("rolled back").is_none());
+    store
+        .insert_profiles(&[added.clone(), rdp_profile("Other")])
+        .expect("insert");
+    assert_eq!(store.get_profile(added.id).expect("get"), Some(added));
+}
+
+#[test]
 fn invalid_profile_is_not_written() {
     let mut store = Store::open_in_memory().expect("open");
     let mut p = ssh_profile("x");

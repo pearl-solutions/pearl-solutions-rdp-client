@@ -607,6 +607,13 @@ impl RootView {
                             .on_click(cx.listener(|this, _, _, cx| this.open_transfer(true, cx))),
                     )
                     .child(
+                        small_button("bulk-import", "RDP / CSV")
+                            .flex_1()
+                            .tooltip(tooltip("Preview and import .rdp or CSV files"))
+                            .debug_selector(|| "bulk-import-button".into())
+                            .on_click(cx.listener(|this, _, _, cx| this.open_bulk_import(cx))),
+                    )
+                    .child(
                         small_button("import", "Import…")
                             .flex_1()
                             .tooltip(tooltip("Import connections from an archive"))
