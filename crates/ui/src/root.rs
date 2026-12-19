@@ -86,6 +86,11 @@ pub(crate) enum Dialog {
         error: Option<String>,
         _submit: Subscription,
     },
+    /// Opening a subset needs confirmation before even moving a tab.
+    WorkspaceCapacity {
+        name: String,
+        plan: workspaces::OpenPlan,
+    },
     /// Confirms the deletion of a saved workspace.
     DeleteWorkspace {
         id: SavedWorkspaceId,
@@ -187,9 +192,8 @@ pub struct RootView {
     focus_credentials: bool,
     /// The credentials dialog opened by itself, not on a click.
     credentials_unasked: bool,
-    /// Connections waiting to be started, one after the other (opening a
-    /// saved workspace).
-    pub(crate) connect_queue: VecDeque<ConnectionProfile>,
+    /// Ordered view moves and new connections of a saved workspace.
+    pub(crate) connect_queue: VecDeque<workspaces::OpenStep>,
     /// A queued connection is being started.
     pub(crate) queue_busy: bool,
     _subscriptions: Vec<Subscription>,

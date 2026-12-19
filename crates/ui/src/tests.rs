@@ -77,6 +77,15 @@ impl Harness {
         name: &str,
         layout: Option<LayoutPrefs>,
     ) -> (Self, &'a mut VisualTestContext) {
+        Self::with_config(cx, name, layout, &AppConfig::default())
+    }
+
+    fn with_config<'a>(
+        cx: &'a mut TestAppContext,
+        name: &str,
+        layout: Option<LayoutPrefs>,
+        config: &AppConfig,
+    ) -> (Self, &'a mut VisualTestContext) {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
@@ -87,7 +96,7 @@ impl Harness {
         let (services, streams) = {
             let _guard = runtime.enter();
             Services::new(
-                &AppConfig::default(),
+                config,
                 Store::open_in_memory().expect("store"),
                 credentials.clone(),
                 AppPaths {

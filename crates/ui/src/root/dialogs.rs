@@ -381,6 +381,50 @@ impl RootView {
                 );
                 plain_modal(title, body.into_any_element())
             }
+            Dialog::WorkspaceCapacity { name, plan } => {
+                let reuse = plan.reused();
+                let detail = if plan.can_open() {
+                    "Open what fits in saved order? Existing sessions move to this window. No sessions will close."
+                } else {
+                    "No sessions fit. Close a session to free a slot and try again."
+                };
+                let body = div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .text_center()
+                    .child(div().text_sm().truncate().child(name.clone()))
+                    .child(div().text_sm().child(format!(
+                        "{} of {} session slots in use, including background sessions.",
+                        plan.used, plan.limit
+                    )))
+                    .child(div().text_sm().child(format!(
+                        "Reuse {reuse}  ·  Start {}  ·  Skip {}",
+                        plan.new_sessions,
+                        plan.skipped + plan.missing
+                    )))
+                    .child(div().text_xs().text_color(theme::muted()).child(detail))
+                    .child(
+                        actions_row()
+                            .when(plan.can_open(), |row| {
+                                row.child(
+                                    button("workspace-partial", "Open what fits", true)
+                                        .debug_selector(|| "workspace-partial".into())
+                                        .on_click(cx.listener(|this, _, _, cx| this.confirm_workspace(cx))),
+                                )
+                            })
+                            .child(
+                                button("workspace-limit-cancel", "Cancel", false)
+                                    .debug_selector(|| "workspace-limit-cancel".into())
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.dialog = None;
+                                        this.advance_connect_queue(cx);
+                                        cx.notify();
+                                    })),
+                            ),
+                    );
+                plain_modal("Workspace exceeds the session limit", body.into_any_element())
+            }
             Dialog::DeleteWorkspace { id, name } => {
                 let id = *id;
                 let body =

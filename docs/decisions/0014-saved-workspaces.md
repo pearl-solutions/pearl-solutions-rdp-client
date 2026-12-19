@@ -23,8 +23,16 @@ every reconnection explicit.
   are shown in this window (never duplicated), the other connections are
   connected through the normal flow (saved or prompted credentials,
   host-key and certificate checks), one after the other, so credential
-  prompts never overlap and tabs keep the workspace order. Nothing connects
-  at start-up.
+  prompts never overlap. One queue interleaves view moves and new
+  connections in saved order, after unrelated tabs. A session closed
+  while waiting for its turn is skipped. Nothing connects at start-up.
+- The session limit applies across all windows, including detached and
+  file sessions. When the remaining slots cannot accommodate all new
+  connections, show the counts before moving views or connecting.
+  **Cancel** leaves the layout untouched. **Open what fits** includes
+  all reusable sessions and the first new connections that fit in saved
+  order. If nothing fits, only cancellation is offered. A workspace
+  never closes sessions to free slots.
 - Saved workspaces are not part of profile exports.
 - Tabs can be dragged inside the tab bar. `Workspace::place_tab` moves only
   the view (a dropped tab takes the place of the tab it is dropped on, or
@@ -35,7 +43,10 @@ every reconnection explicit.
 - One more migration to keep compatible; covered by an upgrade test from a
   version 1 database.
 - Opening a large workspace can show several credential prompts in a row;
-  cancelling one moves on to the next connection.
+  cancelling one moves on to the next planned step.
+- The capacity preview does not reserve slots. A session started in another
+  window can consume a slot in the meantime. The manager still enforces the
+  limit on every open.
 
 ## Risks
 - Dragging tabs between two windows is not offered (GPUI drags stay in

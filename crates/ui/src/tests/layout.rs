@@ -269,6 +269,124 @@ fn tabs_are_reordered_by_dragging_without_touching_sessions(cx: &mut TestAppCont
 }
 
 #[gpui::test]
+fn mixed_workspace_preserves_saved_order_after_prompt_cancellation(cx: &mut TestAppContext) {
+    let (h, cx) = Harness::new(cx, "mixed-workspace");
+    let a = h.add_closed_profile(cx, "a", "saved-test-secret");
+    let b = h.add_closed_profile(cx, "b", "saved-test-secret");
+    let prompt = h.add_closed_profile(cx, "prompt", "");
+    let c = h.add_closed_profile(cx, "c", "saved-test-secret");
+    h.root.update(cx, |r, cx| r.connect(b.clone(), cx));
+    let existing = h.wait_refused_session(cx);
+    let workspace = SavedWorkspace::new("Lab", [a.id, b.id, prompt.id, c.id]);
+    h.root.update(cx, |r, cx| r.open_saved_workspace(&workspace, cx));
+    wait_until(cx, "prompt after existing tab", |cx| {
+        h.root
+            .read_with(cx, |r, _| matches!(r.dialog, Some(Dialog::Credentials { .. })))
+    });
+    assert_eq!(h.tab_profiles(cx), vec![a.id, b.id]);
+    assert_eq!(h.active_tab(cx), Some(existing));
+    h.root.update(cx, |r, cx| r.close_credentials(cx));
+    wait_until(cx, "last tab after cancellation", |cx| {
+        h.tab_profiles(cx) == [a.id, b.id, c.id]
+    });
+    assert_eq!(h.services.sessions().len(), 3);
+    assert!(h.sessions_alive(&[existing]));
+
+    // Closing a session while another step waits for credentials cannot
+    // turn the pending view move into a new connection.
+    let again = SavedWorkspace::new("Again", [prompt.id, c.id, b.id, a.id]);
+    h.root.update(cx, |r, cx| r.open_saved_workspace(&again, cx));
+    wait_until(cx, "first prompt", |cx| {
+        h.root
+            .read_with(cx, |r, _| matches!(r.dialog, Some(Dialog::Credentials { .. })))
+    });
+    h.state.update(cx, |s, cx| s.close_session(existing, cx));
+    wait_until(cx, "existing tab closed", |cx| h.tab_profiles(cx) == [a.id, c.id]);
+    h.root.update(cx, |r, cx| r.close_credentials(cx));
+    cx.run_until_parked();
+    assert_eq!(h.tab_profiles(cx), [c.id, a.id]);
+    assert_eq!(h.services.sessions().len(), 2);
+    h.shutdown();
+}
+
+#[gpui::test]
+fn workspace_limit_is_global_and_requires_consent_before_any_move(cx: &mut TestAppContext) {
+    let mut config = AppConfig::default();
+    config.limits.max_sessions = 3;
+    let (h, cx) = Harness::with_config(cx, "workspace-capacity", None, &config);
+    let a = h.add_closed_profile(cx, "a", "saved-test-secret");
+    let b = h.add_closed_profile(cx, "b", "saved-test-secret");
+    let c = h.add_closed_profile(cx, "c", "");
+    let other = h.add_closed_profile(cx, "other", "saved-test-secret");
+    h.root.update(cx, |r, cx| r.connect(b.clone(), cx));
+    let existing = h.wait_refused_session(cx);
+    h.root.update(cx, |r, cx| r.connect(other.clone(), cx));
+    wait_until(cx, "both sessions", |cx| h.tab_profiles(cx) == [b.id, other.id]);
+    let background = h.active_tab(cx).expect("other tab");
+    let window = h.state.update(cx, |s, cx| {
+        let window = s.workspace.add_window();
+        assert!(s.workspace.move_tab(existing, window));
+        assert!(s.workspace.detach(background));
+        cx.notify();
+        window
+    });
+    let workspace = SavedWorkspace::new("Lab", [a.id, b.id, c.id]);
+    let open = |cx: &mut VisualTestContext| {
+        h.root.update(cx, |r, cx| r.open_saved_workspace(&workspace, cx));
+        cx.run_until_parked();
+        assert!(h.root.read_with(cx, |r, _| matches!(
+            r.dialog,
+            Some(Dialog::WorkspaceCapacity { .. })
+        )));
+    };
+    let click = |cx: &mut VisualTestContext, selector: &'static str| {
+        let bounds = cx.debug_bounds(selector).expect(selector);
+        cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+    };
+    open(cx);
+    click(cx, "workspace-limit-cancel");
+    assert!(
+        h.root
+            .read_with(cx, |r, _| r.dialog.is_none() && r.connect_queue.is_empty())
+    );
+    assert!(h.tab_profiles(cx).is_empty());
+    assert_eq!(
+        h.state.read_with(cx, |s, _| s.workspace.window_of(existing)),
+        Some(window)
+    );
+    assert_eq!(h.services.sessions().len(), 2);
+
+    open(cx);
+    click(cx, "workspace-partial");
+    wait_until(cx, "only the first new session fits", |cx| {
+        h.tab_profiles(cx) == [a.id, b.id]
+    });
+    assert!(
+        h.root
+            .read_with(cx, |r, _| r.dialog.is_none() && r.connect_queue.is_empty())
+    );
+    assert_eq!(h.active_tab(cx), Some(existing));
+    assert_eq!(h.services.sessions().len(), 3);
+    assert!(
+        h.state
+            .read_with(cx, |s, _| s.workspace.detached() == [background])
+    );
+
+    // At the limit, no positive action is offered if nothing can be shown.
+    let full = SavedWorkspace::new("Full", [c.id]);
+    h.root.update(cx, |r, cx| r.open_saved_workspace(&full, cx));
+    cx.run_until_parked();
+    assert!(h.root.read_with(cx, |r, _| matches!(
+        &r.dialog, Some(Dialog::WorkspaceCapacity { plan, .. }) if !plan.can_open()
+    )));
+    click(cx, "workspace-limit-cancel");
+    assert_eq!(h.tab_profiles(cx), [a.id, b.id]);
+    assert!(h.sessions_alive(&[existing, background]));
+    h.shutdown();
+}
+
+#[gpui::test]
 fn saved_workspace_reconnects_its_connections_in_order(cx: &mut TestAppContext) {
     let (h, cx) = Harness::new(cx, "workspaces");
     let (state, root) = (h.state.clone(), h.root.clone());

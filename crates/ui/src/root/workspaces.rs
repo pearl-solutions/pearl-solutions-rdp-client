@@ -12,7 +12,9 @@
 //! cancelled, so credential prompts never overlap and tabs keep the
 //! workspace order.
 
-use domain::{ConnectionProfile, ProfileId, SavedWorkspace, SavedWorkspaceId};
+use std::collections::VecDeque;
+
+use domain::{ConnectionProfile, ProfileId, SavedWorkspace, SavedWorkspaceId, SessionId};
 use gpui::{AnyElement, App, AppContext, Context, FontWeight, SharedString, WeakEntity, div, prelude::*, px};
 
 use super::sidebar::icon_button;
@@ -22,32 +24,62 @@ use crate::text_input::{Submitted, TextInput};
 use crate::theme;
 use crate::widgets::{small_button, tooltip};
 
-/// What opening a workspace does with each of its connections.
-#[derive(Debug, Default, PartialEq, Eq)]
-pub(crate) struct OpenPlan {
-    /// Sessions already open, shown in this window.
-    pub(crate) show: Vec<domain::SessionId>,
-    /// Connections to connect, in order.
-    pub(crate) connect: Vec<ConnectionProfile>,
-    /// Connections that no longer exist.
-    pub(crate) missing: usize,
+/// A session to move must never become a new connection if the user
+/// closes it while another step is waiting for credentials.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OpenStep {
+    Show(SessionId),
+    Connect(ProfileId),
 }
 
-/// Plans the opening of `workspace`: existing sessions are reused (never
-/// duplicated), deleted connections are skipped.
-pub(crate) fn plan_open(
+/// One ordered queue for both existing sessions and new connections.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct OpenPlan {
+    steps: VecDeque<OpenStep>,
+    pub(super) used: usize,
+    pub(super) limit: usize,
+    pub(super) new_sessions: usize,
+    pub(super) skipped: usize,
+    pub(super) missing: usize,
+}
+
+impl OpenPlan {
+    pub(crate) fn can_open(&self) -> bool {
+        !self.steps.is_empty()
+    }
+
+    pub(super) fn reused(&self) -> usize {
+        self.steps.len() - self.new_sessions
+    }
+}
+
+/// Allocate free slots to new connections in saved order. Existing
+/// sessions still fit even after the last slot has been allocated.
+fn plan_open(
     workspace: &SavedWorkspace,
     profiles: &[ConnectionProfile],
-    open_session: impl Fn(ProfileId) -> Option<domain::SessionId>,
+    used: usize,
+    limit: usize,
+    open_session: impl Fn(ProfileId) -> Option<SessionId>,
 ) -> OpenPlan {
-    let mut plan = OpenPlan::default();
+    let mut plan = OpenPlan {
+        steps: VecDeque::new(),
+        used,
+        limit,
+        new_sessions: 0,
+        skipped: 0,
+        missing: 0,
+    };
     for id in &workspace.profiles {
-        match profiles.iter().find(|p| p.id == *id) {
-            None => plan.missing += 1,
-            Some(profile) => match open_session(*id) {
-                Some(session) => plan.show.push(session),
-                None => plan.connect.push(profile.clone()),
-            },
+        if !profiles.iter().any(|p| p.id == *id) {
+            plan.missing += 1;
+        } else if let Some(session) = open_session(*id) {
+            plan.steps.push_back(OpenStep::Show(session));
+        } else if plan.new_sessions < limit.saturating_sub(used) {
+            plan.steps.push_back(OpenStep::Connect(*id));
+            plan.new_sessions += 1;
+        } else {
+            plan.skipped += 1;
         }
     }
     plan
@@ -220,22 +252,40 @@ impl RootView {
         cx.notify();
     }
 
-    /// Opens a saved workspace in this window: shows its open sessions and
-    /// connects the others, one after the other.
+    /// Ask before moving any views or starting any connections if the
+    /// workspace would exceed the global limit, including detached sessions.
     pub(crate) fn open_saved_workspace(&mut self, workspace: &SavedWorkspace, cx: &mut Context<Self>) {
-        let window_id = self.window_id;
         let plan = {
             let state = self.state.read(cx);
-            plan_open(workspace, &state.catalog.profiles, |id| {
-                state.profile_session(id).map(|s| s.snapshot.id)
-            })
+            let sessions = state.services.sessions();
+            plan_open(
+                workspace,
+                &state.catalog.profiles,
+                sessions.len(),
+                sessions.max_sessions(),
+                |id| state.profile_session(id).map(|s| s.snapshot.id),
+            )
         };
-        let name = workspace.name.clone();
-        self.state.update(cx, |state, cx| {
-            for session in &plan.show {
-                state.workspace.open_tab(window_id, *session);
-            }
-            if plan.missing > 0 {
+        if plan.skipped > 0 {
+            self.dialog = Some(Dialog::WorkspaceCapacity {
+                name: workspace.name.clone(),
+                plan,
+            });
+            cx.notify();
+        } else {
+            self.queue_workspace(&workspace.name, plan, cx);
+        }
+    }
+
+    pub(crate) fn confirm_workspace(&mut self, cx: &mut Context<Self>) {
+        if let Some(Dialog::WorkspaceCapacity { name, plan }) = self.dialog.take() {
+            self.queue_workspace(&name, plan, cx);
+        }
+    }
+
+    fn queue_workspace(&mut self, name: &str, plan: OpenPlan, cx: &mut Context<Self>) {
+        if plan.missing > 0 {
+            self.state.update(cx, |state, cx| {
                 state.notify_user(
                     NoticeLevel::Info,
                     format!(
@@ -244,13 +294,11 @@ impl RootView {
                     ),
                     cx,
                 );
-            }
-            cx.notify();
-        });
-        // Queued connections never duplicate one already waiting.
-        for profile in plan.connect {
-            if !self.connect_queue.iter().any(|p| p.id == profile.id) {
-                self.connect_queue.push_back(profile);
+            });
+        }
+        for step in plan.steps {
+            if !self.connect_queue.contains(&step) {
+                self.connect_queue.push_back(step);
             }
         }
         self.editor = None;
@@ -259,13 +307,50 @@ impl RootView {
         cx.notify();
     }
 
-    /// Starts the next queued connection unless one is in progress or a
-    /// credential prompt is open.
+    /// Move reusable views in order until the next asynchronous connection.
+    /// Recheck before each start: another window can open a session while
+    /// a credential prompt is on screen. The manager enforces the final limit.
     pub(crate) fn advance_connect_queue(&mut self, cx: &mut Context<Self>) {
-        if self.queue_busy || matches!(self.dialog, Some(Dialog::Credentials { .. })) {
+        if self.connect_queue.is_empty()
+            || self.queue_busy
+            || matches!(
+                self.dialog,
+                Some(Dialog::Credentials { .. } | Dialog::WorkspaceCapacity { .. })
+            )
+        {
             return;
         }
-        if let Some(profile) = self.connect_queue.pop_front() {
+        self.focus_active = true;
+        let next = self.state.update(cx, |state, cx| {
+            while let Some(step) = self.connect_queue.pop_front() {
+                let sessions = state.services.sessions();
+                let session = match step {
+                    OpenStep::Show(session) => session,
+                    OpenStep::Connect(id) => {
+                        if let Some(info) = state.profile_session(id) {
+                            info.snapshot.id
+                        } else if sessions.len() >= sessions.max_sessions() {
+                            state.notify_user(
+                                NoticeLevel::Info,
+                                "Session limit reached. Skipped a connection.",
+                                cx,
+                            );
+                            continue;
+                        } else if let Some(profile) = state.catalog.profiles.iter().find(|p| p.id == id) {
+                            return Some(profile.clone());
+                        } else {
+                            continue;
+                        }
+                    }
+                };
+                if sessions.snapshot(session).is_some() {
+                    state.workspace.open_tab(self.window_id, session);
+                    cx.notify();
+                }
+            }
+            None
+        });
+        if let Some(profile) = next {
             self.queue_busy = true;
             self.connect(profile, cx);
         }
@@ -476,16 +561,35 @@ mod tests {
     fn opening_reuses_sessions_and_skips_deleted_connections() {
         let (a, b, c) = (profile("a"), profile("b"), profile("c"));
         let gone = ProfileId::new();
-        let workspace = SavedWorkspace::new("Lab", [c.id, gone, a.id, b.id]);
+        let workspace = SavedWorkspace::new("Lab", [c.id, gone, b.id, a.id]);
         let open_b = SessionId::new();
-        let plan = plan_open(&workspace, &[a.clone(), b.clone(), c.clone()], |id| {
+        let plan = plan_open(&workspace, &[a.clone(), b.clone(), c.clone()], 1, 3, |id| {
             (id == b.id).then_some(open_b)
         });
-        assert_eq!(plan.show, vec![open_b]);
         assert_eq!(
-            plan.connect.iter().map(|p| p.id).collect::<Vec<_>>(),
-            vec![c.id, a.id]
+            plan.steps,
+            [
+                OpenStep::Connect(c.id),
+                OpenStep::Show(open_b),
+                OpenStep::Connect(a.id)
+            ]
         );
         assert_eq!(plan.missing, 1);
+        assert_eq!(plan.skipped, 0);
+    }
+
+    #[test]
+    fn full_workspace_still_includes_later_existing_sessions() {
+        let profiles: Vec<_> = (0..64).map(|i| profile(&format!("p{i}"))).collect();
+        let last = profiles[63].id;
+        let workspace = SavedWorkspace::new("Lab", profiles.iter().map(|p| p.id));
+        let open = SessionId::new();
+        for used in [1, 31, 32] {
+            let plan = plan_open(&workspace, &profiles, used, 32, |id| (id == last).then_some(open));
+            assert_eq!(plan.new_sessions, 32 - used);
+            assert_eq!(plan.skipped, 63 - plan.new_sessions);
+            assert_eq!(plan.steps.back(), Some(&OpenStep::Show(open)));
+            assert_eq!(plan.steps.len(), plan.new_sessions + 1);
+        }
     }
 }
