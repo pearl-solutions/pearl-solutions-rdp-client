@@ -13,6 +13,7 @@ mod dashboard;
 mod dialogs;
 mod notices;
 mod profile_menu;
+mod selection;
 mod send_keys;
 mod session_area;
 mod shortcuts;
@@ -48,6 +49,8 @@ pub(crate) enum Dialog {
         attention_only: bool,
     },
     BulkImport(Box<bulk_import::BulkImport>),
+    Selection(Box<selection::Selection>),
+    BatchEdit(Box<selection::BatchEdit>),
     Credentials {
         profile: Box<ConnectionProfile>,
         need: CredentialNeed,

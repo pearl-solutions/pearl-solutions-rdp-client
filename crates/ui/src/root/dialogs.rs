@@ -125,6 +125,8 @@ impl RootView {
         match dialog {
             Dialog::Dashboard { .. } => self.render_dashboard(cx),
             Dialog::BulkImport(import) => self.render_bulk_import(import, cx),
+            Dialog::Selection(selection) => self.render_selection(selection, cx),
+            Dialog::BatchEdit(edit) => self.render_batch_edit(edit, cx),
             Dialog::Credentials { .. } => self.render_credentials(dialog, cx),
             Dialog::CloseSession(id) => {
                 let id = *id;
@@ -386,7 +388,7 @@ impl RootView {
             Dialog::WorkspaceCapacity { name, plan } => {
                 let reuse = plan.reused();
                 let detail = if plan.can_open() {
-                    "Open what fits in saved order? Existing sessions move to this window. No sessions will close."
+                    "Open what fits in the listed order? Existing sessions move to this window. No sessions will close."
                 } else {
                     "No sessions fit. Close a session to free a slot and try again."
                 };
@@ -425,7 +427,7 @@ impl RootView {
                                     })),
                             ),
                     );
-                plain_modal("Workspace exceeds the session limit", body.into_any_element())
+                plain_modal("Session limit exceeded", body.into_any_element())
             }
             Dialog::DeleteWorkspace { id, name } => {
                 let id = *id;

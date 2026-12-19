@@ -12,9 +12,9 @@
 //! cancelled, so credential prompts never overlap and tabs keep the
 //! workspace order.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 
-use domain::{ConnectionProfile, ProfileId, SavedWorkspace, SavedWorkspaceId, SessionId};
+use domain::{ConnectionProfile, ProfileId, Protocol, SavedWorkspace, SavedWorkspaceId, SessionId};
 use gpui::{AnyElement, App, AppContext, Context, FontWeight, SharedString, WeakEntity, div, prelude::*, px};
 
 use super::sidebar::icon_button;
@@ -29,7 +29,7 @@ use crate::widgets::{small_button, tooltip};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum OpenStep {
     Show(SessionId),
-    Connect(ProfileId),
+    Connect(ProfileId, Protocol),
 }
 
 /// One ordered queue for both existing sessions and new connections.
@@ -56,7 +56,7 @@ impl OpenPlan {
 /// Allocate free slots to new connections in saved order. Existing
 /// sessions still fit even after the last slot has been allocated.
 fn plan_open(
-    workspace: &SavedWorkspace,
+    requested: &[ProfileId],
     profiles: &[ConnectionProfile],
     used: usize,
     limit: usize,
@@ -70,13 +70,16 @@ fn plan_open(
         skipped: 0,
         missing: 0,
     };
-    for id in &workspace.profiles {
-        if !profiles.iter().any(|p| p.id == *id) {
+    let protocols: HashMap<_, _> = profiles.iter().map(|p| (p.id, p.protocol())).collect();
+    for id in requested {
+        let Some(&protocol) = protocols.get(id) else {
             plan.missing += 1;
-        } else if let Some(session) = open_session(*id) {
+            continue;
+        };
+        if let Some(session) = open_session(*id) {
             plan.steps.push_back(OpenStep::Show(session));
         } else if plan.new_sessions < limit.saturating_sub(used) {
-            plan.steps.push_back(OpenStep::Connect(*id));
+            plan.steps.push_back(OpenStep::Connect(*id, protocol));
             plan.new_sessions += 1;
         } else {
             plan.skipped += 1;
@@ -255,11 +258,17 @@ impl RootView {
     /// Ask before moving any views or starting any connections if the
     /// workspace would exceed the global limit, including detached sessions.
     pub(crate) fn open_saved_workspace(&mut self, workspace: &SavedWorkspace, cx: &mut Context<Self>) {
+        self.open_profiles(&workspace.name, &workspace.profiles, cx);
+    }
+
+    /// The group picker and saved workspaces use the same capacity checks,
+    /// ordered credential prompts and session reuse policy.
+    pub(super) fn open_profiles(&mut self, name: &str, ids: &[ProfileId], cx: &mut Context<Self>) {
         let plan = {
             let state = self.state.read(cx);
             let sessions = state.services.sessions();
             plan_open(
-                workspace,
+                ids,
                 &state.catalog.profiles,
                 sessions.len(),
                 sessions.max_sessions(),
@@ -268,12 +277,12 @@ impl RootView {
         };
         if plan.skipped > 0 {
             self.dialog = Some(Dialog::WorkspaceCapacity {
-                name: workspace.name.clone(),
+                name: name.to_owned(),
                 plan,
             });
             cx.notify();
         } else {
-            self.queue_workspace(&workspace.name, plan, cx);
+            self.queue_workspace(name, plan, cx);
         }
     }
 
@@ -326,7 +335,7 @@ impl RootView {
                 let sessions = state.services.sessions();
                 let session = match step {
                     OpenStep::Show(session) => session,
-                    OpenStep::Connect(id) => {
+                    OpenStep::Connect(id, protocol) => {
                         if let Some(info) = state.profile_session(id) {
                             info.snapshot.id
                         } else if sessions.len() >= sessions.max_sessions() {
@@ -336,7 +345,12 @@ impl RootView {
                                 cx,
                             );
                             continue;
-                        } else if let Some(profile) = state.catalog.profiles.iter().find(|p| p.id == id) {
+                        } else if let Some(profile) = state
+                            .catalog
+                            .profiles
+                            .iter()
+                            .find(|p| p.id == id && p.protocol() == protocol)
+                        {
                             return Some(profile.clone());
                         } else {
                             continue;
@@ -563,15 +577,19 @@ mod tests {
         let gone = ProfileId::new();
         let workspace = SavedWorkspace::new("Lab", [c.id, gone, b.id, a.id]);
         let open_b = SessionId::new();
-        let plan = plan_open(&workspace, &[a.clone(), b.clone(), c.clone()], 1, 3, |id| {
-            (id == b.id).then_some(open_b)
-        });
+        let plan = plan_open(
+            &workspace.profiles,
+            &[a.clone(), b.clone(), c.clone()],
+            1,
+            3,
+            |id| (id == b.id).then_some(open_b),
+        );
         assert_eq!(
             plan.steps,
             [
-                OpenStep::Connect(c.id),
+                OpenStep::Connect(c.id, c.protocol()),
                 OpenStep::Show(open_b),
-                OpenStep::Connect(a.id)
+                OpenStep::Connect(a.id, a.protocol())
             ]
         );
         assert_eq!(plan.missing, 1);
@@ -585,7 +603,9 @@ mod tests {
         let workspace = SavedWorkspace::new("Lab", profiles.iter().map(|p| p.id));
         let open = SessionId::new();
         for used in [1, 31, 32] {
-            let plan = plan_open(&workspace, &profiles, used, 32, |id| (id == last).then_some(open));
+            let plan = plan_open(&workspace.profiles, &profiles, used, 32, |id| {
+                (id == last).then_some(open)
+            });
             assert_eq!(plan.new_sessions, 32 - used);
             assert_eq!(plan.skipped, 63 - plan.new_sessions);
             assert_eq!(plan.steps.back(), Some(&OpenStep::Show(open)));

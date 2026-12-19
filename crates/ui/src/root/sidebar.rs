@@ -590,6 +590,14 @@ impl RootView {
                             .text_color(theme::muted())
                             .child("CONNECTIONS"),
                     )
+                    .when(has_profiles && !no_match, |row| {
+                        row.child(
+                            small_button("batch-select", "Edit…")
+                                .tooltip(tooltip("Edit multiple connections in the current results"))
+                                .debug_selector(|| "batch-select".into())
+                                .on_click(cx.listener(|this, _, _, cx| this.open_batch_selection(cx))),
+                        )
+                    })
                     .child(
                         small_button("new-group", "+ Group")
                             .on_click(cx.listener(|this, _, _, cx| this.open_group_dialog(None, cx))),
@@ -649,6 +657,12 @@ impl RootView {
             .as_ref()
             .map_or_else(|| "Ungrouped".to_owned(), |g| g.name.clone());
         let count = section.profiles.len();
+        let servers: Vec<_> = section
+            .profiles
+            .iter()
+            .filter(|p| p.protocol() != Protocol::Local)
+            .map(|p| p.id)
+            .collect();
         let collapsed = !searching && self.state.read(cx).is_group_collapsed(group_id);
         let hover_group = SharedString::from(format!("group-header-{index}"));
 
@@ -750,9 +764,20 @@ impl RootView {
                         theme::muted()
                     })
                     .truncate()
-                    .child(name),
+                    .child(name.clone()),
             )
             .child(actions)
+            .when(!servers.is_empty(), |header| {
+                header.child(
+                    icon_button(("group-connect", index), "↗")
+                        .debug_selector(move || format!("group-connect-{index}"))
+                        .tooltip(tooltip("Choose servers to connect in this group"))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.open_group_connections(name.clone(), servers.clone(), cx);
+                        })),
+                )
+            })
             .child(
                 div()
                     .flex()

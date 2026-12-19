@@ -15,6 +15,7 @@ mod local_terminal;
 mod profile_editor;
 mod prompts;
 mod rdp;
+mod selection;
 mod terminal;
 
 use std::path::PathBuf;
