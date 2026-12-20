@@ -59,7 +59,11 @@ release archives.
 1. Install FreeRDP with [Homebrew](https://brew.sh): `brew install freerdp`.
    The app does not start without it.
 2. Unzip the archive and move **Pearl Solutions Remote Client.app** to
-   **Applications**.
+   **Applications** with the Finder (drag it). Do this before the first
+   launch: macOS runs an app opened where it was unzipped from a hidden
+   read-only copy, and that copy cannot update itself ("macOS runs this
+   copy from a read-only location"). If that message appears, quit the app,
+   move it with the Finder, and open it again.
 3. Open it. The app is not notarized, so macOS refuses to open it the first
    time:
    - **macOS 15 (Sequoia) and later:** click **Done** in the warning, open

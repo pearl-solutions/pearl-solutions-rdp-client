@@ -166,6 +166,9 @@ impl UpdateService {
         else {
             return Err(UpdateError::Unsupported);
         };
+        if layout.translocated() {
+            return Err(UpdateError::Translocated);
+        }
         let staging = layout.staging_dir().ok_or(UpdateError::Unsupported)?;
         let fresh = staging.clone();
         blocking(move || remove_if_exists(&fresh)).await?;

@@ -98,6 +98,11 @@ pub enum UpdateError {
         "this copy of the application cannot update itself; download the new version from the release page"
     )]
     Unsupported,
+    /// macOS runs this copy from a read-only place (App Translocation).
+    #[error(
+        "macOS runs this copy from a read-only location because it was opened where it was unzipped; move the application with the Finder (for example to Applications), open it again, then update"
+    )]
+    Translocated,
     /// File system error while installing.
     #[error("cannot install the update: {0}")]
     Io(String),

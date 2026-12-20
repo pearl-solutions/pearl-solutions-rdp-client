@@ -80,6 +80,14 @@ impl Layout {
         }
     }
 
+    /// Whether macOS runs this copy from a random read-only mount (App
+    /// Translocation of a quarantined app that was never moved with the
+    /// Finder): it cannot be replaced in place.
+    pub fn translocated(&self) -> bool {
+        matches!(self, Layout::MacBundle { bundle }
+            if bundle.components().any(|c| c.as_os_str() == "AppTranslocation"))
+    }
+
     /// Staging folder (download and extraction), next to the installation.
     pub fn staging_dir(&self) -> Option<PathBuf> {
         let parent = match self {
@@ -313,6 +321,11 @@ mod tests {
             })
         );
         assert_eq!(Layout::detect("macos", &r.join("bin").join(PRODUCT)), None);
+        assert!(!Layout::detect("macos", &mac_exe).expect("bundle").translocated());
+        let moved = Path::new("/private/var/folders/x/T/AppTranslocation/0A1B/d")
+            .join("Pearl Solutions Remote Client.app/Contents/MacOS")
+            .join(PRODUCT);
+        assert!(Layout::detect("macos", &moved).expect("bundle").translocated());
 
         let linux = r.join("bin").join(PRODUCT);
         assert_eq!(
