@@ -50,7 +50,15 @@ if (-not $match.Success) {
     throw 'Cannot read the version from [workspace.package] in Cargo.toml.'
 }
 $version = $match.Groups[1].Value
-$arch = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'aarch64' } else { 'x86_64' }
+# Architecture of the binary cargo builds (the rustc host), not of the
+# shell: an emulated x64 shell on ARM64 must not mislabel the archive, since
+# the updater picks archives by name.
+$rustcHost = rustc -vV | Select-String '^host: (\S+)' | ForEach-Object { $_.Matches[0].Groups[1].Value }
+$arch = switch -Wildcard ($rustcHost) {
+    'x86_64-*' { 'x86_64' }
+    'aarch64-*' { 'aarch64' }
+    default { throw "Unsupported rustc host '$rustcHost'." }
+}
 $name = "pearl-solutions-remote-client-$version-windows-$arch"
 $stage = Join-Path $OutDir $name
 $zip = "$stage.zip"

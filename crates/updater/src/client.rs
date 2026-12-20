@@ -489,6 +489,34 @@ mod tests {
         assert!(matches!(result, Err(UpdateError::NoAsset(p)) if p == "linux-x86_64"));
     }
 
+    #[tokio::test]
+    async fn other_architecture_builds_are_never_downloaded() {
+        let version = Version::new(1, 2, 0);
+        let pairs = [("linux", "aarch64", "x86_64"), ("windows", "x86_64", "aarch64")];
+        for (os, running, published) in pairs {
+            let running = Platform::for_target(os, running).expect("running");
+            let published = Platform::for_target(os, published).expect("published");
+            let archive = b"other architecture".to_vec();
+            let name = published.asset_name(&version);
+            let sums = format!("{}  {name}\n", sha_hex(&archive));
+            let base = format!("/{REPOSITORY}/releases/download/v1.2.0");
+            let base = serve(HashMap::from([
+                (format!("{base}/{SUMS_FILE}"), (200, sums.into_bytes())),
+                (format!("{base}/{name}"), (200, archive)),
+            ]))
+            .await;
+            let dir = tempfile::tempdir().expect("dir");
+            let result = updater(&base)
+                .download(&release("1.2.0"), running, dir.path(), &|_, _| {})
+                .await;
+            assert!(
+                matches!(&result, Err(UpdateError::NoAsset(p)) if *p == running.to_string()),
+                "{running}: {result:?}"
+            );
+            assert_eq!(std::fs::read_dir(dir.path()).expect("dir").count(), 0);
+        }
+    }
+
     #[test]
     fn only_github_hosts_over_https_are_allowed() {
         let github = Endpoints::github();

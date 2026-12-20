@@ -2,7 +2,10 @@
 
 - Date: 2026-12-02
 - Status: accepted (not exercised yet: the first tagged run is planned with
-  the next feature)
+  the next feature). *Note 2026-12-20: exercised since v1.0.0; tagged runs
+  have drafted every release since then (v1.10.0 is the latest), and the
+  maintainer publishes them by hand. The notes now come from `scripts/release-notes.sh` (see the
+  end of this record).*
 
 ## Context
 The `Package` workflow already built portable archives for Windows x86_64,
@@ -62,3 +65,23 @@ action receives a write token).
   since the previous tag) rather than `--generate-notes`, which lists
   merged pull requests only and missed direct pushes to `main`. Commit
   subjects that are not Conventional Commits land in "Other changes".
+
+## Addendum (2026-12-20): ARM64 archives
+
+- The `windows` and `linux` jobs are matrices over `x86_64` (`windows-2022`,
+  `ubuntu-24.04`) and `aarch64` (`windows-11-arm` with the vcpkg triplet
+  `arm64-windows`, `ubuntu-24.04-arm`). Each builds natively; there is no
+  cross-compilation. macOS stays arm64 only.
+- Names follow the existing scheme
+  (`pearl-solutions-remote-client-<version>-<os>-<arch>.<ext>`); the
+  x86_64 and macOS names are unchanged, so installed versions keep
+  updating. The `release` job needs the three build jobs; the aarch64
+  legs are marked `continue-on-error`, so a failed aarch64 leg is meant
+  not to block the draft, which then ships without that archive
+  (`docs/RELEASING.md`). Not exercised yet.
+- The updater (ADR 0018) derives the archive name from
+  `std::env::consts::{OS, ARCH}` and looks it up by exact name in
+  `SHA256SUMS.txt`; a release without the running architecture's archive
+  is refused (`NoAsset`) and nothing is downloaded.
+- The aarch64 jobs have not run on GitHub yet (see `docs/BUILDING.md`,
+  "ARM64 builds").

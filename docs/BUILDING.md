@@ -42,8 +42,10 @@ binary, `pearl-solutions-remote-client.desktop`, the Pearl icons (hicolor sizes 
 the licence and a README with the per-user install commands. Shared
 libraries (FreeRDP 3, Vulkan, fontconfig, xkbcommon, X11/Wayland) are not
 bundled: the target system must provide them, so a build made on Ubuntu
-24.04 runs on distributions at least as recent (glibc, `freerdp3`). This
-script has not been run yet (written on Windows).
+24.04 runs on distributions at least as recent (glibc, `freerdp3`). The
+`Package` workflow runs this script on Ubuntu 24.04 for every release tag
+(since v1.0.0); the resulting archive has not been tried on a physical
+Linux display (see `README.md`, "Verification status").
 
 ### Building without FreeRDP
 
@@ -112,22 +114,27 @@ in `.gitignore`; `--runtime-shaders` works as for `package-macos.sh`.
   `Contents/Frameworks` with `dylibbundler` (`brew install dylibbundler`).
   Review their licences (for example LGPL/GPL via ffmpeg) before
   redistributing the bundle.
-- The bundle is ad-hoc signed and not notarized, so Gatekeeper warns on
-  other Macs. This script has not been run on a Mac yet.
+- The bundle is ad-hoc signed and not notarized, so Gatekeeper blocks it on
+  other Macs until the user allows it (see `docs/USER_GUIDE.md`). The
+  `Package` workflow runs this script on a `macos-15` runner for every
+  release tag (since v1.0.0).
 
 Data directory: `~/Library/Application Support/com.PearlSolutions.RemoteClient/`
 (database, `logs/`, private FreeRDP directory).
 
 Not verified on macOS: real SSH/RDP connections, Keychain storage in a desktop
-session, the RDP shadow end-to-end tests, an app bundle, signing and
-notarization (see `PLAN.md` §12).
+session, the RDP shadow end-to-end tests, the first launch of a downloaded
+bundle on another Mac, signing and notarization (see `PLAN.md` §12). Local
+terminals were tested on macOS (ADR 0025).
 
 ### Windows
 
 Verified on Windows 11 x64 with Visual Studio 2022 Build Tools (MSVC), Rust
 stable, LLVM 23 and FreeRDP 3.32.2 from vcpkg. The debug build compiles, the
-unit tests pass and the app starts. Connections to a real RDP server were not
-tested.
+unit tests pass and the app starts. No test against a real RDP server is
+recorded here; the project owner reports RDP connections and the text
+clipboard working on real servers (manual use, see `README.md`,
+"Verification status").
 
 ```powershell
 winget install --id NASM.NASM -e      # assembler for aws-lc (russh crypto)
@@ -180,25 +187,42 @@ because Windows locks the running exe and DLLs. `-OutDir` writes elsewhere
 ```
 
 The script builds the release binary and writes
-`dist\pearl-solutions-remote-client-<version>-windows-x86_64\` and a zip of it:
+`dist\pearl-solutions-remote-client-<version>-windows-<arch>\` and a zip of it:
 `pearl-solutions-remote-client.exe` (Pearl icon and version information embedded by
 `crates/app/build.rs`), the vcpkg DLLs (FreeRDP, WinPR, OpenSSL, zlib,
 cJSON) and their licence notices in `licenses\`. Release builds open no
 console window; diagnostics go to the log files. Pass `-VcpkgInstalled` when
 `PKG_CONFIG_PATH` is not set.
 
-Not done: installer (MSI/EXE), code signing, Start menu entry. The folder was
-started only on the build machine; on another PC, OpenSSL's legacy provider
-(MD4 for NTLM) may also need `OPENSSL_MODULES` pointing to the folder (not
-verified).
+The `Package` workflow builds this archive for every release tag (since
+v1.0.0). Not done: installer (MSI/EXE), code signing, Start menu entry.
+OpenSSL's legacy provider (MD4 for NTLM) may need `OPENSSL_MODULES`
+pointing to the folder on some PCs (not verified).
 
-## Release builds for the three platforms
+## Release builds
 
-The `Package` workflow (`.github/workflows/package.yml`) builds the three
-portable archives on GitHub runners: Windows x86_64 (FreeRDP from vcpkg at a
-pinned commit), Linux x86_64 (Ubuntu 24.04 packages) and macOS arm64
-(Homebrew). Each job runs the platform script above. No installer, signing
-or notarization yet (`PLAN.md` §12).
+The `Package` workflow (`.github/workflows/package.yml`) builds five
+portable archives on GitHub runners: Windows x86_64 and aarch64 (FreeRDP
+from vcpkg at a pinned commit), Linux x86_64 and aarch64 (Ubuntu 24.04
+packages) and macOS arm64 (Homebrew). Each job runs the platform script
+above on a native runner of its architecture (no cross-compilation). No
+installer, signing or notarization yet (`PLAN.md` §12).
+
+### ARM64 builds (not verified yet)
+
+The aarch64 jobs were added without running them: GitHub Actions could not
+be run while writing them, and no ARM64 device was available. Until a
+tagged run succeeds and an archive has been tried on a device, treat them
+as unverified.
+
+| Job | Runner | Native inputs | Open questions |
+|---|---|---|---|
+| Linux aarch64 | `ubuntu-24.04-arm` | `freerdp3-dev` and the other Ubuntu packages, arm64 builds of the same versions as x86_64 | GPUI (Vulkan, Wayland/X11) has not been built or run on aarch64 here. |
+| Windows aarch64 | `windows-11-arm` | vcpkg triplet `arm64-windows` (the release-only triplet used on x64 has no ARM64 counterpart in vcpkg's community triplets), same vcpkg commit | The job needs an ARM64 `libclang.dll` in `C:\Program Files\LLVM\bin` for bindgen and fails early with a clear error if the runner image has none or only an x64 one (the image lists LLVM, of unknown architecture); aws-lc (russh) needs clang rather than NASM on ARM64; GPUI's DirectX renderer is untested on ARM64. |
+
+`scripts/package-windows.ps1` names the archive after the rustc host
+(`x86_64` or `aarch64`), so an emulated x64 shell cannot mislabel it, and
+each job uploads only the archive whose name carries its architecture.
 
 - **From the Actions tab** (`Run workflow`): the archives are attached to the
   run as artifacts (test builds; nothing is published, even when the run is
@@ -232,12 +256,13 @@ up-to-date `main`. In short:
 
 4. The `Package` workflow checks that the tag is `v` followed by the
    `Cargo.toml` version (`scripts/check-release-version.sh`; a mismatch
-   stops the run before any build), builds the three archives, computes
-   `SHA256SUMS.txt`, and creates a draft release `v0.2.0` with the four
+   stops the run before any build), builds the five archives, computes
+   `SHA256SUMS.txt`, and creates a draft release `v0.2.0` with the six
    files and notes generated from the commits since the previous tag
    (`scripts/release-notes.sh`). Pre-release
-   tags (with `-`) create a pre-release. If any platform fails, no release
-   is created. Re-running the workflow replaces the files of the draft; once
+   tags (with `-`) create a pre-release. If an x86_64 or the macOS build
+   fails, no release is created (a failed aarch64 build is not meant to
+   block it, see `RELEASING.md`). Re-running the workflow replaces the files of the draft; once
    the release is published, a re-run fails instead of changing its files
    (publish a new version to ship new builds).
 5. Download one archive from the draft, try it, edit the notes if needed,
@@ -281,9 +306,13 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
-The tests use only local resources: an in-process SSH server (russh), an
-in-memory SFTP server, in-memory SQLite and credential stores, GPUI's headless
-test platform.
+The tests use only local resources: an in-process SSH server and SSH agent
+(russh), an in-memory SFTP server, an in-process FTP/FTPS server with a test
+certificate authority, a loopback HTTP server for the updater client, real
+local programs (`/bin/sh`) for the local terminal tests (Unix only),
+in-memory SQLite and credential stores, GPUI's headless test platform. The
+updater test against the real GitHub releases needs the network and is
+ignored by default.
 
 ### RDP end-to-end tests
 

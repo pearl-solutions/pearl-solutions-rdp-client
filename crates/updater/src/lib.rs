@@ -122,7 +122,15 @@ impl Platform {
     /// The platform this program was built for, when releases can exist
     /// for it.
     pub fn current() -> Option<Self> {
-        let os = match std::env::consts::OS {
+        Self::for_target(std::env::consts::OS, std::env::consts::ARCH)
+    }
+
+    /// The platform of a build for `os` and `arch` (values of
+    /// `std::env::consts`). The architecture is part of the archive name,
+    /// so an `x86_64` build only ever installs `x86_64` archives and an
+    /// `aarch64` build only `aarch64` ones (`arm64` on macOS).
+    pub fn for_target(os: &str, arch: &str) -> Option<Self> {
+        let os = match os {
             "windows" => "windows",
             "linux" => "linux",
             "macos" => "macos",
@@ -130,7 +138,7 @@ impl Platform {
         };
         // Same names as the packaging scripts: macOS uses `uname -m`
         // (arm64), Windows and Linux `x86_64` / `aarch64`.
-        let arch = match (os, std::env::consts::ARCH) {
+        let arch = match (os, arch) {
             ("macos", "aarch64") => "arm64",
             (_, "x86_64") => "x86_64",
             (_, "aarch64") => "aarch64",
@@ -568,6 +576,37 @@ mod tests {
             "pearl-solutions-remote-client-1.2.3-macos-arm64.zip"
         );
         assert!(Platform::current().is_some());
+    }
+
+    #[test]
+    fn each_architecture_gets_its_own_archive() {
+        let version = v("1.2.3");
+        for (os, arch, name) in [
+            ("windows", "x86_64", "windows-x86_64.zip"),
+            ("windows", "aarch64", "windows-aarch64.zip"),
+            ("linux", "x86_64", "linux-x86_64.tar.gz"),
+            ("linux", "aarch64", "linux-aarch64.tar.gz"),
+            ("macos", "aarch64", "macos-arm64.zip"),
+            ("macos", "x86_64", "macos-x86_64.zip"),
+        ] {
+            let platform = Platform::for_target(os, arch).expect("supported");
+            assert_eq!(
+                platform.asset_name(&version),
+                format!("pearl-solutions-remote-client-1.2.3-{name}")
+            );
+        }
+        for (os, arch) in [
+            ("windows", "x86"),
+            ("linux", "arm"),
+            ("linux", "riscv64"),
+            ("freebsd", "x86_64"),
+        ] {
+            assert_eq!(Platform::for_target(os, arch), None, "{os} {arch}");
+        }
+        assert_eq!(
+            Platform::current(),
+            Platform::for_target(std::env::consts::OS, std::env::consts::ARCH)
+        );
     }
 
     #[test]

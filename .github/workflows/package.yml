@@ -1,11 +1,12 @@
 name: Package
 
-# Portable builds for Windows, Linux and macOS (no installer, no signing).
+# Portable builds for Windows and Linux (x86_64 and aarch64) and macOS
+# (arm64), with no installer and no signing.
 #
 # * Run manually from the Actions tab: the archives are uploaded as workflow
 #   artifacts only; nothing is published.
 # * Push a `v*` tag (e.g. v0.2.0, matching the [workspace.package] version
-#   of Cargo.toml): the version is checked first, the three archives are
+#   of Cargo.toml): the version is checked first, the five archives are
 #   built, then a *draft* GitHub release is created with the archives,
 #   their SHA-256 sums and notes from the commits since the previous tag
 #   (scripts/release-notes.sh). A maintainer reviews and publishes the draft.
@@ -45,15 +46,32 @@ jobs:
         run: bash scripts/check-release-version.sh "$TAG"
 
   windows:
-    name: Windows x86_64
+    name: Windows ${{ matrix.arch }}
     needs: version
-    runs-on: windows-2022
-    timeout-minutes: 120
+    strategy:
+      # One architecture failing still leaves the other's artifact.
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: windows-2022
+            triplet: x64-windows-release
+          # Unverified: never run on GitHub yet (see docs/BUILDING.md).
+          - arch: aarch64
+            runner: windows-11-arm
+            triplet: arm64-windows
+            experimental: true
+    runs-on: ${{ matrix.runner }}
+    # Until the ARM64 builds are proven, their failure must not hold back
+    # the release of the other platforms (it then ships without them).
+    continue-on-error: ${{ matrix.experimental == true }}
+    timeout-minutes: 150
     env:
       # vcpkg commit that provides FreeRDP 3.32.2 (the verified version).
       VCPKG_COMMIT: 5b9981fa02c2609553718e90f06176c8ab90bc77
-      VCPKG_TRIPLET: x64-windows-release
-      # aws-lc (russh crypto) uses its prebuilt objects instead of NASM.
+      VCPKG_TRIPLET: ${{ matrix.triplet }}
+      # aws-lc (russh crypto) uses its prebuilt objects instead of NASM
+      # (x86_64 only; ignored on ARM64, which needs no NASM).
       AWS_LC_SYS_PREBUILT_NASM: "1"
       LIBCLANG_PATH: C:\Program Files\LLVM\bin
     steps:
@@ -61,7 +79,29 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
-          key: package-windows
+          key: package-windows-${{ matrix.arch }}
+      - name: libclang (bindgen)
+        shell: pwsh
+        run: |
+          # The ARM64 build needs an ARM64 libclang; say so rather than fail
+          # later in rdp-ffi's build script.
+          $dll = "$env:LIBCLANG_PATH\libclang.dll"
+          if (-not (Test-Path $dll)) {
+            Write-Output "::error::libclang.dll not found in $env:LIBCLANG_PATH (install LLVM for this architecture)."
+            exit 1
+          }
+          # bindgen cannot load a libclang built for another architecture
+          # (an x64 LLVM on the ARM64 runner): check the PE machine field.
+          $head = New-Object byte[] 4096
+          $stream = [IO.File]::OpenRead($dll)
+          try { [void]$stream.Read($head, 0, $head.Length) } finally { $stream.Dispose() }
+          $machine = [BitConverter]::ToUInt16($head, [BitConverter]::ToInt32($head, 0x3C) + 4)
+          $expected = @{ 'x86_64' = 0x8664; 'aarch64' = 0xAA64 }['${{ matrix.arch }}']
+          if ($machine -ne $expected) {
+            Write-Output ("::error::{0} is built for machine 0x{1:X4}, not ${{ matrix.arch }} (install LLVM for this architecture)." -f $dll, $machine)
+            exit 1
+          }
+          $env:LIBCLANG_PATH >> $env:GITHUB_PATH
       - name: vcpkg paths
         shell: pwsh
         run: |
@@ -90,14 +130,27 @@ jobs:
         run: .\scripts\package-windows.ps1
       - uses: actions/upload-artifact@v4
         with:
-          name: pearl-solutions-remote-client-windows-x86_64
-          path: dist/*.zip
+          name: pearl-solutions-remote-client-windows-${{ matrix.arch }}
+          # The archive name must carry the job's architecture: the updater
+          # picks its archive by name.
+          path: dist/*-windows-${{ matrix.arch }}.zip
           if-no-files-found: error
 
   linux:
-    name: Linux x86_64 (Ubuntu 24.04)
+    name: Linux ${{ matrix.arch }} (Ubuntu 24.04)
     needs: version
-    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          # Unverified: never run on GitHub yet (see docs/BUILDING.md).
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+            experimental: true
+    runs-on: ${{ matrix.runner }}
+    continue-on-error: ${{ matrix.experimental == true }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
@@ -111,13 +164,13 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
-          key: package-linux
+          key: package-linux-${{ matrix.arch }}
       - name: Package
         run: bash scripts/package-linux.sh
       - uses: actions/upload-artifact@v4
         with:
-          name: pearl-solutions-remote-client-linux-x86_64
-          path: dist/*.tar.gz
+          name: pearl-solutions-remote-client-linux-${{ matrix.arch }}
+          path: dist/*-linux-${{ matrix.arch }}.tar.gz
           if-no-files-found: error
 
   macos:
