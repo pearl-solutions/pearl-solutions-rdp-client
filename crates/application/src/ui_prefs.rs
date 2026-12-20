@@ -1,5 +1,6 @@
 //! Remembered window layout (`ui-prefs.json`): sidebar visibility,
-//! collapsed connection groups, main window placement and terminal font.
+//! collapsed connection groups, main window placement, terminal font and
+//! interface language.
 //!
 //! The file only holds presentation preferences: no host, user name or
 //! secret. It is read once at start-up and written off the UI thread. A
@@ -29,6 +30,8 @@ pub const MIN_TERMINAL_FONT_SIZE: f32 = 8.0;
 pub const MAX_TERMINAL_FONT_SIZE: f32 = 32.0;
 /// Longest accepted terminal font family name, in bytes.
 pub const MAX_FONT_FAMILY_LEN: usize = 128;
+/// Longest accepted interface language code, in bytes.
+pub const MAX_LANGUAGE_LEN: usize = 16;
 
 /// Window display state.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -78,6 +81,9 @@ pub struct UiPrefs {
     pub terminal_font_size: f32,
     /// Terminal font family; `None` uses the platform's monospace font.
     pub terminal_font_family: Option<String>,
+    /// Interface language code (`fr`); `None` follows the operating
+    /// system. The UI decides which codes it supports.
+    pub language: Option<String>,
 }
 
 impl Default for UiPrefs {
@@ -89,6 +95,7 @@ impl Default for UiPrefs {
             window: None,
             terminal_font_size: DEFAULT_TERMINAL_FONT_SIZE,
             terminal_font_family: None,
+            language: None,
         }
     }
 }
@@ -134,6 +141,7 @@ impl UiPrefs {
             .take()
             .map(|f| f.trim().to_owned())
             .filter(|f| !f.is_empty() && f.len() <= MAX_FONT_FAMILY_LEN && !f.chars().any(char::is_control));
+        prefs.language = prefs.language.take().filter(|code| is_language_code(code));
         Ok(prefs)
     }
 
@@ -202,6 +210,14 @@ impl UiPrefs {
     }
 }
 
+/// A language tag such as `fr` or `pt-BR`: ASCII letters, digits and
+/// hyphens, starting with a letter, at most [`MAX_LANGUAGE_LEN`] bytes.
+fn is_language_code(code: &str) -> bool {
+    code.len() <= MAX_LANGUAGE_LEN
+        && code.starts_with(|c: char| c.is_ascii_alphabetic())
+        && code.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+}
+
 enum ReadError {
     TooLarge,
     Io(std::io::ErrorKind),
@@ -256,6 +272,7 @@ mod tests {
             }),
             terminal_font_size: 18.0,
             terminal_font_family: Some("Fira Code".to_owned()),
+            language: Some("fr".to_owned()),
         }
     }
 
@@ -369,6 +386,33 @@ mod tests {
             DEFAULT_TERMINAL_FONT_SIZE
         );
         assert_eq!(clamp_terminal_font_size(f32::NAN), DEFAULT_TERMINAL_FONT_SIZE);
+    }
+
+    #[test]
+    fn language_is_checked() {
+        for code in ["fr", "de", "pt-BR", "es-419"] {
+            let prefs = UiPrefs::parse(&format!(r#"{{"language": "{code}"}}"#)).expect("parse");
+            assert_eq!(prefs.language.as_deref(), Some(code));
+        }
+        // Older files have no language: follow the system.
+        assert_eq!(UiPrefs::parse("{}").expect("parse").language, None);
+        assert_eq!(
+            UiPrefs::parse(r#"{"language": null}"#).expect("parse").language,
+            None
+        );
+        let long = "a".repeat(MAX_LANGUAGE_LEN + 1);
+        for code in ["", " fr", "fr_FR", "../fr", "1fr", "fr\\u0000", long.as_str()] {
+            let prefs = UiPrefs::parse(&format!(r#"{{"language": "{code}", "sidebar_open": false}}"#))
+                .expect("parse");
+            assert_eq!(prefs.language, None, "input: {code:?}");
+            // The other preferences are kept.
+            assert!(!prefs.sidebar_open);
+        }
+        // A value of the wrong type makes the file invalid, like any field.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = UiPrefs::path_in(dir.path());
+        std::fs::write(&path, r#"{"language": 42}"#).expect("write");
+        assert_eq!(UiPrefs::load(&path), UiPrefs::default());
     }
 
     #[test]

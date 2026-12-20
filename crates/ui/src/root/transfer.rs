@@ -9,6 +9,7 @@ use gpui::{AnyElement, AppContext, Context, Entity, PathPromptOptions, Subscript
 
 use super::{Dialog, RootView, actions_row, plain_modal};
 use crate::brand;
+use crate::i18n::{t, t_key, tf, tn};
 use crate::state::NoticeLevel;
 use crate::text_input::{Submitted, TextInput};
 use crate::theme;
@@ -40,9 +41,9 @@ impl RootView {
             .join(format!("{}-connections.{ARCHIVE_EXTENSION}", brand::APP_ID))
             .display()
             .to_string();
-        let path = cx.new(|cx| TextInput::new(cx, "File path").with_text(default));
-        let password = cx.new(|cx| TextInput::new(cx, "Archive password").masked());
-        let confirm = cx.new(|cx| TextInput::new(cx, "Confirm the password").masked());
+        let path = cx.new(|cx| TextInput::new(cx, t_key("File path")).with_text(default));
+        let password = cx.new(|cx| TextInput::new(cx, t_key("Archive password")).masked());
+        let confirm = cx.new(|cx| TextInput::new(cx, t_key("Confirm the password")).masked());
         let submit = [&path, &password, &confirm]
             .into_iter()
             .map(|input| {
@@ -109,8 +110,9 @@ impl RootView {
                         dialog.error = None;
                     }
                     Ok(Err(err)) => {
-                        dialog.error = Some(format!(
-                            "Cannot open the file dialog ({err}); type the path instead."
+                        dialog.error = Some(tf(
+                            "Cannot open the file dialog ({err}); type the path instead.",
+                            &[("err", &err)],
                         ));
                     }
                     // Cancelled, or the window went away.
@@ -129,13 +131,14 @@ impl RootView {
         let path = dialog.path.read(cx).text().trim().to_owned();
         let password = dialog.password.read(cx).text().to_owned();
         let problem = if path.is_empty() {
-            Some("Enter the path of the file.".to_owned())
+            Some(t("Enter the path of the file.").to_owned())
         } else if dialog.export && password.chars().count() < MIN_PASSWORD_CHARS {
-            Some(format!(
-                "The password must have at least {MIN_PASSWORD_CHARS} characters."
+            Some(tf(
+                "The password must have at least {min} characters.",
+                &[("min", &MIN_PASSWORD_CHARS)],
             ))
         } else if dialog.export && dialog.confirm.read(cx).text() != password {
-            Some("The two passwords differ.".to_owned())
+            Some(t("The two passwords differ.").to_owned())
         } else {
             None
         };
@@ -156,16 +159,28 @@ impl RootView {
                     async move { services.export_archive(path, password, include_secrets).await },
                     move |state, result, cx| match result {
                         Ok(report) => {
-                            let mut text = format!("{} connection(s) exported", report.profiles);
+                            let mut text = tn(
+                                "{count} connection exported",
+                                "{count} connections exported",
+                                report.profiles,
+                                &[],
+                            );
                             if include_secrets {
-                                text.push_str(&format!(" with {} saved password(s)", report.secrets));
+                                text.push_str(&tn(
+                                    " with {count} saved password",
+                                    " with {count} saved passwords",
+                                    report.secrets,
+                                    &[],
+                                ));
                             }
-                            text.push_str(". The archive cannot be opened without its password.");
+                            text.push_str(t(". The archive cannot be opened without its password."));
                             state.notify_user(NoticeLevel::Info, text, cx);
                         }
-                        Err(err) => {
-                            state.notify_user(NoticeLevel::Error, format!("Export failed: {err}"), cx)
-                        }
+                        Err(err) => state.notify_user(
+                            NoticeLevel::Error,
+                            tf("Export failed: {err}", &[("err", &err)]),
+                            cx,
+                        ),
                     },
                 );
             } else {
@@ -175,20 +190,34 @@ impl RootView {
                     async move { services.import_from(path, password).await },
                     |state, result, cx| match result {
                         Ok(report) => {
-                            let mut text = format!("{} connection(s) imported", report.imported);
+                            let mut text = tn(
+                                "{count} connection imported",
+                                "{count} connections imported",
+                                report.imported,
+                                &[],
+                            );
                             if report.secrets > 0 {
-                                text.push_str(&format!(", {} password(s) saved", report.secrets));
+                                text.push_str(&tn(
+                                    ", {count} password saved",
+                                    ", {count} passwords saved",
+                                    report.secrets,
+                                    &[],
+                                ));
                             }
                             if report.secrets_not_saved > 0 {
-                                text.push_str(&format!(
-                                    ", {} password(s) could not be saved",
-                                    report.secrets_not_saved
+                                text.push_str(&tn(
+                                    ", {count} password could not be saved",
+                                    ", {count} passwords could not be saved",
+                                    report.secrets_not_saved,
+                                    &[],
                                 ));
                             }
                             if !report.rejected.is_empty() {
-                                text.push_str(&format!(
-                                    ", {} invalid entr(y/ies) skipped",
-                                    report.rejected.len()
+                                text.push_str(&tn(
+                                    ", {count} invalid entry skipped",
+                                    ", {count} invalid entries skipped",
+                                    report.rejected.len(),
+                                    &[],
                                 ));
                             }
                             text.push('.');
@@ -200,9 +229,11 @@ impl RootView {
                             state.notify_user(level, text, cx);
                             state.reload_catalog(cx);
                         }
-                        Err(err) => {
-                            state.notify_user(NoticeLevel::Error, format!("Import failed: {err}"), cx)
-                        }
+                        Err(err) => state.notify_user(
+                            NoticeLevel::Error,
+                            tf("Import failed: {err}", &[("err", &err)]),
+                            cx,
+                        ),
                     },
                 );
             }
@@ -213,15 +244,19 @@ impl RootView {
     pub(super) fn render_transfer(&self, dialog: &TransferDialog, cx: &mut Context<Self>) -> AnyElement {
         let (title, hint, action) = if dialog.export {
             (
-                "Export connections",
-                "Connections and groups are written to an archive encrypted with the password you choose. Keep it: the archive cannot be opened without it.",
-                "Export",
+                t("Export connections"),
+                t(
+                    "Connections and groups are written to an archive encrypted with the password you choose. Keep it: the archive cannot be opened without it.",
+                ),
+                t("Export"),
             )
         } else {
             (
-                "Import connections",
-                "Enter the password of the archive. JSON exports of earlier versions need none. Existing connections are never overwritten.",
-                "Import",
+                t("Import connections"),
+                t(
+                    "Enter the password of the archive. JSON exports of earlier versions need none. Existing connections are never overwritten.",
+                ),
+                t("Import"),
             )
         };
         let hint_text = |text: &'static str| {
@@ -244,7 +279,7 @@ impl RootView {
                     .gap_1()
                     .child(div().flex_1().min_w(gpui::px(0.0)).child(dialog.path.clone()))
                     .child(
-                        small_button("transfer-browse", "Browse…")
+                        small_button("transfer-browse", t("Browse…"))
                             .debug_selector(|| "transfer-browse".into())
                             .on_click(cx.listener(|this, _, _, cx| this.browse_transfer_path(cx))),
                     ),
@@ -254,7 +289,7 @@ impl RootView {
             body = body.child(dialog.confirm.clone()).child(
                 checkbox(
                     "transfer-secrets",
-                    "Include the saved passwords",
+                    t("Include the saved passwords"),
                     dialog.include_secrets,
                 )
                 .debug_selector(|| "transfer-secrets".into())
@@ -266,9 +301,9 @@ impl RootView {
                 })),
             );
             if dialog.include_secrets {
-                body = body.child(hint_text(
+                body = body.child(hint_text(t(
                     "Anyone who has the archive and its password gets these passwords.",
-                ));
+                )));
             }
         }
         if let Some(error) = &dialog.error {
@@ -288,7 +323,7 @@ impl RootView {
                         .on_click(cx.listener(|this, _, _, cx| this.run_transfer(cx))),
                 )
                 .child(
-                    button("transfer-cancel", "Cancel", false).on_click(cx.listener(|this, _, _, cx| {
+                    button("transfer-cancel", t("Cancel"), false).on_click(cx.listener(|this, _, _, cx| {
                         this.dialog = None;
                         cx.notify();
                     })),

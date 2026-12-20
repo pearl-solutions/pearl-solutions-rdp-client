@@ -12,6 +12,7 @@ use domain::{ConnectionProfile, FailureKind, SecretString, SessionFailure, Sessi
 use gpui::{AnyElement, AppContext, Context, Entity, Subscription, div, prelude::*};
 
 use super::{Dialog, RootView, actions_row, plain_modal};
+use crate::i18n::{t, t_key, tf};
 use crate::state::{NoticeLevel, ReconnectAction};
 use crate::text_input::{Submitted, TextInput};
 use crate::theme;
@@ -33,8 +34,8 @@ pub(crate) struct RetryPrompt {
 /// Label of the button that asks for new credentials.
 pub(super) fn ask_label(need: CredentialNeed) -> &'static str {
     match need {
-        CredentialNeed::KeyPassphrase => "Enter passphrase…",
-        _ => "Enter password…",
+        CredentialNeed::KeyPassphrase => t("Enter passphrase…"),
+        _ => t("Enter password…"),
     }
 }
 
@@ -109,11 +110,11 @@ impl RootView {
         if let Some(Dialog::Credentials { secret, .. }) = &self.dialog {
             secret.update(cx, |input, cx| input.clear(cx));
         }
-        let username = cx.new(|cx| TextInput::new(cx, "User name").with_text(username));
+        let username = cx.new(|cx| TextInput::new(cx, t_key("User name")).with_text(username));
         let placeholder = if need == CredentialNeed::KeyPassphrase {
-            "Key passphrase"
+            t_key("Key passphrase")
         } else {
-            "Password"
+            t_key("Password")
         };
         let secret = cx.new(|cx| TextInput::new(cx, placeholder).masked());
         let submit_on_enter = |input: &Entity<TextInput>, cx: &mut Context<Self>| -> Subscription {
@@ -185,7 +186,7 @@ impl RootView {
         let user = username.read(cx).text().trim().to_owned();
         let typed_secret = SecretString::new(secret.read(cx).text().to_owned());
         if asks_user && user.is_empty() {
-            retry.error = Some("Enter the user name.".to_owned());
+            retry.error = Some(t("Enter the user name.").to_owned());
             cx.notify();
             return;
         }
@@ -199,7 +200,11 @@ impl RootView {
             self.close_credentials(cx);
             if let Err(err) = result {
                 self.state.update(cx, |s, cx| {
-                    s.notify_user(NoticeLevel::Error, format!("Cannot reconnect: {err}"), cx)
+                    s.notify_user(
+                        NoticeLevel::Error,
+                        tf("Cannot reconnect: {err}", &[("err", &err)]),
+                        cx,
+                    )
                 });
             }
             return;
@@ -207,8 +212,8 @@ impl RootView {
         if typed_secret.is_empty() {
             retry.error = Some(
                 match need {
-                    CredentialNeed::KeyPassphrase => "Enter the passphrase.",
-                    _ => "Enter the password.",
+                    CredentialNeed::KeyPassphrase => t("Enter the passphrase."),
+                    _ => t("Enter the password."),
                 }
                 .to_owned(),
             );
@@ -233,7 +238,11 @@ impl RootView {
             Err(err) => {
                 self.close_credentials(cx);
                 self.state.update(cx, |s, cx| {
-                    s.notify_user(NoticeLevel::Error, format!("Cannot reconnect: {err}"), cx)
+                    s.notify_user(
+                        NoticeLevel::Error,
+                        tf("Cannot reconnect: {err}", &[("err", &err)]),
+                        cx,
+                    )
                 });
             }
         }
@@ -354,7 +363,7 @@ impl RootView {
                         .text_center()
                         .text_color(theme::muted())
                         .child(
-                            "Check the user name and the password. A locked or expired account is refused the same way.",
+                            t("Check the user name and the password. A locked or expired account is refused the same way."),
                         ),
                 );
             }
@@ -369,7 +378,7 @@ impl RootView {
                     .text_xs()
                     .text_center()
                     .text_color(theme::muted())
-                    .child("Leave the password empty to try the saved one again."),
+                    .child(t("Leave the password empty to try the saved one again.")),
             );
         }
         if let Some(error) = retry.as_ref().and_then(|r| r.error.clone()) {
@@ -383,9 +392,9 @@ impl RootView {
         }
         if retry.as_ref().is_none_or(|r| r.can_save) {
             let remember_label = if *need == CredentialNeed::KeyPassphrase {
-                "Save the passphrase in the system keychain"
+                t("Save the passphrase in the system keychain")
             } else {
-                "Save the password in the system keychain"
+                t("Save the password in the system keychain")
             };
             body = body.child(
                 checkbox("remember", remember_label, *remember).on_click(cx.listener(|this, _, _, cx| {
@@ -396,7 +405,11 @@ impl RootView {
                 })),
             );
         }
-        let connect = if retry.is_some() { "Reconnect" } else { "Connect" };
+        let connect = if retry.is_some() {
+            t("Reconnect")
+        } else {
+            t("Connect")
+        };
         body = body.child(
             actions_row()
                 .child(
@@ -404,15 +417,15 @@ impl RootView {
                         .on_click(cx.listener(|this, _, _, cx| this.submit_credentials(cx))),
                 )
                 .child(
-                    button("cred-cancel", "Cancel", false)
+                    button("cred-cancel", t("Cancel"), false)
                         .debug_selector(|| "cred-cancel".into())
                         .on_click(cx.listener(|this, _, _, cx| this.close_credentials(cx))),
                 ),
         );
         let title = if refused {
-            "Credentials refused"
+            t("Credentials refused")
         } else {
-            "Credentials"
+            t("Credentials")
         };
         plain_modal(title, body.into_any_element())
     }

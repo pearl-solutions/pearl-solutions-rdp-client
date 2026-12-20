@@ -4,11 +4,14 @@
 use domain::{Protocol, SessionId, SessionStatus};
 use gpui::{AnyElement, Context, FontWeight, Window, anchored, deferred, div, prelude::*, px};
 
-use super::{Dialog, MENU_WIDTH, RootView, credentials, menu_item, menu_separator, status_dot};
+use super::shortcuts::{CLOSE_TAB_LABEL, RECONNECT_TAB_LABEL};
+use super::{MENU_WIDTH, RootView, credentials, menu_item, menu_separator, status_dot};
 use crate::brand;
+use crate::i18n::{failure_text, status_display, t, tf};
 use crate::state::{ReconnectAction, SessionView};
+use crate::terminal_view::{Shortcut, menu_label};
 use crate::theme;
-use crate::widgets::small_button;
+use crate::widgets::{small_button, tooltip};
 
 impl RootView {
     /// Banner shown only when a session is not connected (failure or
@@ -16,14 +19,19 @@ impl RootView {
     /// the whole area.
     pub(super) fn render_status_banner(&self, id: SessionId, cx: &mut Context<Self>) -> Option<AnyElement> {
         let state = self.state.read(cx);
-        let status = state.session(id)?.snapshot.status.clone();
+        let info = state.session(id)?;
+        let status = info.snapshot.status.clone();
+        // A local terminal ends when its shell exits: it restarts in place.
+        let local = info.snapshot.protocol == Protocol::Local;
         let (text, failed) = match &status {
-            SessionStatus::Failed(failure) => (failure.to_string(), true),
-            SessionStatus::Disconnected => ("Disconnected.".to_owned(), false),
+            SessionStatus::Failed(failure) => (failure_text(failure), true),
+            SessionStatus::Disconnected if local => (t("The shell has exited.").to_owned(), false),
+            SessionStatus::Disconnected => (t("Disconnected.").to_owned(), false),
             _ => return None,
         };
         let reconnect = state.reconnect_action(id).map(|action| match action {
-            ReconnectAction::Reconnect => "Reconnect",
+            ReconnectAction::Reconnect if local => t("Restart"),
+            ReconnectAction::Reconnect => t("Reconnect"),
             ReconnectAction::AskCredentials(retry) => credentials::ask_label(retry.need),
         });
         Some(
@@ -50,16 +58,17 @@ impl RootView {
                     row.child(
                         small_button("banner-reconnect", label)
                             .debug_selector(|| "banner-reconnect".into())
+                            .tooltip(tooltip(format!("{label} ({RECONNECT_TAB_LABEL})")))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.reconnect_session(id, cx);
                             })),
                     )
                 })
                 .child(
-                    small_button("banner-close", "Close").on_click(cx.listener(move |this, _, _, cx| {
-                        this.dialog = Some(Dialog::CloseSession(id));
-                        cx.notify();
-                    })),
+                    small_button("banner-close", t("Close"))
+                        .debug_selector(|| "banner-close".into())
+                        .tooltip(tooltip(tf("Close ({keys})", &[("keys", &CLOSE_TAB_LABEL)])))
+                        .on_click(cx.listener(move |this, _, _, cx| this.request_close(id, cx))),
                 )
                 .into_any_element(),
         )
@@ -135,13 +144,13 @@ impl RootView {
                             .text_xs()
                             .text_color(theme::status_color(&status))
                             .child(status_dot(&status))
-                            .child(status.to_string()),
+                            .child(status_display(&status)),
                     ),
             );
 
         if status.is_active() {
             items = items.child(
-                menu_item("menu-disconnect", "Disconnect", false).on_click(cx.listener(
+                menu_item("menu-disconnect", t("Disconnect"), false).on_click(cx.listener(
                     move |this, _, _, cx| {
                         this.session_menu = None;
                         this.disconnect_session(id, cx);
@@ -150,15 +159,20 @@ impl RootView {
                 )),
             );
         }
+        let local = info.snapshot.protocol == Protocol::Local;
         if state.reconnect_action(id).is_some() {
+            let label = if local { t("Restart") } else { t("Reconnect") };
             items = items.child(
-                menu_item("menu-reconnect", "Reconnect", false).on_click(cx.listener(
-                    move |this, _, _, cx| {
-                        this.session_menu = None;
-                        this.reconnect_session(id, cx);
-                        cx.notify();
-                    },
-                )),
+                menu_item(
+                    "menu-reconnect",
+                    format!("{label}  ({RECONNECT_TAB_LABEL})"),
+                    false,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.session_menu = None;
+                    this.reconnect_session(id, cx);
+                    cx.notify();
+                })),
             );
         }
         if let Some(terminal) = terminal {
@@ -166,28 +180,28 @@ impl RootView {
             let paste = terminal.clone();
             items = items
                 .child(
-                    menu_item("menu-copy", "Copy  (Ctrl+Shift+C)", false).on_click(cx.listener(
-                        move |this, _, _, cx| {
+                    menu_item("menu-copy", menu_label(t("Copy"), Shortcut::Copy), false).on_click(
+                        cx.listener(move |this, _, _, cx| {
                             this.session_menu = None;
                             copy.update(cx, |v, cx| v.copy_selection(cx));
                             cx.notify();
-                        },
-                    )),
+                        }),
+                    ),
                 )
                 .child(
-                    menu_item("menu-paste", "Paste  (Ctrl+Shift+V)", false).on_click(cx.listener(
-                        move |this, _, _, cx| {
+                    menu_item("menu-paste", menu_label(t("Paste"), Shortcut::Paste), false).on_click(
+                        cx.listener(move |this, _, _, cx| {
                             this.session_menu = None;
                             paste.update(cx, |v, cx| v.paste(cx));
                             cx.notify();
-                        },
-                    )),
+                        }),
+                    ),
                 );
             if terminal.read(cx).sftp_available() && status == SessionStatus::Connected {
                 let label = if terminal.read(cx).sftp_open() {
-                    "Hide files"
+                    t("Hide files")
                 } else {
-                    "Files (SFTP)"
+                    t("Files (SFTP)")
                 };
                 items = items.child(menu_item("menu-files", label, false).on_click(cx.listener(
                     move |this, _, _, cx| {
@@ -200,7 +214,7 @@ impl RootView {
         }
         if let Some(profile) = explorer_profile {
             items = items.child(
-                menu_item("menu-file-explorer", "Open file explorer", false).on_click(cx.listener(
+                menu_item("menu-file-explorer", t("Open file explorer"), false).on_click(cx.listener(
                     move |this, _, _, cx| {
                         this.session_menu = None;
                         this.open_file_explorer(profile.clone(), cx);
@@ -209,13 +223,20 @@ impl RootView {
                 )),
             );
         }
+        if self.can_duplicate(id, cx) {
+            items = items.child(
+                menu_item("menu-duplicate", t("Duplicate"), false)
+                    .debug_selector(|| "menu-duplicate".into())
+                    .on_click(cx.listener(move |this, _, _, cx| this.duplicate_session(id, cx))),
+            );
+        }
         if self.keys_target(cx) == Some(id) {
             items = self.render_session_keys(items, id, menu.show_keys, cx);
         }
         let full_screen_label = if window.is_fullscreen() {
-            "Exit full screen"
+            t("Exit full screen")
         } else {
-            "Full screen"
+            t("Full screen")
         };
         items = items
             .child(menu_separator())
@@ -227,7 +248,7 @@ impl RootView {
                 )),
             )
             .child(
-                menu_item("menu-detach", "Send to background", false).on_click(cx.listener(
+                menu_item("menu-detach", t("Send to background"), false).on_click(cx.listener(
                     move |this, _, _, cx| {
                         this.session_menu = None;
                         this.detach(id, cx);
@@ -236,7 +257,7 @@ impl RootView {
                 )),
             )
             .child(
-                menu_item("menu-window", "Move to a new window", false).on_click(cx.listener(
+                menu_item("menu-window", t("Move to a new window"), false).on_click(cx.listener(
                     move |this, _, _, cx| {
                         this.session_menu = None;
                         this.move_to_new_window(id, cx);
@@ -246,13 +267,17 @@ impl RootView {
             )
             .child(menu_separator())
             .child(
-                menu_item("menu-close", "Close session…", true).on_click(cx.listener(
-                    move |this, _, _, cx| {
-                        this.session_menu = None;
-                        this.dialog = Some(Dialog::CloseSession(id));
-                        cx.notify();
+                // Ended sessions close without a question.
+                menu_item(
+                    "menu-close",
+                    if status.can_reconnect() {
+                        tf("Close session  ({keys})", &[("keys", &CLOSE_TAB_LABEL)])
+                    } else {
+                        tf("Close session…  ({keys})", &[("keys", &CLOSE_TAB_LABEL)])
                     },
-                )),
+                    true,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| this.request_close(id, cx))),
             );
 
         Some(
@@ -306,20 +331,18 @@ impl RootView {
                                 div()
                                     .text_xs()
                                     .text_color(theme::muted())
-                                    .child(format!("by {}", brand::COMPANY)),
+                                    .child(tf("by {company}", &[("company", &brand::COMPANY)])),
                             ),
                     )
                     .child(
                         div()
                             .text_sm()
                             .text_color(theme::muted())
-                            .child("Select a connection and press Connect, or create a new one."),
+                            .child(t("Select a connection and press Connect, or create a new one.")),
                     )
-                    .child(
-                        div().text_xs().text_color(theme::muted()).child(
-                            "Sessions keep running when you switch tabs or send them to the background.",
-                        ),
-                    ),
+                    .child(div().text_xs().text_color(theme::muted()).child(t(
+                        "Sessions keep running when you switch tabs or send them to the background.",
+                    ))),
             )
             .into_any_element()
     }

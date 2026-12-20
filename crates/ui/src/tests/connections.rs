@@ -154,7 +154,7 @@ fn connections_round_trip_through_an_encrypted_archive(cx: &mut TestAppContext) 
     wait_until(cx, "archive written", |cx| {
         notices(cx)
             .iter()
-            .any(|n| n.contains("1 connection(s) exported with 1 saved password(s)"))
+            .any(|n| n.contains("1 connection exported with 1 saved password"))
     });
 
     // Import into the same catalog: the copy gets a new identifier and the

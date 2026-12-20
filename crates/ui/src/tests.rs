@@ -9,6 +9,7 @@ mod connections;
 mod credential_retry;
 mod dashboard;
 mod file_explorer;
+mod language;
 mod launcher;
 mod layout;
 mod local_terminal;
@@ -16,6 +17,7 @@ mod profile_editor;
 mod prompts;
 mod rdp;
 mod selection;
+mod tabs;
 mod terminal;
 
 use std::path::PathBuf;

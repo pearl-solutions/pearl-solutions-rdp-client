@@ -7,6 +7,7 @@ use gpui::{
 
 use super::RootView;
 use crate::brand;
+use crate::i18n::tn;
 use crate::state::{AppState, NoticeLevel};
 
 /// Default size of a new window.
@@ -84,7 +85,12 @@ fn should_close_window(state: &mut AppState, window_id: WindowId, cx: &mut Conte
     if !moved.is_empty() {
         state.notify_user(
             NoticeLevel::Info,
-            format!("{} session(s) moved to the background.", moved.len()),
+            tn(
+                "{count} session moved to the background.",
+                "{count} sessions moved to the background.",
+                moved.len(),
+                &[],
+            ),
             cx,
         );
     }

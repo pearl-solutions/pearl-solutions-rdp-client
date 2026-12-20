@@ -39,6 +39,10 @@ licence list (`deny.toml`) and the RustSec advisories in CI.
 | argon2 / aes-gcm / getrandom (`pearl-application`) | 0.6 / 0.11 / 0.4 | MIT OR Apache-2.0 | Encrypted connection archives (ADR 0023): Argon2id key derivation, AES-256-GCM, random salt and nonce; all already in the graph through `russh` |
 | polling / libc (`pearl-local-engine`) | 3 / 0.2 | Apache-2.0 OR MIT / MIT OR Apache-2.0 | Waiting on the local terminal's PTY and child exit; PTY resize and signals on Unix (ADR 0025). Both already in the graph through `alacritty_terminal` |
 | futures (dev, `pearl-application`, `pearl-ssh-engine` tests) | 0.3 | MIT OR Apache-2.0 | Test helpers; already in the graph |
+| image (`pearl-ui`) | 0.25 | MIT OR Apache-2.0 | RDP frames and cursor images handed to GPUI; default features off; already in the graph through GPUI |
+| unicode-segmentation (`pearl-ui`) | 1.12 | MIT OR Apache-2.0 | Grapheme boundaries in text fields; already in the graph through GPUI's text stack (cosmic-text) on Linux |
+| sys-locale (`pearl-ui`) | 0.3 | MIT OR Apache-2.0 | The operating system's preferred languages, for the interface language (a macOS app started from the Finder has no `LANG`). Already in the graph through GPUI's text stack (cosmic-text) on Linux; its only dependency is `libc` |
+| rand (dev, `pearl-ui`, `pearl-application`, `pearl-ssh-engine` tests) | 0.10 | MIT OR Apache-2.0 | Random keys in tests; never shipped |
 
 `Cargo.lock` is committed and pins every transitive version.
 

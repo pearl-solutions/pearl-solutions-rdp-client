@@ -15,6 +15,7 @@ use gpui::{
 };
 use unicode_segmentation::UnicodeSegmentation;
 
+use crate::i18n::t;
 use crate::theme;
 
 actions!(
@@ -78,7 +79,9 @@ const MASK_CHAR: char = '•';
 pub struct TextInput {
     focus_handle: FocusHandle,
     content: SharedString,
-    placeholder: SharedString,
+    /// Catalogue key, translated when painted so a language change shows
+    /// at once.
+    placeholder: &'static str,
     masked: bool,
     max_len: usize,
     selected_range: Range<usize>,
@@ -92,12 +95,13 @@ pub struct TextInput {
 impl EventEmitter<Submitted> for TextInput {}
 
 impl TextInput {
-    /// Creates a field.
-    pub fn new(cx: &mut Context<Self>, placeholder: impl Into<SharedString>) -> Self {
+    /// Creates a field. `placeholder` is a catalogue key (see `i18n`); a
+    /// text that is not one is shown as is.
+    pub fn new(cx: &mut Context<Self>, placeholder: &'static str) -> Self {
         Self {
             focus_handle: cx.focus_handle().tab_stop(true),
             content: SharedString::default(),
-            placeholder: placeholder.into(),
+            placeholder,
             masked: false,
             max_len: DEFAULT_MAX_LEN,
             selected_range: 0..0,
@@ -112,6 +116,12 @@ impl TextInput {
     /// Hides the content (passwords).
     pub fn masked(mut self) -> Self {
         self.masked = true;
+        self
+    }
+
+    /// Limits the content to `max_len` bytes.
+    pub fn with_max_len(mut self, max_len: usize) -> Self {
+        self.max_len = max_len;
         self
     }
 
@@ -560,7 +570,7 @@ impl Element for TextElement {
         let style = window.text_style();
 
         let (display_text, text_color) = if content.is_empty() {
-            (input.placeholder.clone(), hsla(0., 0., 1., 0.35))
+            (SharedString::from(t(input.placeholder)), hsla(0., 0., 1., 0.35))
         } else {
             (content, style.color)
         };

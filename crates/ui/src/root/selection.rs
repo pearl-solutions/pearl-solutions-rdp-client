@@ -9,6 +9,7 @@ use gpui::{AnyElement, AppContext, Context, Entity, SharedString, div, prelude::
 
 use super::sidebar::{profile_detail, profile_matches};
 use super::{Dialog, RootView, actions_row, plain_modal, protocol_badge};
+use crate::i18n::{color_name, t, t_key, tf, tn};
 use crate::state::NoticeLevel;
 use crate::text_input::TextInput;
 use crate::theme;
@@ -24,7 +25,7 @@ impl From<&ConnectionProfile> for Candidate {
     fn from(p: &ConnectionProfile) -> Self {
         let mut label = format!("{} · {}", p.name, profile_detail(p));
         if p.protocol() != Protocol::Local {
-            label.push_str(&format!(" · port {}", p.port));
+            label.push_str(&tf(" · port {port}", &[("port", &p.port)]));
             if !p.username.is_empty() {
                 label.push_str(&format!(" · {}", p.username));
             }
@@ -136,7 +137,7 @@ impl RootView {
                 self.state.update(cx, |s, cx| {
                     s.notify_user(
                         NoticeLevel::Error,
-                        "The selection changed. Open the group again to review it.",
+                        t("The selection changed. Open the group again to review it."),
                         cx,
                     )
                 });
@@ -150,7 +151,7 @@ impl RootView {
             self.dialog = Some(Dialog::BatchEdit(Box::new(BatchEdit {
                 selection,
                 changes: ProfileBatchEdit::default(),
-                tags: cx.new(|cx| TextInput::new(cx, "Comma-separated tags (empty clears all tags)")),
+                tags: cx.new(|cx| TextInput::new(cx, t_key("Comma-separated tags (empty clears all tags)"))),
             })));
         }
         cx.notify();
@@ -178,7 +179,12 @@ impl RootView {
                             .child(protocol_badge(row.protocol))
                             .child(div().flex_1().min_w(px(0.)).truncate().child(row.label.clone()))
                             .when(open, |row| {
-                                row.child(div().text_xs().text_color(theme::muted()).child("Open"))
+                                row.child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(theme::muted())
+                                        .child(t("selection row|Open")),
+                                )
                             })
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if let Some(Dialog::Selection(s)) = &mut this.dialog {
@@ -199,22 +205,31 @@ impl RootView {
         let total = selection.rows.len();
         let (title, label, detail) = match &selection.group {
             Some(name) => (
-                "Connect group",
-                format!("Connect ({n})"),
-                format!("{name} · Open sessions move here. Local terminals are excluded."),
+                t("Connect group"),
+                tf("Connect ({count})", &[("count", &n)]),
+                tf(
+                    "{name} · Open sessions move here. Local terminals are excluded.",
+                    &[("name", name)],
+                ),
             ),
             None => (
-                "Edit connections",
-                "Next".to_owned(),
-                format!("Choose up to {MAX_PROFILE_BATCH} connections from the current results."),
+                t("Edit connections"),
+                t("Next").to_owned(),
+                tf(
+                    "Choose up to {max} connections from the current results.",
+                    &[("max", &MAX_PROFILE_BATCH)],
+                ),
             ),
         };
         let mut tools = div()
             .flex()
             .gap_2()
             .items_center()
-            .child(div().flex_1().text_sm().child(format!("{n} of {total} selected")));
-        for (id, label, all) in [("select-all", "All", true), ("select-none", "None", false)] {
+            .child(div().flex_1().text_sm().child(tf(
+                "{count} of {total} selected",
+                &[("count", &n), ("total", &total)],
+            )));
+        for (id, label, all) in [("select-all", t("All"), true), ("select-none", t("None"), false)] {
             tools = tools.child(
                 small_button(id, label)
                     .debug_selector(move || id.into())
@@ -245,7 +260,7 @@ impl RootView {
             .child(
                 actions_row()
                     .child(
-                        button("selection-cancel", "Cancel", false)
+                        button("selection-cancel", t("Cancel"), false)
                             .debug_selector(|| "selection-cancel".into())
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.dialog = None;
@@ -296,12 +311,17 @@ impl RootView {
                     match result {
                         Ok(()) => state.notify_user(
                             NoticeLevel::Info,
-                            format!("Applied settings to {count} connection(s)."),
+                            tn(
+                                "Applied settings to {count} connection.",
+                                "Applied settings to {count} connections.",
+                                count,
+                                &[],
+                            ),
                             cx,
                         ),
                         Err(err) => state.notify_user(
                             NoticeLevel::Error,
-                            format!("No connections changed. {err}"),
+                            tf("No connections changed. {err}", &[("err", &err)]),
                             cx,
                         ),
                     }
@@ -323,9 +343,9 @@ impl RootView {
         let changes = &edit.changes;
         let mut favorites = options();
         for (id, label, value) in [
-            ("keep-favorite", "Keep", None),
-            ("pin", "Pin", Some(true)),
-            ("unpin", "Unpin", Some(false)),
+            ("keep-favorite", t("Keep"), None),
+            ("pin", t("Pin"), Some(true)),
+            ("unpin", t("Unpin"), Some(false)),
         ] {
             favorites = favorites.child(choice(
                 id,
@@ -338,14 +358,14 @@ impl RootView {
         let mut colors = options()
             .child(choice(
                 "keep-color",
-                "Keep",
+                t("Keep"),
                 changes.color.is_none(),
                 |c| c.color = None,
                 cx,
             ))
             .child(choice(
                 "clear-color",
-                "None",
+                t("None"),
                 changes.color == Some(None),
                 |c| c.color = Some(None),
                 cx,
@@ -361,20 +381,20 @@ impl RootView {
                     cx,
                 )
                 .text_color(theme::profile_color(color))
-                .tooltip(tooltip(color.as_str())),
+                .tooltip(tooltip(color_name(color))),
             );
         }
         let mut groups = options()
             .child(choice(
                 "keep-group",
-                "Keep",
+                t("Keep"),
                 changes.group_id.is_none(),
                 |c| c.group_id = None,
                 cx,
             ))
             .child(choice(
                 "ungroup",
-                "Ungrouped",
+                t("Ungrouped"),
                 changes.group_id == Some(None),
                 |c| c.group_id = Some(None),
                 cx,
@@ -397,24 +417,24 @@ impl RootView {
             .flex()
             .flex_col()
             .gap_2()
-            .child(div().text_xs().text_color(theme::muted()).child(format!(
-                "{} selected · Open sessions keep their settings.",
-                selected.len()
+            .child(div().text_xs().text_color(theme::muted()).child(tf(
+                "{count} selected · Open sessions keep their settings.",
+                &[("count", &selected.len())],
             )))
             .child(option_row(
-                "Group",
+                t("Group"),
                 div()
                     .id("batch-groups")
                     .max_h(px(54.))
                     .overflow_y_scroll()
                     .child(groups),
             ))
-            .child(option_row("Favorite", favorites))
-            .child(option_row("Color", colors));
+            .child(option_row(t("Favorite"), favorites))
+            .child(option_row(t("Color"), colors));
         if rdp_only {
             let mut sizes = options();
             for (id, label, value) in [
-                ("keep-size", "Keep", None),
+                ("keep-size", t("Keep"), None),
                 ("hd", "1280 × 720", Some((1280, 720))),
                 ("full-hd", "1920 × 1080", Some((1920, 1080))),
                 ("qhd", "2560 × 1440", Some((2560, 1440))),
@@ -427,13 +447,13 @@ impl RootView {
                     cx,
                 ));
             }
-            body = body.child(option_row("RDP resolution", sizes));
+            body = body.child(option_row(t("RDP resolution"), sizes));
         }
         let body = body
             .child(
                 checkbox(
                     "replace-tags",
-                    "Replace tags on all selected connections",
+                    t("Replace tags on all selected connections"),
                     changes.tags.is_some(),
                 )
                 .debug_selector(|| "replace-tags".into())
@@ -462,7 +482,7 @@ impl RootView {
             .child(
                 actions_row()
                     .child(
-                        button("batch-cancel", "Cancel", false)
+                        button("batch-cancel", t("Cancel"), false)
                             .debug_selector(|| "batch-cancel".into())
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.dialog = None;
@@ -470,7 +490,7 @@ impl RootView {
                             })),
                     )
                     .child(
-                        button("batch-back", "Back", false)
+                        button("batch-back", t("Back"), false)
                             .debug_selector(|| "batch-back".into())
                             .on_click(cx.listener(|this, _, _, cx| {
                                 if let Some(Dialog::BatchEdit(edit)) = this.dialog.take() {
@@ -480,15 +500,19 @@ impl RootView {
                             })),
                     )
                     .child(
-                        button("batch-apply", format!("Apply to {}", selected.len()), true)
-                            .debug_selector(|| "batch-apply".into())
-                            .when(changes.is_empty(), |b| b.opacity(0.45))
-                            .when(!changes.is_empty(), |b| {
-                                b.on_click(cx.listener(|this, _, _, cx| this.apply_batch_edit(cx)))
-                            }),
+                        button(
+                            "batch-apply",
+                            tf("Apply to {count}", &[("count", &selected.len())]),
+                            true,
+                        )
+                        .debug_selector(|| "batch-apply".into())
+                        .when(changes.is_empty(), |b| b.opacity(0.45))
+                        .when(!changes.is_empty(), |b| {
+                            b.on_click(cx.listener(|this, _, _, cx| this.apply_batch_edit(cx)))
+                        }),
                     ),
             );
-        plain_modal("Edit connections", body.into_any_element())
+        plain_modal(t("Edit connections"), body.into_any_element())
     }
 }
 

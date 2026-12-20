@@ -23,6 +23,7 @@ platform.workspace = true
 gpui.workspace = true
 image = { version = "0.25", default-features = false }
 unicode-segmentation = "1.12"
+sys-locale = "0.3"
 time.workspace = true
 tokio.workspace = true
 tracing.workspace = true

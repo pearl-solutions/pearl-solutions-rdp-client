@@ -1,0 +1,2412 @@
+# Spanish catalogue of the Pearl Solutions Remote Client interface.
+#
+# Format: a subset of the gettext PO format, embedded at compile time.
+# - Each entry is `msgid "English text"` followed by `msgstr "translation"`.
+#   The msgid is the key: never change it here; it must match the code.
+#   A key "context|Text" (e.g. "import row|Duplicate") is one English text
+#   with two meanings; en.po gives the text shown in English.
+# - Plural entries have `msgid_plural` and one `msgstr[n]` per plural form:
+#   [0] is "one" and [1] is "other". French uses "one" for 0 and 1; English,
+#   Spanish and German use it for 1 only.
+# - Placeholders such as {name} or {count} are replaced at run time. Keep
+#   every placeholder of the English text, with the same name; never add one.
+# - Strings use C escapes: \" for a quote, \\ for a backslash, \n for a
+#   new line. Long strings may continue on following "..." lines.
+# - An empty msgstr, or a missing entry, falls back to English.
+# - Lines starting with # are comments; `#:` lines tell where a text is used.
+# - Keyboard shortcut names (Cmd, Ctrl, Shift, Alt) stay as they are.
+#
+# A test (`i18n::tests`) checks that this file has exactly the keys of
+# en.po with the same placeholders.
+
+msgid ""
+msgstr ""
+"Language: es\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+
+#: src/file_explorer.rs
+msgid "{count} item"
+msgid_plural "{count} items"
+msgstr[0] "{count} elemento"
+msgstr[1] "{count} elementos"
+
+#: src/file_explorer.rs src/profile_editor.rs src/sftp_panel.rs
+msgid "Name"
+msgstr "Nombre"
+
+#: src/file_explorer.rs
+msgid "Only the first 10,000 local entries are shown."
+msgstr "Solo se muestran las primeras 10.000 entradas locales."
+
+#: src/file_explorer.rs
+msgid "Local folder: {err}"
+msgstr "Carpeta local: {err}"
+
+#: src/file_explorer.rs
+msgid "Only the first 10,000 remote entries are shown."
+msgstr "Solo se muestran las primeras 10.000 entradas del servidor."
+
+#: src/file_explorer.rs
+msgid "Server folder: {err}"
+msgstr "Carpeta del servidor: {err}"
+
+#: src/file_explorer.rs
+msgid "Wait for the server folder to load."
+msgstr "Espere a que se cargue la carpeta del servidor."
+
+#: src/file_explorer.rs
+msgid "Wait for both folders to load."
+msgstr "Espere a que se carguen ambas carpetas."
+
+#: src/file_explorer.rs
+msgid "{count} download queued."
+msgid_plural "{count} downloads queued."
+msgstr[0] "{count} descarga en cola."
+msgstr[1] "{count} descargas en cola."
+
+#: src/file_explorer.rs
+msgid "{count} upload queued."
+msgid_plural "{count} uploads queued."
+msgstr[0] "{count} subida en cola."
+msgstr[1] "{count} subidas en cola."
+
+#: src/file_explorer.rs
+msgid "Could not queue the download: {err}"
+msgstr "No se pudo poner en cola la descarga: {err}"
+
+#: src/file_explorer.rs
+msgid "Could not queue the upload: {err}"
+msgstr "No se pudo poner en cola la subida: {err}"
+
+#: src/file_explorer.rs
+msgid "Wait for the current operation to finish."
+msgstr "Espere a que termine la operación en curso."
+
+#: src/file_explorer.rs src/sftp_panel.rs
+msgid "Invalid name: {err}."
+msgstr "Nombre no válido: {err}."
+
+#: src/file_explorer.rs
+msgid "Created {name}."
+msgstr "Creado: {name}."
+
+#: src/file_explorer.rs
+msgid "Folder created."
+msgstr "Carpeta creada."
+
+#: src/file_explorer.rs
+msgid "Renamed."
+msgstr "Nombre cambiado."
+
+#: src/file_explorer.rs
+msgid "Deleted {count} item."
+msgid_plural "Deleted {count} items."
+msgstr[0] "Se eliminó {count} elemento."
+msgstr[1] "Se eliminaron {count} elementos."
+
+#: src/file_explorer.rs
+msgid "Deleted {deleted} of {count} item. Not deleted: {names}."
+msgid_plural "Deleted {deleted} of {count} items. Not deleted: {names}."
+msgstr[0] "Eliminados {deleted} de {count} elemento. Sin eliminar: {names}."
+msgstr[1] "Eliminados {deleted} de {count} elementos. Sin eliminar: {names}."
+
+#: src/file_explorer.rs
+msgid "Delete {count} item?"
+msgid_plural "Delete {count} items?"
+msgstr[0] "¿Eliminar {count} elemento?"
+msgstr[1] "¿Eliminar {count} elementos?"
+
+#: src/file_explorer.rs
+msgid "New folder on this computer"
+msgstr "Nueva carpeta en este equipo"
+
+#: src/file_explorer.rs src/root/dialogs.rs src/sftp_panel.rs
+msgid "Create"
+msgstr "Crear"
+
+#: src/file_explorer.rs
+msgid "New folder on the server"
+msgstr "Nueva carpeta en el servidor"
+
+#: src/file_explorer.rs src/sftp_panel.rs
+msgid "Rename “{name}”"
+msgstr "Cambiar nombre de “{name}”"
+
+#: src/file_explorer.rs src/root/dialogs.rs src/root/sidebar.rs src/root/workspaces.rs src/sftp_panel.rs
+msgid "Rename"
+msgstr "Cambiar nombre"
+
+#: src/file_explorer.rs src/sftp_panel.rs
+msgid "Delete"
+msgstr "Eliminar"
+
+#: src/file_explorer.rs
+msgid "Only files and empty folders are deleted. This cannot be undone."
+msgstr "Solo se eliminan archivos y carpetas vacías. No se puede deshacer."
+
+#: src/file_explorer.rs src/profile_editor.rs src/rdp_view.rs src/root/bulk_import.rs src/root/credentials.rs src/root/dialogs.rs src/root/selection.rs src/root/transfer.rs src/sftp_panel.rs src/terminal_view.rs
+msgid "Cancel"
+msgstr "Cancelar"
+
+#: src/file_explorer.rs
+msgid " (link)"
+msgstr " (enlace)"
+
+#: src/file_explorer.rs
+msgid "This computer"
+msgstr "Este equipo"
+
+#: src/file_explorer.rs
+msgid "Server"
+msgstr "Servidor"
+
+#: src/file_explorer.rs
+msgid "Not encrypted"
+msgstr "Sin cifrar"
+
+#: src/file_explorer.rs
+msgid "Plain FTP: the password and the files travel in clear text."
+msgstr "FTP simple: la contraseña y los archivos viajan en texto claro."
+
+#: src/file_explorer.rs src/sftp_panel.rs
+msgid "loading…"
+msgstr "cargando…"
+
+#: src/file_explorer.rs src/sftp_panel.rs
+msgid "Up"
+msgstr "Arriba"
+
+#: src/file_explorer.rs src/sftp_panel.rs
+msgid "Refresh"
+msgstr "Actualizar"
+
+#: src/file_explorer.rs src/sftp_panel.rs
+msgid "New folder"
+msgstr "Nueva carpeta"
+
+#: src/file_explorer.rs
+msgid "Upload →"
+msgstr "Subir →"
+
+#: src/file_explorer.rs
+msgid "Upload the selection to the server folder"
+msgstr "Subir la selección a la carpeta del servidor"
+
+#: src/file_explorer.rs
+msgid "← Download"
+msgstr "← Descargar"
+
+#: src/file_explorer.rs
+msgid "Download the selection to the local folder"
+msgstr "Descargar la selección en la carpeta local"
+
+#: src/file_explorer.rs
+msgid "Size"
+msgstr "Tamaño"
+
+#: src/file_explorer.rs
+msgid "Modified (UTC)"
+msgstr "Modificado (UTC)"
+
+#: src/file_explorer.rs
+msgid "Not connected."
+msgstr "No conectado."
+
+#: src/file_explorer.rs
+msgid "Empty folder"
+msgstr "Carpeta vacía"
+
+#: src/file_explorer.rs
+msgid "{count} entry with a name that cannot be transferred is not shown."
+msgid_plural "{count} entries with names that cannot be transferred are not shown."
+msgstr[0] "No se muestra {count} entrada con un nombre que no se puede transferir."
+msgstr[1] "No se muestran {count} entradas con nombres que no se pueden transferir."
+
+#: src/file_explorer.rs
+msgid "Transfers · {count} pending"
+msgstr "Transferencias · pendientes: {count}"
+
+#: src/file_explorer.rs
+msgid "Clear finished"
+msgstr "Borrar terminadas"
+
+#: src/file_explorer.rs
+msgid "queued"
+msgstr "en cola"
+
+#: src/file_explorer.rs
+msgid "done"
+msgstr "completada"
+
+#: src/file_explorer.rs
+msgid "cancelled"
+msgstr "cancelada"
+
+#: src/file_explorer.rs
+msgid "failed: {message}"
+msgstr "error: {message}"
+
+#: src/file_explorer.rs
+msgid "partly done, {count} entry skipped"
+msgid_plural "partly done, {count} entries skipped"
+msgstr[0] "completada en parte, {count} entrada omitida"
+msgstr[1] "completada en parte, {count} entradas omitidas"
+
+#: src/i18n.rs
+msgid "created"
+msgstr "creado"
+
+#: src/i18n.rs
+msgid "resolving"
+msgstr "resolviendo"
+
+#: src/i18n.rs
+msgid "connecting"
+msgstr "conectando"
+
+#: src/i18n.rs
+msgid "authenticating"
+msgstr "autenticando"
+
+#: src/i18n.rs
+msgid "connected"
+msgstr "conectado"
+
+#: src/i18n.rs
+msgid "disconnected"
+msgstr "desconectado"
+
+#: src/i18n.rs
+msgid "reconnecting"
+msgstr "reconectando"
+
+#: src/i18n.rs
+msgid "closing"
+msgstr "cerrando"
+
+#: src/i18n.rs
+msgid "closed"
+msgstr "cerrado"
+
+#: src/i18n.rs
+msgid "failed"
+msgstr "error"
+
+#: src/i18n.rs
+msgid "failed ({failure})"
+msgstr "error ({failure})"
+
+#: src/i18n.rs
+msgid "Host name could not be resolved"
+msgstr "No se pudo resolver el nombre de host"
+
+#: src/i18n.rs
+msgid "Connection refused"
+msgstr "Conexión rechazada"
+
+#: src/i18n.rs
+msgid "Connection timed out"
+msgstr "Tiempo de conexión agotado"
+
+#: src/i18n.rs
+msgid "Network error"
+msgstr "Error de red"
+
+#: src/i18n.rs
+msgid "Authentication failed"
+msgstr "Error de autenticación"
+
+#: src/i18n.rs
+msgid "Host key not trusted"
+msgstr "Clave de host no confiable"
+
+#: src/i18n.rs
+msgid "Host key changed"
+msgstr "La clave de host ha cambiado"
+
+#: src/i18n.rs
+msgid "Certificate not trusted"
+msgstr "Certificado no confiable"
+
+#: src/i18n.rs
+msgid "Protocol error"
+msgstr "Error de protocolo"
+
+#: src/i18n.rs
+msgid "Resource limit reached"
+msgstr "Límite de recursos alcanzado"
+
+#: src/i18n.rs
+msgid "Credentials unavailable"
+msgstr "Credenciales no disponibles"
+
+#: src/i18n.rs
+msgid "Gateway login failed"
+msgstr "Error de inicio de sesión en la puerta de enlace"
+
+#: src/i18n.rs
+msgid "Not supported"
+msgstr "No compatible"
+
+#: src/i18n.rs
+msgid "Internal error"
+msgstr "Error interno"
+
+#: src/i18n.rs
+msgid "{title}: {message}"
+msgstr "{title}: {message}"
+
+#: src/i18n.rs
+msgid "red"
+msgstr "rojo"
+
+#: src/i18n.rs
+msgid "orange"
+msgstr "naranja"
+
+#: src/i18n.rs
+msgid "green"
+msgstr "verde"
+
+#: src/i18n.rs
+msgid "blue"
+msgstr "azul"
+
+#: src/i18n.rs
+msgid "purple"
+msgstr "morado"
+
+#: src/profile_editor.rs
+msgid "Keys are offered by the running SSH agent (SSH_AUTH_SOCK, the Windows OpenSSH agent or Pageant); nothing is saved. Agent forwarding is never enabled."
+msgstr "Las claves las ofrece el agente SSH en ejecución (SSH_AUTH_SOCK, el agente OpenSSH de Windows o Pageant); no se guarda nada. El reenvío del agente nunca se activa."
+
+#: src/profile_editor.rs
+msgid "Plain FTP is not encrypted: the user name, the password and the files travel in clear text. Anyone on the network path can read or change them. Use it only when the server offers no FTPS."
+msgstr "El FTP simple no está cifrado: el nombre de usuario, la contraseña y los archivos viajan en texto claro. Cualquiera en la ruta de red puede leerlos o modificarlos. Úselo solo si el servidor no ofrece FTPS."
+
+#: src/profile_editor.rs
+msgid "The server's certificate is always verified. If the server refuses TLS, the connection fails: it never falls back to plain FTP."
+msgstr "El certificado del servidor siempre se verifica. Si el servidor rechaza TLS, la conexión falla: nunca recurre a FTP simple."
+
+#: src/profile_editor.rs
+msgid "The program runs on this computer, with your account's rights, in a new tab. Imports from a file keep only the default shell and WSL."
+msgstr "El programa se ejecuta en este equipo, con los permisos de su cuenta, en una pestaña nueva. Las importaciones desde un archivo solo conservan el shell predeterminado y WSL."
+
+#: src/profile_editor.rs
+msgid "Arguments are separated by spaces; quotes are not interpreted."
+msgstr "Los argumentos se separan con espacios; las comillas no se interpretan."
+
+#: src/profile_editor.rs
+msgid "Graphics pipeline (RDP 8+)"
+msgstr "Canalización gráfica (RDP 8+)"
+
+#: src/profile_editor.rs
+msgid "Lets the server use its modern graphics codecs when it offers them; decoded in software, no H.264."
+msgstr "Permite que el servidor use sus códecs gráficos modernos cuando los ofrece; decodificación por software, sin H.264."
+
+#: src/profile_editor.rs
+msgid "Play remote audio on this computer"
+msgstr "Reproducir el audio remoto en este equipo"
+
+#: src/profile_editor.rs
+msgid "Sound from the remote session plays here. Microphone, drives, printers and other devices are not shared."
+msgstr "El sonido de la sesión remota se reproduce aquí. No se comparten el micrófono, las unidades, las impresoras ni otros dispositivos."
+
+#: src/profile_editor.rs
+msgid "Share clipboard text"
+msgstr "Compartir el texto del portapapeles"
+
+#: src/profile_editor.rs
+msgid "Text (up to 1 MiB), in both directions. Text you copy here is made available to the server when you return to this session. Images are not shared."
+msgstr "Texto (hasta 1 MiB), en ambos sentidos. El texto que copie aquí pasa al servidor cuando vuelva a esta sesión. Las imágenes no se comparten."
+
+#: src/profile_editor.rs
+msgid "Copy and paste files"
+msgstr "Copiar y pegar archivos"
+
+#: src/profile_editor.rs
+msgid "Files you copy here or drop on the session can be pasted on the server; files copied there can be saved here. Needs clipboard text sharing."
+msgstr "Los archivos que copie aquí o suelte en la sesión se pueden pegar en el servidor; los copiados allí se pueden guardar aquí. Requiere compartir el texto del portapapeles."
+
+#: src/profile_editor.rs
+msgid "Connect through an RD Gateway"
+msgstr "Conectar a través de un RD Gateway"
+
+#: src/profile_editor.rs
+msgid "The connection goes through the gateway over HTTPS. Its certificate is verified like the server's."
+msgstr "La conexión pasa por la puerta de enlace mediante HTTPS. Su certificado se verifica igual que el del servidor."
+
+#: src/profile_editor.rs
+msgid "Use the same credentials as the session"
+msgstr "Usar las mismas credenciales que la sesión"
+
+#: src/profile_editor.rs
+msgid "Otherwise the gateway has its own user name (user@domain for a domain account) and password."
+msgstr "Si no, la puerta de enlace tiene su propio nombre de usuario (usuario@dominio para una cuenta de dominio) y contraseña."
+
+#: src/profile_editor.rs
+msgid "Display name"
+msgstr "Nombre para mostrar"
+
+#: src/profile_editor.rs
+msgid "host.example or 192.0.2.10"
+msgstr "host.example o 192.0.2.10"
+
+#: src/profile_editor.rs
+msgid "Port"
+msgstr "Puerto"
+
+#: src/profile_editor.rs src/root/credentials.rs
+msgid "User name"
+msgstr "Nombre de usuario"
+
+#: src/profile_editor.rs
+msgid "Group (optional)"
+msgstr "Grupo (opcional)"
+
+#: src/profile_editor.rs
+msgid "Tags, comma separated"
+msgstr "Etiquetas, separadas por comas"
+
+#: src/profile_editor.rs
+msgid "Optional. Keep passwords and other secrets out of notes."
+msgstr "Opcional. No ponga contraseñas ni otros secretos en las notas."
+
+#: src/profile_editor.rs
+msgid "Leave empty to keep / not save"
+msgstr "Vacío para conservar / no guardar"
+
+#: src/profile_editor.rs
+msgid "Lines"
+msgstr "Líneas"
+
+#: src/profile_editor.rs
+msgid "Seconds"
+msgstr "Segundos"
+
+#: src/profile_editor.rs
+msgid "Seconds (0 = off)"
+msgstr "Segundos (0 = desactivado)"
+
+#: src/profile_editor.rs
+msgid "Width"
+msgstr "Ancho"
+
+#: src/profile_editor.rs
+msgid "Height"
+msgstr "Alto"
+
+#: src/profile_editor.rs
+msgid "Domain (optional)"
+msgstr "Dominio (opcional)"
+
+#: src/profile_editor.rs
+msgid "Gateway user name"
+msgstr "Usuario de la puerta de enlace"
+
+#: src/profile_editor.rs
+msgid "Required unless already saved"
+msgstr "Obligatorio salvo si ya está guardado"
+
+#: src/profile_editor.rs
+msgid "/ (optional, the server's folder when empty)"
+msgstr "/ (opcional, la carpeta del servidor si está vacío)"
+
+#: src/profile_editor.rs
+msgid "pwsh.exe or /usr/local/bin/fish"
+msgstr "pwsh.exe o /usr/local/bin/fish"
+
+#: src/profile_editor.rs
+msgid "-NoLogo (optional)"
+msgstr "-NoLogo (opcional)"
+
+#: src/profile_editor.rs
+msgid "Start folder (optional)"
+msgstr "Carpeta inicial (opcional)"
+
+#: src/profile_editor.rs
+msgid "{what} must be a number"
+msgstr "{what} debe ser un número"
+
+#: src/profile_editor.rs
+msgid "The timeout"
+msgstr "El tiempo de espera"
+
+#: src/profile_editor.rs
+msgid "The keepalive interval"
+msgstr "El intervalo de keepalive"
+
+#: src/profile_editor.rs
+msgid "The scrollback"
+msgstr "El historial"
+
+#: src/profile_editor.rs
+msgid "The width"
+msgstr "El ancho"
+
+#: src/profile_editor.rs
+msgid "The height"
+msgstr "El alto"
+
+#: src/profile_editor.rs
+msgid "The gateway port"
+msgstr "El puerto de la puerta de enlace"
+
+#: src/profile_editor.rs
+msgid "The port"
+msgstr "El puerto"
+
+#: src/profile_editor.rs
+msgid "Group: {err}"
+msgstr "Grupo: {err}"
+
+#: src/profile_editor.rs
+msgid "Enter the gateway password: the gateway does not ask for it."
+msgstr "Introduzca la contraseña de la puerta de enlace: esta no la pide."
+
+#: src/profile_editor.rs
+msgid "Profile “{name}” saved."
+msgstr "Perfil “{name}” guardado."
+
+#: src/profile_editor.rs
+msgid "Profile “{name}” deleted."
+msgstr "Perfil “{name}” eliminado."
+
+#: src/profile_editor.rs
+msgid "Delete failed: {err}"
+msgstr "Error al eliminar: {err}"
+
+#: src/profile_editor.rs src/root/selection.rs
+msgid "Color"
+msgstr "Color"
+
+#: src/profile_editor.rs
+msgid "Clear color"
+msgstr "Quitar color"
+
+#: src/profile_editor.rs src/root/selection.rs
+msgid "Favorite"
+msgstr "Favorito"
+
+#: src/profile_editor.rs
+msgid "Local notes (plain text, up to {max} characters, never exported)"
+msgstr "Notas locales (texto sin formato, hasta {max} caracteres, nunca se exportan)"
+
+#: src/profile_editor.rs src/root/tabs.rs
+msgid "Default shell"
+msgstr "Shell predeterminado"
+
+#: src/profile_editor.rs
+msgid "Custom command"
+msgstr "Comando personalizado"
+
+#: src/profile_editor.rs
+msgid "Shell"
+msgstr "Shell"
+
+#: src/profile_editor.rs
+msgid "Looking for the shells of this computer…"
+msgstr "Buscando los shells de este equipo…"
+
+#: src/profile_editor.rs
+msgid "Program"
+msgstr "Programa"
+
+#: src/profile_editor.rs
+msgid "Arguments"
+msgstr "Argumentos"
+
+#: src/profile_editor.rs
+msgid "Terminal"
+msgstr "Terminal"
+
+#: src/profile_editor.rs
+msgid "Start folder"
+msgstr "Carpeta inicial"
+
+#: src/profile_editor.rs
+msgid "Scrollback lines"
+msgstr "Líneas de historial"
+
+#: src/profile_editor.rs
+msgid "Edit connection — {name}"
+msgstr "Editar conexión — {name}"
+
+#: src/profile_editor.rs
+msgid "New connection"
+msgstr "Nueva conexión"
+
+#: src/profile_editor.rs
+msgid "Key passphrase (saved in the system keychain)"
+msgstr "Frase de contraseña de la clave (guardada en el llavero del sistema)"
+
+#: src/profile_editor.rs
+msgid "Password (saved in the system keychain)"
+msgstr "Contraseña (guardada en el llavero del sistema)"
+
+#: src/profile_editor.rs
+msgid "Local terminal"
+msgstr "Terminal local"
+
+#: src/profile_editor.rs
+msgid "Host"
+msgstr "Host"
+
+#: src/profile_editor.rs src/root/selection.rs
+msgid "Group"
+msgstr "Grupo"
+
+#: src/profile_editor.rs
+msgid "Tags"
+msgstr "Etiquetas"
+
+#: src/profile_editor.rs
+msgid "Authentication"
+msgstr "Autenticación"
+
+#: src/profile_editor.rs src/root/credentials.rs
+msgid "Password"
+msgstr "Contraseña"
+
+#: src/profile_editor.rs
+msgid "Private key"
+msgstr "Clave privada"
+
+#: src/profile_editor.rs
+msgid "SSH agent"
+msgstr "Agente SSH"
+
+#: src/profile_editor.rs
+msgid "Private key file (OpenSSH format, mode 600)"
+msgstr "Archivo de clave privada (formato OpenSSH, modo 600)"
+
+#: src/profile_editor.rs
+msgid "Terminal and network"
+msgstr "Terminal y red"
+
+#: src/profile_editor.rs
+msgid "Connect timeout (s)"
+msgstr "Tiempo de conexión (s)"
+
+#: src/profile_editor.rs
+msgid "Keepalive (s)"
+msgstr "Keepalive (s)"
+
+#: src/profile_editor.rs
+msgid "Domain"
+msgstr "Dominio"
+
+#: src/profile_editor.rs
+msgid "Display"
+msgstr "Pantalla"
+
+#: src/profile_editor.rs
+msgid "Initial width"
+msgstr "Ancho inicial"
+
+#: src/profile_editor.rs
+msgid "Initial height"
+msgstr "Alto inicial"
+
+#: src/profile_editor.rs
+msgid "The resolution then follows the window size when the server supports it."
+msgstr "Después, la resolución sigue el tamaño de la ventana si el servidor lo admite."
+
+#: src/profile_editor.rs
+msgid "Security (certificates are always verified)"
+msgstr "Seguridad (los certificados siempre se verifican)"
+
+#: src/profile_editor.rs
+msgid "Negotiate"
+msgstr "Negociar"
+
+#: src/profile_editor.rs
+msgid "NLA only"
+msgstr "Solo NLA"
+
+#: src/profile_editor.rs
+msgid "TLS only"
+msgstr "Solo TLS"
+
+#: src/profile_editor.rs
+msgid "Gateway"
+msgstr "Puerta de enlace"
+
+#: src/profile_editor.rs
+msgid "Gateway host"
+msgstr "Host de la puerta de enlace"
+
+#: src/profile_editor.rs
+msgid "Gateway port"
+msgstr "Puerto de la puerta de enlace"
+
+#: src/profile_editor.rs
+msgid "Gateway password (saved in the system keychain)"
+msgstr "Contraseña de la puerta de enlace (guardada en el llavero del sistema)"
+
+#: src/profile_editor.rs
+msgid "Optional features"
+msgstr "Funciones opcionales"
+
+#: src/profile_editor.rs
+msgid "Drive, printer, smart-card and port redirection are not available."
+msgstr "La redirección de unidades, impresoras, tarjetas inteligentes y puertos no está disponible."
+
+#: src/profile_editor.rs
+msgid "Security"
+msgstr "Seguridad"
+
+#: src/profile_editor.rs
+msgid "FTPS (explicit TLS)"
+msgstr "FTPS (TLS explícito)"
+
+#: src/profile_editor.rs
+msgid "Plain FTP (unencrypted)"
+msgstr "FTP simple (sin cifrar)"
+
+#: src/profile_editor.rs
+msgid "Folder and network"
+msgstr "Carpeta y red"
+
+#: src/profile_editor.rs
+msgid "Secret"
+msgstr "Secreto"
+
+#: src/profile_editor.rs
+msgid "Forget the saved secret"
+msgstr "Olvidar el secreto guardado"
+
+#: src/profile_editor.rs
+msgid "Saving…"
+msgstr "Guardando…"
+
+#: src/profile_editor.rs src/root/dialogs.rs
+msgid "Save"
+msgstr "Guardar"
+
+#: src/profile_editor.rs
+msgid "Confirm deletion"
+msgstr "Confirmar eliminación"
+
+#: src/profile_editor.rs
+msgid "Open sessions are not affected."
+msgstr "Las sesiones abiertas no se ven afectadas."
+
+#: src/profile_editor.rs src/root/profile_menu.rs
+msgid "Delete…"
+msgstr "Eliminar…"
+
+#: src/rdp_view.rs
+msgid "nothing"
+msgstr "nada"
+
+#: src/rdp_view.rs
+msgid "“{name}”"
+msgstr "“{name}”"
+
+#: src/rdp_view.rs
+msgid "“{a}” and “{b}”"
+msgstr "“{a}” y “{b}”"
+
+#: src/rdp_view.rs
+msgid "“{a}”, “{b}” and {count} more"
+msgid_plural "“{a}”, “{b}” and {count} more"
+msgstr[0] "“{a}”, “{b}” y {count} más"
+msgstr[1] "“{a}”, “{b}” y {count} más"
+
+#: src/rdp_view.rs
+msgid "Copied on the remote computer: {names}{size}"
+msgstr "Copiado en el equipo remoto: {names}{size}"
+
+#: src/rdp_view.rs
+msgid "Saving files from the remote computer… {done}/{total} files{percent}"
+msgstr "Guardando archivos del equipo remoto… {done}/{total} archivos{percent}"
+
+#: src/rdp_view.rs
+msgid "{count} file ({size}) ready: paste it in the remote session (Ctrl+V)."
+msgid_plural "{count} files ({size}) ready: paste them in the remote session (Ctrl+V)."
+msgstr[0] "{count} archivo ({size}) listo: péguelo en la sesión remota (Ctrl+V)."
+msgstr[1] "{count} archivos ({size}) listos: péguelos en la sesión remota (Ctrl+V)."
+
+#: src/rdp_view.rs
+msgid "Cannot copy the files: {reason}."
+msgstr "No se pueden copiar los archivos: {reason}."
+
+#: src/rdp_view.rs
+msgid "Saved in {folder}: {names} ({count} file, {size}).{also}"
+msgid_plural "Saved in {folder}: {names} ({count} files, {size}).{also}"
+msgstr[0] "Guardado en {folder}: {names} ({count} archivo, {size}).{also}"
+msgstr[1] "Guardados en {folder}: {names} ({count} archivos, {size}).{also}"
+
+#: src/rdp_view.rs
+msgid " Also copied here: paste them anywhere (Ctrl+V)."
+msgstr " También copiados aquí: péguelos donde quiera (Ctrl+V)."
+
+#: src/rdp_view.rs
+msgid " Kept in {folder}: {names}."
+msgstr " Conservados en {folder}: {names}."
+
+#: src/rdp_view.rs
+msgid "Copy cancelled.{kept}"
+msgstr "Copia cancelada.{kept}"
+
+#: src/rdp_view.rs
+msgid "Could not save the files: {reason}.{kept}"
+msgstr "No se pudieron guardar los archivos: {reason}.{kept}"
+
+#: src/rdp_view.rs
+msgid "Turn on “Copy and paste files” in this connection's settings to copy files to the remote computer."
+msgstr "Active “Copiar y pegar archivos” en los ajustes de esta conexión para copiar archivos al equipo remoto."
+
+#: src/rdp_view.rs
+msgid "Connect the session to copy files to the remote computer."
+msgstr "Conecte la sesión para copiar archivos al equipo remoto."
+
+#: src/rdp_view.rs
+msgid "Save to Downloads"
+msgstr "Guardar en Descargas"
+
+#: src/root.rs
+msgid "Cannot connect to “{name}”: {err}"
+msgstr "No se puede conectar a “{name}”: {err}"
+
+#: src/root.rs
+msgid "Search connections (Ctrl+K)"
+msgstr "Buscar conexiones (Ctrl+K)"
+
+#: src/root.rs
+msgid "Cannot connect: {err}"
+msgstr "No se puede conectar: {err}"
+
+#: src/root.rs
+msgid "Cannot open a local terminal: {err}"
+msgstr "No se puede abrir un terminal local: {err}"
+
+#: src/root/about.rs
+msgid " + uncommitted changes"
+msgstr " + cambios sin confirmar"
+
+#: src/root/about.rs
+msgid "Version"
+msgstr "Versión"
+
+#: src/root/about.rs
+msgid "Commit"
+msgstr "Commit"
+
+#: src/root/about.rs
+msgid "Built"
+msgstr "Compilado"
+
+#: src/root/about.rs
+msgid "Profile"
+msgstr "Perfil"
+
+#: src/root/about.rs
+msgid "Platform"
+msgstr "Plataforma"
+
+#: src/root/about.rs
+msgid "not included"
+msgstr "no incluido"
+
+#: src/root/about.rs
+msgid "Location"
+msgstr "Ubicación"
+
+#: src/root/about.rs
+msgid "Copied"
+msgstr "Copiado"
+
+#: src/root/about.rs
+msgid "Copy details"
+msgstr "Copiar detalles"
+
+#: src/root/about.rs
+msgid "Checking…"
+msgstr "Comprobando…"
+
+#: src/root/about.rs
+msgid "Check for updates"
+msgstr "Buscar actualizaciones"
+
+#: src/root/about.rs src/root/dashboard.rs src/root/dialogs.rs src/root/session_area.rs
+msgid "Close"
+msgstr "Cerrar"
+
+#: src/root/about.rs src/root/sidebar.rs src/tests/language.rs
+msgid "About"
+msgstr "Acerca de"
+
+#: src/root/about.rs
+msgid "System"
+msgstr "Sistema"
+
+#: src/root/about.rs
+msgid "Language"
+msgstr "Idioma"
+
+#: src/root/bulk_import.rs
+msgid "Path to one .rdp or .csv file"
+msgstr "Ruta de un archivo .rdp o .csv"
+
+#: src/root/bulk_import.rs
+msgid "Cannot open the file picker. Enter one path instead."
+msgstr "No se puede abrir el selector de archivos. Introduzca una ruta."
+
+#: src/root/bulk_import.rs
+msgid "Imported {count} connection."
+msgid_plural "Imported {count} connections."
+msgstr[0] "Se importó {count} conexión."
+msgstr[1] "Se importaron {count} conexiones."
+
+#: src/root/bulk_import.rs
+msgid " Skipped {count} new duplicate."
+msgid_plural " Skipped {count} new duplicates."
+msgstr[0] " Se omitió {count} duplicado nuevo."
+msgstr[1] " Se omitieron {count} duplicados nuevos."
+
+#: src/root/bulk_import.rs
+msgid "Could not save this batch. No connections were added."
+msgstr "No se pudo guardar este lote. No se añadió ninguna conexión."
+
+#: src/root/bulk_import.rs
+msgid "Waiting for files…"
+msgstr "Esperando archivos…"
+
+#: src/root/bulk_import.rs
+msgid "{ready} new  ·  {duplicates} duplicate  ·  {invalid} invalid"
+msgstr "Nuevas: {ready}  ·  Duplicadas: {duplicates}  ·  No válidas: {invalid}"
+
+#: src/root/bulk_import.rs
+msgid "Only new connections will be saved. No connections will open."
+msgstr "Solo se guardarán las conexiones nuevas. No se abrirá ninguna conexión."
+
+#: src/root/bulk_import.rs
+msgid "Import {count}"
+msgstr "Importar {count}"
+
+#: src/root/bulk_import.rs
+msgid "Choose one or more .rdp or UTF-8 CSV files. Up to 128 files, 2 MiB total and 5,000 connections. Remove all passwords first."
+msgstr "Elija uno o varios archivos .rdp o CSV en UTF-8. Hasta 128 archivos, 2 MiB en total y 5.000 conexiones. Quite antes todas las contraseñas."
+
+#: src/root/bulk_import.rs
+msgid "CSV requires host. Optional columns are name, port, username, domain and protocol (RDP by default, SSH or FTPS)."
+msgstr "El CSV requiere host. Columnas opcionales: name, port, username, domain y protocol (RDP por defecto, SSH o FTPS)."
+
+#: src/root/bulk_import.rs
+msgid "Preview"
+msgstr "Vista previa"
+
+#: src/root/bulk_import.rs
+msgid "RDP imports keep audio, clipboard and graphics off. Gateway and command settings are ignored."
+msgstr "Las importaciones RDP dejan desactivados el audio, el portapapeles y los gráficos. Se ignoran los ajustes de puerta de enlace y de comandos."
+
+#: src/root/bulk_import.rs src/sftp_panel.rs
+msgid "Choose files…"
+msgstr "Elegir archivos…"
+
+#: src/root/bulk_import.rs
+msgid "Import RDP and CSV files"
+msgstr "Importar archivos RDP y CSV"
+
+#: src/root/bulk_import.rs
+msgid "File {file} · row {line}"
+msgstr "Archivo {file} · fila {line}"
+
+#: src/root/bulk_import.rs
+msgid "File {file}"
+msgstr "Archivo {file}"
+
+#: src/root/bulk_import.rs
+msgid "Invalid"
+msgstr "No válida"
+
+#: src/root/bulk_import.rs
+msgid "New"
+msgstr "Nueva"
+
+#: src/root/profile_menu.rs src/root/session_area.rs
+msgid "Duplicate"
+msgstr "Duplicar"
+
+#: src/root/bulk_import.rs
+msgid "import row|Duplicate"
+msgstr "Duplicada"
+
+#: src/root/bulk_import.rs
+msgid "{protocol} · {name} · {host} · port {port}"
+msgstr "{protocol} · {name} · {host} · puerto {port}"
+
+#: src/root/credentials.rs
+msgid "Enter passphrase…"
+msgstr "Introduzca la frase de contraseña…"
+
+#: src/root/credentials.rs
+msgid "Enter password…"
+msgstr "Introduzca la contraseña…"
+
+#: src/root/credentials.rs
+msgid "Key passphrase"
+msgstr "Frase de contraseña de la clave"
+
+#: src/root/credentials.rs
+msgid "Enter the user name."
+msgstr "Introduzca el nombre de usuario."
+
+#: src/root/credentials.rs
+msgid "Cannot reconnect: {err}"
+msgstr "No se puede reconectar: {err}"
+
+#: src/root/credentials.rs
+msgid "Enter the passphrase."
+msgstr "Introduzca la frase de contraseña."
+
+#: src/root/credentials.rs
+msgid "Enter the password."
+msgstr "Introduzca la contraseña."
+
+#: src/root/credentials.rs
+msgid "Check the user name and the password. A locked or expired account is refused the same way."
+msgstr "Compruebe el nombre de usuario y la contraseña. Una cuenta bloqueada o caducada se rechaza de la misma forma."
+
+#: src/root/credentials.rs
+msgid "Leave the password empty to try the saved one again."
+msgstr "Deje la contraseña vacía para volver a probar la guardada."
+
+#: src/root/credentials.rs
+msgid "Save the passphrase in the system keychain"
+msgstr "Guardar la frase de contraseña en el llavero del sistema"
+
+#: src/root/credentials.rs
+msgid "Save the password in the system keychain"
+msgstr "Guardar la contraseña en el llavero del sistema"
+
+#: src/root/credentials.rs src/root/dashboard.rs src/root/session_area.rs
+msgid "Reconnect"
+msgstr "Reconectar"
+
+#: src/root/credentials.rs src/root/profile_menu.rs
+msgid "Connect"
+msgstr "Conectar"
+
+#: src/root/credentials.rs
+msgid "Credentials refused"
+msgstr "Credenciales rechazadas"
+
+#: src/root/credentials.rs
+msgid "Credentials"
+msgstr "Credenciales"
+
+#: src/root/dashboard.rs src/root/session_area.rs
+msgid "Restart"
+msgstr "Reiniciar"
+
+#: src/root/dashboard.rs
+msgid "Connection ended"
+msgstr "Conexión finalizada"
+
+#: src/root/dashboard.rs
+msgid "Connected · Bell"
+msgstr "Conectado · Aviso"
+
+#: src/root/dashboard.rs
+msgid "All ({count})"
+msgstr "Todas ({count})"
+
+#: src/root/dashboard.rs
+msgid "Needs attention ({count})"
+msgstr "Requieren atención ({count})"
+
+#: src/root/dashboard.rs
+msgid "{count} connected"
+msgstr "Conectadas: {count}"
+
+#: src/root/dashboard.rs
+msgid "No open sessions."
+msgstr "No hay sesiones abiertas."
+
+#: src/root/dashboard.rs
+msgid "No sessions need attention."
+msgstr "Ninguna sesión requiere atención."
+
+#: src/root/dashboard.rs
+msgid "Sessions"
+msgstr "Sesiones"
+
+#: src/root/dashboard.rs
+msgid "Other window"
+msgstr "Otra ventana"
+
+#: src/root/dashboard.rs
+msgid "Move here"
+msgstr "Mover aquí"
+
+#: src/root/dashboard.rs
+msgid "Current tab"
+msgstr "Pestaña actual"
+
+#: src/root/dashboard.rs
+msgid "View"
+msgstr "Ver"
+
+#: src/root/dashboard.rs
+msgid "This window"
+msgstr "Esta ventana"
+
+#: src/root/dashboard.rs
+msgid "Background"
+msgstr "Segundo plano"
+
+#: src/root/dialogs.rs
+msgid "Reject (do not connect)"
+msgstr "Rechazar (no conectar)"
+
+#: src/root/dialogs.rs
+msgid "Replace the trusted key and connect"
+msgstr "Reemplazar la clave de confianza y conectar"
+
+#: src/root/dialogs.rs
+msgid "Accept once"
+msgstr "Aceptar una vez"
+
+#: src/root/dialogs.rs
+msgid "Accept and remember"
+msgstr "Aceptar y recordar"
+
+#: src/root/dialogs.rs
+msgid "Close “{name}”?"
+msgstr "¿Cerrar “{name}”?"
+
+#: src/root/dialogs.rs
+msgid "Close session"
+msgstr "Cerrar sesión"
+
+#: src/root/dialogs.rs src/root/session_area.rs
+msgid "Send to background"
+msgstr "Enviar a segundo plano"
+
+#: src/root/dialogs.rs
+msgid "Loading…"
+msgstr "Cargando…"
+
+#: src/root/dialogs.rs
+msgid "No trusted server yet."
+msgstr "Aún no hay servidores de confianza."
+
+#: src/root/dialogs.rs
+msgid "Forget"
+msgstr "Olvidar"
+
+#: src/root/dialogs.rs
+msgid "Trusted servers"
+msgstr "Servidores de confianza"
+
+#: src/root/dialogs.rs
+msgid "Rename group"
+msgstr "Cambiar nombre del grupo"
+
+#: src/root/dialogs.rs
+msgid "New group"
+msgstr "Nuevo grupo"
+
+#: src/root/dialogs.rs
+msgid "The group is empty."
+msgstr "El grupo está vacío."
+
+#: src/root/dialogs.rs
+msgid "Its connection is kept and becomes ungrouped."
+msgstr "Su conexión se conserva y queda sin grupo."
+
+#: src/root/dialogs.rs
+msgid "Its {count} connection is kept and becomes ungrouped."
+msgid_plural "Its {count} connections are kept and become ungrouped."
+msgstr[0] "Su {count} conexión se conserva y queda sin grupo."
+msgstr[1] "Sus {count} conexiones se conservan y quedan sin grupo."
+
+#: src/root/dialogs.rs
+msgid "Delete the group “{name}”?"
+msgstr "¿Eliminar el grupo “{name}”?"
+
+#: src/root/dialogs.rs
+msgid "Delete group"
+msgstr "Eliminar grupo"
+
+#: src/root/dialogs.rs
+msgid "Rename workspace"
+msgstr "Cambiar nombre del espacio de trabajo"
+
+#: src/root/dialogs.rs
+msgid "Save tabs as a workspace"
+msgstr "Guardar las pestañas como espacio de trabajo"
+
+#: src/root/dialogs.rs
+msgid "{count} connection, in tab order. Opening the workspace connects it."
+msgid_plural "{count} connections, in tab order. Opening the workspace connects them all."
+msgstr[0] "{count} conexión, en el orden de las pestañas. Al abrir el espacio de trabajo se conecta."
+msgstr[1] "{count} conexiones, en el orden de las pestañas. Al abrir el espacio de trabajo se conectan todas."
+
+#: src/root/dialogs.rs
+msgid "Open what fits in the listed order? Existing sessions move to this window. No sessions will close."
+msgstr "¿Abrir lo que quepa en el orden indicado? Las sesiones existentes pasan a esta ventana. No se cerrará ninguna sesión."
+
+#: src/root/dialogs.rs
+msgid "No sessions fit. Close a session to free a slot and try again."
+msgstr "No cabe ninguna sesión. Cierre una sesión para liberar un espacio e inténtelo de nuevo."
+
+#: src/root/dialogs.rs
+msgid "{used} of {limit} session slots in use, including background sessions."
+msgstr "{used} de {limit} espacios de sesión en uso, incluidas las sesiones en segundo plano."
+
+#: src/root/dialogs.rs
+msgid "Reuse {reuse}  ·  Start {start}  ·  Skip {skip}"
+msgstr "Reutilizar {reuse}  ·  Iniciar {start}  ·  Omitir {skip}"
+
+#: src/root/dialogs.rs
+msgid "Open what fits"
+msgstr "Abrir lo que quepa"
+
+#: src/root/dialogs.rs
+msgid "Session limit exceeded"
+msgstr "Límite de sesiones superado"
+
+#: src/root/dialogs.rs
+msgid "Delete the workspace “{name}”?"
+msgstr "¿Eliminar el espacio de trabajo “{name}”?"
+
+#: src/root/dialogs.rs
+msgid "Its connections and open sessions are kept."
+msgstr "Sus conexiones y sesiones abiertas se conservan."
+
+#: src/root/dialogs.rs
+msgid "Delete workspace"
+msgstr "Eliminar espacio de trabajo"
+
+#: src/root/dialogs.rs
+msgid "It has no open session."
+msgstr "No tiene ninguna sesión abierta."
+
+#: src/root/dialogs.rs
+msgid "Its open session keeps running until you close it."
+msgstr "Su sesión abierta sigue activa hasta que la cierre."
+
+#: src/root/dialogs.rs
+msgid "Its {count} open session keeps running until you close it."
+msgid_plural "Its {count} open sessions keep running until you close them."
+msgstr[0] "Su {count} sesión abierta sigue activa hasta que la cierre."
+msgstr[1] "Sus {count} sesiones abiertas siguen activas hasta que las cierre."
+
+#: src/root/dialogs.rs
+msgid "Delete the connection “{name}”?"
+msgstr "¿Eliminar la conexión “{name}”?"
+
+#: src/root/dialogs.rs
+msgid "Its saved password or passphrase is removed from the system keychain."
+msgstr "Su contraseña o frase de contraseña guardada se borra del llavero del sistema."
+
+#: src/root/dialogs.rs
+msgid "Delete connection"
+msgstr "Eliminar conexión"
+
+#: src/root/dialogs.rs
+msgid "{count} session is open. Quitting closes it."
+msgid_plural "{count} sessions are open. Quitting closes all of them."
+msgstr[0] "Hay {count} sesión abierta. Al salir se cerrará."
+msgstr[1] "Hay {count} sesiones abiertas. Al salir se cerrarán todas."
+
+#: src/root/dialogs.rs
+msgid "Close all sessions and quit"
+msgstr "Cerrar todas las sesiones y salir"
+
+#: src/root/dialogs.rs
+msgid "Quit Pearl Solutions Remote Client"
+msgstr "Salir de Pearl Solutions Remote Client"
+
+#: src/root/dialogs.rs
+msgid "{count} session is open. Restarting to finish the update closes it."
+msgid_plural "{count} sessions are open. Restarting to finish the update closes all of them."
+msgstr[0] "Hay {count} sesión abierta. Al reiniciar para terminar la actualización se cerrará."
+msgstr[1] "Hay {count} sesiones abiertas. Al reiniciar para terminar la actualización se cerrarán todas."
+
+#: src/root/dialogs.rs
+msgid "Close all sessions and restart"
+msgstr "Cerrar todas las sesiones y reiniciar"
+
+#: src/root/dialogs.rs src/root/notices.rs
+msgid "Later"
+msgstr "Más tarde"
+
+#: src/root/dialogs.rs
+msgid "Restart to update"
+msgstr "Reiniciar para actualizar"
+
+#: src/root/dialogs.rs
+msgid "Closing ends the local terminal and its shell. Sending it to the background keeps it running."
+msgstr "Al cerrarlo, terminan el terminal local y su shell. Si lo envía a segundo plano, sigue en ejecución."
+
+#: src/root/dialogs.rs
+msgid "Closing ends the remote session. Sending it to the background keeps it connected."
+msgstr "Al cerrarla, termina la sesión remota. Si la envía a segundo plano, sigue conectada."
+
+#: src/root/dialogs.rs
+msgid "issued by an unknown or untrusted authority"
+msgstr "emitido por una autoridad desconocida o no confiable"
+
+#: src/root/dialogs.rs
+msgid "expired"
+msgstr "caducado"
+
+#: src/root/dialogs.rs
+msgid "not valid yet"
+msgstr "aún no válido"
+
+#: src/root/dialogs.rs
+msgid "revoked by its issuer"
+msgstr "revocado por su emisor"
+
+#: src/root/dialogs.rs
+msgid "issued for a different name"
+msgstr "emitido para otro nombre"
+
+#: src/root/dialogs.rs
+msgid "refused by the system for another reason"
+msgstr "rechazado por el sistema por otro motivo"
+
+#: src/root/dialogs.rs
+msgid "Host: {host}:{port}"
+msgstr "Host: {host}:{port}"
+
+#: src/root/dialogs.rs
+msgid "Key type: {type}"
+msgstr "Tipo de clave: {type}"
+
+#: src/root/dialogs.rs
+msgid "Fingerprint: {fingerprint}"
+msgstr "Huella digital: {fingerprint}"
+
+#: src/root/dialogs.rs
+msgid "Previously trusted: {fingerprint}"
+msgstr "Clave de confianza anterior: {fingerprint}"
+
+#: src/root/dialogs.rs
+msgid "The server key CHANGED. This may be an attack (man-in-the-middle). Only replace it if you know the server was reinstalled or its key rotated."
+msgstr "La clave del servidor HA CAMBIADO. Puede ser un ataque (man-in-the-middle). Reemplácela solo si sabe que el servidor se reinstaló o que su clave se renovó."
+
+#: src/root/dialogs.rs
+msgid "This server has never been seen. Compare the fingerprint with the one provided by its administrator."
+msgstr "Este servidor nunca se ha visto. Compare la huella digital con la que le haya facilitado su administrador."
+
+#: src/root/dialogs.rs
+msgid "Keys of another type are already trusted for this host."
+msgstr "Ya hay claves de otro tipo de confianza para este host."
+
+#: src/root/dialogs.rs
+msgid "SSH host key changed"
+msgstr "La clave de host SSH ha cambiado"
+
+#: src/root/dialogs.rs
+msgid "Unknown SSH host key"
+msgstr "Clave de host SSH desconocida"
+
+#: src/root/dialogs.rs
+msgid "RD Gateway: {host}:{port}"
+msgstr "RD Gateway: {host}:{port}"
+
+#: src/root/dialogs.rs
+msgid "Common name: {name}"
+msgstr "Nombre común: {name}"
+
+#: src/root/dialogs.rs
+msgid "Subject: {subject}"
+msgstr "Sujeto: {subject}"
+
+#: src/root/dialogs.rs
+msgid "Issuer: {issuer}"
+msgstr "Emisor: {issuer}"
+
+#: src/root/dialogs.rs
+msgid "This is the certificate of the RD Gateway the connection goes through, not of the remote computer."
+msgstr "Este es el certificado del RD Gateway por el que pasa la conexión, no el del equipo remoto."
+
+#: src/root/dialogs.rs
+msgid "Warning: the certificate name does not match the host."
+msgstr "Advertencia: el nombre del certificado no coincide con el host."
+
+#: src/root/dialogs.rs
+msgid "The certificate CHANGED. Only replace it if you know it was renewed."
+msgstr "El certificado HA CAMBIADO. Reemplácelo solo si sabe que se renovó."
+
+#: src/root/dialogs.rs
+msgid "The certificate could not be verified by the system (self-signed or unknown authority)."
+msgstr "El sistema no pudo verificar el certificado (autofirmado o autoridad desconocida)."
+
+#: src/root/dialogs.rs
+msgid "RDP certificate changed"
+msgstr "El certificado RDP ha cambiado"
+
+#: src/root/dialogs.rs
+msgid "Untrusted RDP certificate"
+msgstr "Certificado RDP no confiable"
+
+#: src/root/dialogs.rs
+msgid "RD Gateway certificate changed"
+msgstr "El certificado del RD Gateway ha cambiado"
+
+#: src/root/dialogs.rs
+msgid "Untrusted RD Gateway certificate"
+msgstr "Certificado del RD Gateway no confiable"
+
+#: src/root/dialogs.rs
+msgid "Problem: the certificate is {problem}."
+msgstr "Problema: certificado {problem}."
+
+#: src/root/dialogs.rs
+msgid "The certificate CHANGED. This may be an attack (man-in-the-middle). Only replace it if you know it was renewed."
+msgstr "El certificado HA CAMBIADO. Puede ser un ataque (man-in-the-middle). Reemplácelo solo si sabe que se renovó."
+
+#: src/root/dialogs.rs
+msgid "The system could not verify this certificate. Nothing, not even your user name, is sent until you decide."
+msgstr "El sistema no pudo verificar este certificado. No se envía nada, ni siquiera su nombre de usuario, hasta que decida."
+
+#: src/root/dialogs.rs
+msgid "FTPS certificate changed"
+msgstr "El certificado FTPS ha cambiado"
+
+#: src/root/dialogs.rs
+msgid "Untrusted FTPS certificate"
+msgstr "Certificado FTPS no confiable"
+
+#: src/root/full_screen.rs src/root/session_area.rs
+msgid "Exit full screen"
+msgstr "Salir de pantalla completa"
+
+#: src/root/full_screen.rs
+msgid "Exit full screen (Ctrl+Alt+Enter)"
+msgstr "Salir de pantalla completa (Ctrl+Alt+Enter)"
+
+#: src/root/full_screen.rs src/root/session_area.rs
+msgid "Disconnect"
+msgstr "Desconectar"
+
+#: src/root/notices.rs
+msgid "{name}: {done} / {total} bytes"
+msgstr "{name}: {done} / {total} bytes"
+
+#: src/root/notices.rs
+msgid "Version {version} is available."
+msgstr "La versión {version} está disponible."
+
+#: src/root/notices.rs
+msgid "Downloading version {version}…"
+msgstr "Descargando la versión {version}…"
+
+#: src/root/notices.rs
+msgid "{size} MiB"
+msgstr "{size} MiB"
+
+#: src/root/notices.rs
+msgid "Version {version} is installed."
+msgstr "La versión {version} está instalada."
+
+#: src/root/notices.rs
+msgid "Restart to use it."
+msgstr "Reinicie para usarla."
+
+#: src/root/notices.rs
+msgid "Retry"
+msgstr "Reintentar"
+
+#: src/root/notices.rs
+msgid "Install and restart"
+msgstr "Instalar y reiniciar"
+
+#: src/root/notices.rs
+msgid "Restart now"
+msgstr "Reiniciar ahora"
+
+#: src/root/notices.rs
+msgid "Release notes"
+msgstr "Notas de la versión"
+
+#: src/root/notices.rs
+msgid "Version {version}"
+msgstr "Versión {version}"
+
+#: src/root/notices.rs
+msgid "What's new"
+msgstr "Novedades"
+
+#: src/root/profile_menu.rs
+msgid " (copy)"
+msgstr " (copia)"
+
+#: src/root/profile_menu.rs
+msgid "“{name}” created."
+msgstr "Se creó “{name}”."
+
+#: src/root/profile_menu.rs
+msgid " The saved password is not copied: it is asked at the first connection."
+msgstr " La contraseña guardada no se copia: se pedirá en la primera conexión."
+
+#: src/root/profile_menu.rs
+msgid " The gateway password is not copied: enter it in the gateway settings."
+msgstr " La contraseña de la puerta de enlace no se copia: introdúzcala en los ajustes de la puerta de enlace."
+
+#: src/root/profile_menu.rs
+msgid "Could not duplicate the connection: {err}"
+msgstr "No se pudo duplicar la conexión: {err}"
+
+#: src/root/profile_menu.rs
+msgid "Could not delete the connection: {err}"
+msgstr "No se pudo eliminar la conexión: {err}"
+
+#: src/root/profile_menu.rs
+msgid "Open session"
+msgstr "Abrir sesión"
+
+#: src/root/profile_menu.rs src/root/session_area.rs
+msgid "Open file explorer"
+msgstr "Abrir explorador de archivos"
+
+#: src/root/profile_menu.rs
+msgid "Open another session"
+msgstr "Abrir otra sesión"
+
+#: src/root/profile_menu.rs
+msgid "Session actions…"
+msgstr "Acciones de sesión…"
+
+#: src/root/profile_menu.rs src/root/sidebar.rs
+msgid "Edit"
+msgstr "Editar"
+
+#: src/root/profile_menu.rs
+msgid "Move to group ▾"
+msgstr "Mover a grupo ▾"
+
+#: src/root/profile_menu.rs
+msgid "Move to group ▸"
+msgstr "Mover a grupo ▸"
+
+#: src/root/profile_menu.rs src/root/selection.rs src/root/sidebar.rs
+msgid "Ungrouped"
+msgstr "Sin grupo"
+
+#: src/root/selection.rs
+msgid " · port {port}"
+msgstr " · puerto {port}"
+
+#: src/root/selection.rs
+msgid "The selection changed. Open the group again to review it."
+msgstr "La selección ha cambiado. Vuelva a abrir el grupo para revisarla."
+
+#: src/root/selection.rs
+msgid "Comma-separated tags (empty clears all tags)"
+msgstr "Etiquetas separadas por comas (vacío las borra todas)"
+
+#: src/root/workspaces.rs
+msgid "Open"
+msgstr "Abrir"
+
+#: src/root/selection.rs
+msgid "selection row|Open"
+msgstr "Abierta"
+
+#: src/root/selection.rs
+msgid "Connect group"
+msgstr "Conectar grupo"
+
+#: src/root/selection.rs
+msgid "Connect ({count})"
+msgstr "Conectar ({count})"
+
+#: src/root/selection.rs
+msgid "{name} · Open sessions move here. Local terminals are excluded."
+msgstr "{name} · Las sesiones abiertas pasan aquí. Se excluyen los terminales locales."
+
+#: src/root/selection.rs
+msgid "Edit connections"
+msgstr "Editar conexiones"
+
+#: src/root/selection.rs
+msgid "Next"
+msgstr "Siguiente"
+
+#: src/root/selection.rs
+msgid "Choose up to {max} connections from the current results."
+msgstr "Elija hasta {max} conexiones de los resultados actuales."
+
+#: src/root/selection.rs
+msgid "{count} of {total} selected"
+msgstr "{count} de {total} seleccionadas"
+
+#: src/root/selection.rs
+msgid "All"
+msgstr "Todas"
+
+#: src/root/selection.rs
+msgid "None"
+msgstr "Ninguna"
+
+#: src/root/selection.rs
+msgid "Applied settings to {count} connection."
+msgid_plural "Applied settings to {count} connections."
+msgstr[0] "Ajustes aplicados a {count} conexión."
+msgstr[1] "Ajustes aplicados a {count} conexiones."
+
+#: src/root/selection.rs
+msgid "No connections changed. {err}"
+msgstr "No se modificó ninguna conexión. {err}"
+
+#: src/root/selection.rs
+msgid "Keep"
+msgstr "Mantener"
+
+#: src/root/selection.rs
+msgid "Pin"
+msgstr "Añadir"
+
+#: src/root/selection.rs
+msgid "Unpin"
+msgstr "Quitar"
+
+#: src/root/selection.rs
+msgid "{count} selected · Open sessions keep their settings."
+msgstr "{count} seleccionadas · Las sesiones abiertas conservan sus ajustes."
+
+#: src/root/selection.rs
+msgid "RDP resolution"
+msgstr "Resolución RDP"
+
+#: src/root/selection.rs
+msgid "Replace tags on all selected connections"
+msgstr "Reemplazar las etiquetas en todas las conexiones seleccionadas"
+
+#: src/root/selection.rs
+msgid "Back"
+msgstr "Atrás"
+
+#: src/root/selection.rs
+msgid "Apply to {count}"
+msgstr "Aplicar a {count}"
+
+#: src/root/send_keys.rs
+msgid "Security screen"
+msgstr "Pantalla de seguridad"
+
+#: src/root/send_keys.rs
+msgid "Task Manager"
+msgstr "Administrador de tareas"
+
+#: src/root/send_keys.rs
+msgid "Windows key"
+msgstr "Tecla Windows"
+
+#: src/root/send_keys.rs
+msgid "Start menu"
+msgstr "Menú Inicio"
+
+#: src/root/send_keys.rs
+msgid "Run"
+msgstr "Ejecutar"
+
+#: src/root/send_keys.rs
+msgid "File Explorer"
+msgstr "Explorador de archivos"
+
+#: src/root/send_keys.rs
+msgid "Switch window"
+msgstr "Cambiar de ventana"
+
+#: src/root/send_keys.rs
+msgid "Close window"
+msgstr "Cerrar ventana"
+
+#: src/root/send_keys.rs
+msgid "Print Screen"
+msgstr "Impr Pant"
+
+#: src/root/send_keys.rs
+msgid "Screenshot"
+msgstr "Captura de pantalla"
+
+#: src/root/send_keys.rs
+msgid "Could not send {keys} to the remote computer: {err}."
+msgstr "No se pudo enviar {keys} al equipo remoto: {err}."
+
+#: src/root/send_keys.rs
+msgid "Keys ▾"
+msgstr "Teclas ▾"
+
+#: src/root/send_keys.rs
+msgid "Send Ctrl+Alt+Del, the Windows key… to the remote computer"
+msgstr "Enviar Ctrl+Alt+Del, la tecla Windows… al equipo remoto"
+
+#: src/root/send_keys.rs
+msgid "Send to the remote computer"
+msgstr "Enviar al equipo remoto"
+
+#: src/root/send_keys.rs
+msgid "Send keys ▾"
+msgstr "Enviar teclas ▾"
+
+#: src/root/send_keys.rs
+msgid "Send keys ▸"
+msgstr "Enviar teclas ▸"
+
+#: src/root/session_area.rs
+msgid "The shell has exited."
+msgstr "El shell ha terminado."
+
+#: src/root/session_area.rs
+msgid "Disconnected."
+msgstr "Desconectado."
+
+#: src/root/session_area.rs
+msgid "Close ({keys})"
+msgstr "Cerrar ({keys})"
+
+#: src/root/session_area.rs src/terminal_view.rs
+msgid "Copy"
+msgstr "Copiar"
+
+#: src/root/session_area.rs src/terminal_view.rs
+msgid "Paste"
+msgstr "Pegar"
+
+#: src/root/session_area.rs
+msgid "Hide files"
+msgstr "Ocultar archivos"
+
+#: src/root/session_area.rs
+msgid "Files (SFTP)"
+msgstr "Archivos (SFTP)"
+
+#: src/root/session_area.rs
+msgid "Full screen"
+msgstr "Pantalla completa"
+
+#: src/root/session_area.rs
+msgid "Move to a new window"
+msgstr "Mover a una ventana nueva"
+
+#: src/root/session_area.rs
+msgid "Close session  ({keys})"
+msgstr "Cerrar sesión  ({keys})"
+
+#: src/root/session_area.rs
+msgid "Close session…  ({keys})"
+msgstr "Cerrar sesión…  ({keys})"
+
+#: src/root/session_area.rs
+msgid "by {company}"
+msgstr "por {company}"
+
+#: src/root/session_area.rs
+msgid "Select a connection and press Connect, or create a new one."
+msgstr "Seleccione una conexión y pulse Conectar, o cree una nueva."
+
+#: src/root/session_area.rs
+msgid "Sessions keep running when you switch tabs or send them to the background."
+msgstr "Las sesiones siguen activas al cambiar de pestaña o al enviarlas a segundo plano."
+
+#: src/root/sidebar.rs
+msgid "Clear the search (Esc)"
+msgstr "Borrar la búsqueda (Esc)"
+
+#: src/root/sidebar.rs
+msgid "No matching connection"
+msgstr "Ninguna conexión coincide"
+
+#: src/root/sidebar.rs
+msgid "Nothing matches “{query}”."
+msgstr "Nada coincide con “{query}”."
+
+#: src/root/sidebar.rs
+msgid "No connection yet"
+msgstr "Aún no hay conexiones"
+
+#: src/root/sidebar.rs
+msgid "Create one with “+ New connection”."
+msgstr "Cree una con “+ Nueva conexión”."
+
+#: src/root/sidebar.rs
+msgid "FAVORITES"
+msgstr "FAVORITOS"
+
+#: src/root/sidebar.rs
+msgid "RECENT"
+msgstr "RECIENTES"
+
+#: src/root/sidebar.rs
+msgid "BACKGROUND SESSIONS"
+msgstr "SESIONES EN SEGUNDO PLANO"
+
+#: src/root/sidebar.rs
+msgid "+ New connection"
+msgstr "+ Nueva conexión"
+
+#: src/root/sidebar.rs
+msgid "Dashboard"
+msgstr "Panel"
+
+#: src/root/sidebar.rs
+msgid "Trusted hosts"
+msgstr "Hosts de confianza"
+
+#: src/root/sidebar.rs
+msgid "CONNECTIONS"
+msgstr "CONEXIONES"
+
+#: src/root/sidebar.rs
+msgid "Edit…"
+msgstr "Editar…"
+
+#: src/root/sidebar.rs
+msgid "Edit multiple connections in the current results"
+msgstr "Editar varias conexiones de los resultados actuales"
+
+#: src/root/sidebar.rs
+msgid "+ Group"
+msgstr "+ Grupo"
+
+#: src/root/sidebar.rs
+msgid "Export…"
+msgstr "Exportar…"
+
+#: src/root/sidebar.rs
+msgid "Export the connections to an encrypted archive"
+msgstr "Exportar las conexiones a un archivo cifrado"
+
+#: src/root/sidebar.rs
+msgid "RDP / CSV"
+msgstr "RDP / CSV"
+
+#: src/root/sidebar.rs
+msgid "Preview and import .rdp or CSV files"
+msgstr "Previsualizar e importar archivos .rdp o CSV"
+
+#: src/root/sidebar.rs
+msgid "Import…"
+msgstr "Importar…"
+
+#: src/root/sidebar.rs
+msgid "Import connections from an archive"
+msgstr "Importar conexiones desde un archivo"
+
+#: src/root/sidebar.rs
+msgid "New connection in this group"
+msgstr "Nueva conexión en este grupo"
+
+#: src/root/sidebar.rs
+msgid "Delete the group (connections are kept)"
+msgstr "Eliminar el grupo (se conservan las conexiones)"
+
+#: src/root/sidebar.rs
+msgid "Choose servers to connect in this group"
+msgstr "Elegir servidores para conectar en este grupo"
+
+#: src/root/sidebar.rs
+msgid "Drag connections here"
+msgstr "Arrastre conexiones aquí"
+
+#: src/root/sidebar.rs
+msgid "Could not move the connection: {err}"
+msgstr "No se pudo mover la conexión: {err}"
+
+#: src/root/sidebar.rs
+msgid "Group name"
+msgstr "Nombre del grupo"
+
+#: src/root/sidebar.rs
+msgid "A group with this name already exists."
+msgstr "Ya existe un grupo con este nombre."
+
+#: src/root/sidebar.rs
+msgid "Could not create the group: {err}"
+msgstr "No se pudo crear el grupo: {err}"
+
+#: src/root/sidebar.rs
+msgid "Could not rename the group: {err}"
+msgstr "No se pudo cambiar el nombre del grupo: {err}"
+
+#: src/root/sidebar.rs
+msgid "Could not delete the group: {err}"
+msgstr "No se pudo eliminar el grupo: {err}"
+
+#: src/root/tabs.rs
+msgid "Hide the connections (Ctrl+Alt+B)"
+msgstr "Ocultar las conexiones (Ctrl+Alt+B)"
+
+#: src/root/tabs.rs
+msgid "Show the connections (Ctrl+Alt+B)"
+msgstr "Mostrar las conexiones (Ctrl+Alt+B)"
+
+#: src/root/tabs.rs
+msgid "Exit full screen (F11 or Ctrl+Alt+Enter)"
+msgstr "Salir de pantalla completa (F11 o Ctrl+Alt+Enter)"
+
+#: src/root/tabs.rs
+msgid "Full screen (F11 or Ctrl+Alt+Enter)"
+msgstr "Pantalla completa (F11 o Ctrl+Alt+Enter)"
+
+#: src/root/tabs.rs
+msgid "Files"
+msgstr "Archivos"
+
+#: src/root/tabs.rs
+msgid "Session actions"
+msgstr "Acciones de sesión"
+
+#: src/root/tabs.rs
+msgid "Close ({keys} or middle click)"
+msgstr "Cerrar ({keys} o clic central)"
+
+#: src/root/tabs.rs
+msgid "New local terminal (Ctrl+Alt+T); right click to pick the shell"
+msgstr "Nuevo terminal local (Ctrl+Alt+T); clic derecho para elegir el shell"
+
+#: src/root/tabs.rs
+msgid "Pick the shell"
+msgstr "Elegir el shell"
+
+#: src/root/tabs.rs
+msgid "New local terminal"
+msgstr "Nuevo terminal local"
+
+#: src/root/tabs.rs
+msgid "Detecting shells…"
+msgstr "Detectando shells…"
+
+#: src/root/tabs.rs
+msgid "No other shell found"
+msgstr "No se encontró otro shell"
+
+#: src/root/tabs.rs
+msgid "Bell"
+msgstr "Aviso"
+
+#: src/root/transfer.rs
+msgid "File path"
+msgstr "Ruta del archivo"
+
+#: src/root/transfer.rs
+msgid "Archive password"
+msgstr "Contraseña del archivo"
+
+#: src/root/transfer.rs
+msgid "Confirm the password"
+msgstr "Confirme la contraseña"
+
+#: src/root/transfer.rs src/sftp_panel.rs
+msgid "Cannot open the file dialog ({err}); type the path instead."
+msgstr "No se puede abrir el diálogo de archivos ({err}); escriba la ruta."
+
+#: src/root/transfer.rs
+msgid "Enter the path of the file."
+msgstr "Introduzca la ruta del archivo."
+
+#: src/root/transfer.rs
+msgid "The password must have at least {min} characters."
+msgstr "La contraseña debe tener al menos {min} caracteres."
+
+#: src/root/transfer.rs
+msgid "The two passwords differ."
+msgstr "Las dos contraseñas no coinciden."
+
+#: src/root/transfer.rs
+msgid "{count} connection exported"
+msgid_plural "{count} connections exported"
+msgstr[0] "{count} conexión exportada"
+msgstr[1] "{count} conexiones exportadas"
+
+#: src/root/transfer.rs
+msgid " with {count} saved password"
+msgid_plural " with {count} saved passwords"
+msgstr[0] " con {count} contraseña guardada"
+msgstr[1] " con {count} contraseñas guardadas"
+
+#: src/root/transfer.rs
+msgid ". The archive cannot be opened without its password."
+msgstr ". El archivo no se puede abrir sin su contraseña."
+
+#: src/root/transfer.rs
+msgid "Export failed: {err}"
+msgstr "Error al exportar: {err}"
+
+#: src/root/transfer.rs
+msgid "{count} connection imported"
+msgid_plural "{count} connections imported"
+msgstr[0] "{count} conexión importada"
+msgstr[1] "{count} conexiones importadas"
+
+#: src/root/transfer.rs
+msgid ", {count} password saved"
+msgid_plural ", {count} passwords saved"
+msgstr[0] ", {count} contraseña guardada"
+msgstr[1] ", {count} contraseñas guardadas"
+
+#: src/root/transfer.rs
+msgid ", {count} password could not be saved"
+msgid_plural ", {count} passwords could not be saved"
+msgstr[0] ", {count} contraseña no se pudo guardar"
+msgstr[1] ", {count} contraseñas no se pudieron guardar"
+
+#: src/root/transfer.rs
+msgid ", {count} invalid entry skipped"
+msgid_plural ", {count} invalid entries skipped"
+msgstr[0] ", {count} entrada no válida omitida"
+msgstr[1] ", {count} entradas no válidas omitidas"
+
+#: src/root/transfer.rs
+msgid "Import failed: {err}"
+msgstr "Error al importar: {err}"
+
+#: src/root/transfer.rs
+msgid "Export connections"
+msgstr "Exportar conexiones"
+
+#: src/root/transfer.rs
+msgid "Connections and groups are written to an archive encrypted with the password you choose. Keep it: the archive cannot be opened without it."
+msgstr "Las conexiones y los grupos se escriben en un archivo cifrado con la contraseña que elija. Guárdela: sin ella no se puede abrir el archivo."
+
+#: src/root/transfer.rs
+msgid "Export"
+msgstr "Exportar"
+
+#: src/root/transfer.rs
+msgid "Import connections"
+msgstr "Importar conexiones"
+
+#: src/root/transfer.rs
+msgid "Enter the password of the archive. JSON exports of earlier versions need none. Existing connections are never overwritten."
+msgstr "Introduzca la contraseña del archivo. Las exportaciones JSON de versiones anteriores no la necesitan. Las conexiones existentes nunca se sobrescriben."
+
+#: src/root/transfer.rs
+msgid "Import"
+msgstr "Importar"
+
+#: src/root/transfer.rs
+msgid "Browse…"
+msgstr "Examinar…"
+
+#: src/root/transfer.rs
+msgid "Include the saved passwords"
+msgstr "Incluir las contraseñas guardadas"
+
+#: src/root/transfer.rs
+msgid "Anyone who has the archive and its password gets these passwords."
+msgstr "Quien tenga el archivo y su contraseña obtiene estas contraseñas."
+
+#: src/root/window.rs
+msgid "{count} session moved to the background."
+msgid_plural "{count} sessions moved to the background."
+msgstr[0] "{count} sesión pasó a segundo plano."
+msgstr[1] "{count} sesiones pasaron a segundo plano."
+
+#: src/root/workspaces.rs
+msgid "Open some connections first, then save them."
+msgstr "Abra primero algunas conexiones y luego guárdelas."
+
+#: src/root/workspaces.rs
+msgid "Workspace name"
+msgstr "Nombre del espacio de trabajo"
+
+#: src/root/workspaces.rs
+msgid "A workspace with this name already exists."
+msgstr "Ya existe un espacio de trabajo con este nombre."
+
+#: src/root/workspaces.rs
+msgid "No open tab to save in this window."
+msgstr "No hay pestañas abiertas que guardar en esta ventana."
+
+#: src/root/workspaces.rs
+msgid "Workspace “{name}” saved ({count} connection)."
+msgid_plural "Workspace “{name}” saved ({count} connections)."
+msgstr[0] "Espacio de trabajo “{name}” guardado ({count} conexión)."
+msgstr[1] "Espacio de trabajo “{name}” guardado ({count} conexiones)."
+
+#: src/root/workspaces.rs
+msgid "Could not save the workspace: {err}"
+msgstr "No se pudo guardar el espacio de trabajo: {err}"
+
+#: src/root/workspaces.rs
+msgid "Could not delete the workspace: {err}"
+msgstr "No se pudo eliminar el espacio de trabajo: {err}"
+
+#: src/root/workspaces.rs
+msgid "{count} connection of “{name}” no longer exists and was skipped."
+msgid_plural "{count} connections of “{name}” no longer exist and were skipped."
+msgstr[0] "{count} conexión de “{name}” ya no existe y se omitió."
+msgstr[1] "{count} conexiones de “{name}” ya no existen y se omitieron."
+
+#: src/root/workspaces.rs
+msgid "Session limit reached. Skipped a connection."
+msgstr "Límite de sesiones alcanzado. Se omitió una conexión."
+
+#: src/root/workspaces.rs
+msgid "WORKSPACES"
+msgstr "ESPACIOS DE TRABAJO"
+
+#: src/root/workspaces.rs
+msgid "+ Save tabs"
+msgstr "+ Guardar"
+
+#: src/root/workspaces.rs
+msgid "Save the connections open in this window as a workspace"
+msgstr "Guardar como espacio de trabajo las conexiones abiertas en esta ventana"
+
+#: src/root/workspaces.rs
+msgid "Save the open tabs to reconnect them all in one click."
+msgstr "Guarde las pestañas abiertas para reconectarlas todas con un clic."
+
+#: src/root/workspaces.rs
+msgid "Replace with the tabs of this window"
+msgstr "Reemplazar por las pestañas de esta ventana"
+
+#: src/root/workspaces.rs
+msgid "Delete the workspace (connections are kept)"
+msgstr "Eliminar el espacio de trabajo (se conservan las conexiones)"
+
+#: src/root/workspaces.rs
+msgid "Open and connect every connection of this workspace"
+msgstr "Abrir y conectar todas las conexiones de este espacio de trabajo"
+
+#: src/sftp_panel.rs
+msgid "Local file to upload (full path)"
+msgstr "Archivo local para subir (ruta completa)"
+
+#: src/sftp_panel.rs
+msgid "Listing truncated to 10000 entries."
+msgstr "Lista truncada a 10000 entradas."
+
+#: src/sftp_panel.rs
+msgid "SFTP: {err}"
+msgstr "SFTP: {err}"
+
+#: src/sftp_panel.rs
+msgid "Downloading {name}…"
+msgstr "Descargando {name}…"
+
+#: src/sftp_panel.rs
+msgid "Saved to {path}"
+msgstr "Guardado en {path}"
+
+#: src/sftp_panel.rs
+msgid "Download failed: {err}"
+msgstr "Error en la descarga: {err}"
+
+#: src/sftp_panel.rs
+msgid "Uploading…"
+msgstr "Subiendo…"
+
+#: src/sftp_panel.rs
+msgid "Uploaded to {path}"
+msgstr "Subido a {path}"
+
+#: src/sftp_panel.rs
+msgid "Upload failed: {err}"
+msgstr "Error en la subida: {err}"
+
+#: src/sftp_panel.rs
+msgid "Wait for the folder to load before dropping files."
+msgstr "Espere a que se cargue la carpeta antes de soltar archivos."
+
+#: src/sftp_panel.rs
+msgid "Too many files dropped (maximum {max} at once)."
+msgstr "Demasiados archivos soltados (máximo {max} a la vez)."
+
+#: src/sftp_panel.rs
+msgid "Uploading {count} item…"
+msgid_plural "Uploading {count} items…"
+msgstr[0] "Subiendo {count} elemento…"
+msgstr[1] "Subiendo {count} elementos…"
+
+#: src/sftp_panel.rs
+msgid "Creating {name}…"
+msgstr "Creando {name}…"
+
+#: src/sftp_panel.rs
+msgid "Created {path}"
+msgstr "Creado: {path}"
+
+#: src/sftp_panel.rs
+msgid "Create folder"
+msgstr "Crear carpeta"
+
+#: src/sftp_panel.rs
+msgid "Renaming {name}…"
+msgstr "Cambiando el nombre de {name}…"
+
+#: src/sftp_panel.rs
+msgid "Renamed to {path}"
+msgstr "Nuevo nombre: {path}"
+
+#: src/sftp_panel.rs
+msgid "Deleting {name}…"
+msgstr "Eliminando {name}…"
+
+#: src/sftp_panel.rs
+msgid "Deleted {name}"
+msgstr "Eliminado: {name}"
+
+#: src/sftp_panel.rs
+msgid "{action} failed: {err}"
+msgstr "Error en “{action}”: {err}"
+
+#: src/sftp_panel.rs
+msgid "New folder in this directory"
+msgstr "Nueva carpeta en este directorio"
+
+#: src/sftp_panel.rs
+msgid "Delete “{name}”?"
+msgstr "¿Eliminar “{name}”?"
+
+#: src/sftp_panel.rs
+msgid "Only empty folders can be deleted."
+msgstr "Solo se pueden eliminar carpetas vacías."
+
+#: src/sftp_panel.rs
+msgid "This cannot be undone."
+msgstr "No se puede deshacer."
+
+#: src/sftp_panel.rs
+msgid "{names} and {count} more"
+msgid_plural "{names} and {count} more"
+msgstr[0] "{names} y {count} más"
+msgstr[1] "{names} y {count} más"
+
+#: src/sftp_panel.rs
+msgid "Uploaded {count} file."
+msgid_plural "Uploaded {count} files."
+msgstr[0] "Se subió {count} archivo."
+msgstr[1] "Se subieron {count} archivos."
+
+#: src/sftp_panel.rs
+msgid "Skipped folders (not supported): {names}."
+msgstr "Carpetas omitidas (no compatibles): {names}."
+
+#: src/sftp_panel.rs
+msgid "Already on the server, not overwritten: {names}."
+msgstr "Ya están en el servidor, no se sobrescriben: {names}."
+
+#: src/sftp_panel.rs
+msgid "Failed: {names}."
+msgstr "Fallidos: {names}."
+
+#: src/sftp_panel.rs
+msgid "open"
+msgstr "abrir"
+
+#: src/sftp_panel.rs
+msgid "Download"
+msgstr "Descargar"
+
+#: src/sftp_panel.rs
+msgid "Rename or delete"
+msgstr "Cambiar nombre o eliminar"
+
+#: src/sftp_panel.rs
+msgid "Upload to this folder"
+msgstr "Subir a esta carpeta"
+
+#: src/sftp_panel.rs
+msgid "Pick files to upload to this folder"
+msgstr "Elegir archivos para subir a esta carpeta"
+
+#: src/sftp_panel.rs
+msgid "or drop files on this panel"
+msgstr "o suelte archivos en este panel"
+
+#: src/state.rs
+msgid "Local"
+msgstr "Local"
+
+#: src/state.rs
+msgid "Could not load profiles: {err}"
+msgstr "No se pudieron cargar los perfiles: {err}"
+
+#: src/state.rs
+msgid "{protocol} connection ended"
+msgstr "Conexión {protocol} finalizada"
+
+#: src/state.rs
+msgid "A server identity prompt expired and the connection was refused."
+msgstr "Una solicitud de identidad del servidor caducó y se rechazó la conexión."
+
+#: src/state.rs
+msgid "Transfer {id}"
+msgstr "Transferencia {id}"
+
+#: src/state.rs
+msgid "Connected, but the password or passphrase was not saved: {message}"
+msgstr "Conectado, pero la contraseña o la frase de contraseña no se guardó: {message}"
+
+#: src/state.rs
+msgid "You have the latest version ({version})."
+msgstr "Tiene la última versión ({version})."
+
+#: src/state.rs
+msgid "Could not close the session: {err}"
+msgstr "No se pudo cerrar la sesión: {err}"
+
+#: src/terminal_view.rs
+msgid "Paste refused. The clipboard text exceeds 1 MiB."
+msgstr "Pegado rechazado. El texto del portapapeles supera 1 MiB."
+
+#: src/terminal_view.rs
+msgid "Paste refused. SSH accepts up to 64 KiB after encoding."
+msgstr "Pegado rechazado. SSH acepta hasta 64 KiB después de codificar."
+
+#: src/terminal_view.rs
+msgid "Paste refused. The encoded text exceeds 1 MiB."
+msgstr "Pegado rechazado. El texto codificado supera 1 MiB."
+
+#: src/terminal_view.rs
+msgid "Paste refused. The terminal is busy or disconnected."
+msgstr "Pegado rechazado. El terminal está ocupado o desconectado."
+
+#: src/terminal_view.rs
+msgid "Find in the terminal"
+msgstr "Buscar en el terminal"
+
+#: src/terminal_view.rs
+msgid "No match"
+msgstr "Sin resultados"
+
+#: src/terminal_view.rs
+msgid "Next match up (Enter)"
+msgstr "Siguiente coincidencia arriba (Enter)"
+
+#: src/terminal_view.rs
+msgid "Next match down (Shift+Enter)"
+msgstr "Siguiente coincidencia abajo (Shift+Enter)"
+
+#: src/terminal_view.rs
+msgid "Close (Esc)"
+msgstr "Cerrar (Esc)"
+
+#: src/terminal_view.rs
+msgid "Select all"
+msgstr "Seleccionar todo"
+
+#: src/terminal_view.rs
+msgid "Find…"
+msgstr "Buscar…"
+
+#: src/terminal_view.rs
+msgid "The clipboard text has {count} line. Each line break can run a command."
+msgid_plural "The clipboard text has {count} lines. Each line break can run a command."
+msgstr[0] "El texto del portapapeles tiene {count} línea. Cada salto de línea puede ejecutar un comando."
+msgstr[1] "El texto del portapapeles tiene {count} líneas. Cada salto de línea puede ejecutar un comando."
+
+#: src/terminal_view.rs
+msgid "… and {count} more line"
+msgid_plural "… and {count} more lines"
+msgstr[0] "… y {count} línea más"
+msgstr[1] "… y {count} líneas más"
+
+#: src/terminal_view.rs
+msgid "Paste several lines?"
+msgstr "¿Pegar varias líneas?"

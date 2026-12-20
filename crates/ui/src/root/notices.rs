@@ -3,6 +3,7 @@
 use gpui::{AnyElement, Context, SharedString, div, prelude::*, px};
 
 use super::{RootView, dashboard::retry_label};
+use crate::i18n::{t, tf};
 use crate::state::{NoticeLevel, UpdatePhase};
 use crate::theme;
 use crate::widgets::{button, small_button};
@@ -27,19 +28,20 @@ impl RootView {
             .children(update);
         for transfer in transfers {
             column = column.child(
-                div()
-                    .text_xs()
-                    .text_center()
-                    .text_color(theme::muted())
-                    .child(format!(
-                        "{}: {} / {} bytes",
-                        transfer.name,
-                        transfer.done,
-                        transfer
-                            .total
-                            .map(|t| t.to_string())
-                            .unwrap_or_else(|| "?".into())
-                    )),
+                div().text_xs().text_center().text_color(theme::muted()).child(tf(
+                    "{name}: {done} / {total} bytes",
+                    &[
+                        ("name", &transfer.name),
+                        ("done", &transfer.done),
+                        (
+                            "total",
+                            &transfer
+                                .total
+                                .map(|total| total.to_string())
+                                .unwrap_or_else(|| "?".into()),
+                        ),
+                    ],
+                )),
             );
         }
         for notice in notices {
@@ -119,19 +121,19 @@ impl RootView {
         let offer = self.state.read(cx).update.clone()?;
         let (title, detail) = match offer.phase {
             UpdatePhase::Offered => (
-                format!("Version {} is available.", offer.version),
+                tf("Version {version} is available.", &[("version", &offer.version)]),
                 offer.error.clone(),
             ),
             UpdatePhase::Installing { done, total } => (
-                format!("Downloading version {}…", offer.version),
+                tf("Downloading version {version}…", &[("version", &offer.version)]),
                 Some(match total {
                     Some(total) if total > 0 => format!("{}%", done.saturating_mul(100) / total),
-                    _ => format!("{} MiB", done / (1024 * 1024)),
+                    _ => tf("{size} MiB", &[("size", &(done / (1024 * 1024)))]),
                 }),
             ),
             UpdatePhase::Installed => (
-                format!("Version {} is installed.", offer.version),
-                Some("Restart to use it.".to_owned()),
+                tf("Version {version} is installed.", &[("version", &offer.version)]),
+                Some(t("Restart to use it.").to_owned()),
             ),
         };
         let mut actions = div().flex().flex_row().flex_wrap().justify_center().gap_2();
@@ -140,9 +142,9 @@ impl RootView {
                 if offer.installable {
                     let window = self.window_id;
                     let label = if offer.error.is_some() {
-                        "Retry"
+                        t("Retry")
                     } else {
-                        "Install and restart"
+                        t("Install and restart")
                     };
                     actions = actions.child(
                         button("update-install", label, true)
@@ -156,7 +158,7 @@ impl RootView {
             UpdatePhase::Installing { .. } => {}
             UpdatePhase::Installed => {
                 actions = actions.child(
-                    button("update-restart", "Restart now", true)
+                    button("update-restart", t("Restart now"), true)
                         .on_click(cx.listener(|this, _, _, cx| this.restart_for_update(cx))),
                 );
             }
@@ -164,11 +166,11 @@ impl RootView {
         if !offer.page_url.is_empty() {
             let url = offer.page_url.clone();
             actions = actions.child(
-                button("update-notes", "Release notes", false).on_click(move |_, _, cx| cx.open_url(&url)),
+                button("update-notes", t("Release notes"), false).on_click(move |_, _, cx| cx.open_url(&url)),
             );
         }
         if !matches!(offer.phase, UpdatePhase::Installing { .. }) {
-            actions = actions.child(button("update-later", "Later", false).on_click(cx.listener(
+            actions = actions.child(button("update-later", t("Later"), false).on_click(cx.listener(
                 |this, _, _, cx| {
                     this.state.update(cx, |s, cx| s.dismiss_update(cx));
                 },
@@ -230,7 +232,7 @@ fn whats_new(notes: &[(String, String)]) -> AnyElement {
                 .pt_1()
                 .font_weight(gpui::FontWeight::MEDIUM)
                 .text_color(theme::text())
-                .child(format!("Version {version}")),
+                .child(tf("Version {version}", &[("version", &version)])),
         );
         list = list.children(text.lines().map(|line| div().flex_none().child(line.to_owned())));
     }
@@ -242,7 +244,7 @@ fn whats_new(notes: &[(String, String)]) -> AnyElement {
             div()
                 .text_xs()
                 .font_weight(gpui::FontWeight::MEDIUM)
-                .child("What's new"),
+                .child(t("What's new")),
         )
         .child(list)
         .into_any_element()

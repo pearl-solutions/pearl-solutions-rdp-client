@@ -13,6 +13,7 @@ use super::shortcuts::{ClearSearch, SEARCH_CONTEXT, SelectNext, SelectPrevious, 
 use super::tabs::bell_badge;
 use super::{Dialog, RootView, SessionMenu, protocol_badge, section_label, status_dot};
 use crate::brand;
+use crate::i18n::{status_display, t, t_key, tf};
 use crate::state::NoticeLevel;
 use crate::text_input::{Submitted, TextInput};
 use crate::theme;
@@ -314,7 +315,7 @@ impl RootView {
             .when(query_active, |row| {
                 row.child(
                     icon_button("search-clear", "×")
-                        .tooltip(tooltip("Clear the search (Esc)"))
+                        .tooltip(tooltip(t("Clear the search (Esc)")))
                         .on_click(cx.listener(|this, _, _, cx| this.clear_search(cx))),
                 )
             })
@@ -369,14 +370,14 @@ impl RootView {
                         div()
                             .text_sm()
                             .text_color(theme::text())
-                            .child("No matching connection"),
+                            .child(t("No matching connection")),
                     )
                     .child(
                         div()
                             .text_xs()
                             .text_color(theme::muted())
                             .truncate()
-                            .child(format!("Nothing matches “{query}”.")),
+                            .child(tf("Nothing matches “{query}”.", &[("query", &query)])),
                     ),
             );
         } else if !has_profiles && !has_groups {
@@ -393,13 +394,13 @@ impl RootView {
                         div()
                             .text_sm()
                             .text_color(theme::text())
-                            .child("No connection yet"),
+                            .child(t("No connection yet")),
                     )
                     .child(
                         div()
                             .text_xs()
                             .text_color(theme::muted())
-                            .child("Create one with “+ New connection”."),
+                            .child(t("Create one with “+ New connection”.")),
                     ),
             );
         }
@@ -407,8 +408,8 @@ impl RootView {
         // Position of the next row in the launcher order.
         let mut position = 0;
         for (label, prefix, id, profiles) in [
-            ("FAVORITES", "favorite", "favorite-connections", favorites),
-            ("RECENT", "recent", "recent-connections", recent),
+            (t("FAVORITES"), "favorite", "favorite-connections", favorites),
+            (t("RECENT"), "recent", "recent-connections", recent),
         ] {
             if profiles.is_empty() {
                 continue;
@@ -452,7 +453,7 @@ impl RootView {
             background = background
                 .border_t_1()
                 .border_color(theme::border())
-                .child(section_label("BACKGROUND SESSIONS"));
+                .child(section_label(t("BACKGROUND SESSIONS")));
             for (id, label, status, bell_pending) in detached {
                 background = background.child(
                     div()
@@ -532,7 +533,7 @@ impl RootView {
                             )),
                     )
                     .child(
-                        small_button("about", "About")
+                        small_button("about", t("About"))
                             .debug_selector(|| "about-button".into())
                             .on_click(cx.listener(|this, _, _, cx| this.open_about(cx))),
                     ),
@@ -547,7 +548,7 @@ impl RootView {
                     .border_b_1()
                     .border_color(theme::border())
                     .child(
-                        button("new-connection", "+ New connection", true)
+                        button("new-connection", t("+ New connection"), true)
                             .w_full()
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.new_profile(DEFAULT_PROTOCOL, None, cx);
@@ -559,12 +560,12 @@ impl RootView {
                             .flex_row()
                             .gap_1()
                             .child(
-                                small_button("dashboard", "Dashboard")
+                                small_button("dashboard", t("Dashboard"))
                                     .flex_1()
                                     .debug_selector(|| "dashboard-button".into())
                                     .on_click(cx.listener(|this, _, _, cx| this.open_dashboard(cx))),
                             )
-                            .child(small_button("known-hosts", "Trusted hosts").flex_1().on_click(
+                            .child(small_button("known-hosts", t("Trusted hosts")).flex_1().on_click(
                                 cx.listener(|this, _, _, cx| {
                                     this.open_known_hosts(cx);
                                 }),
@@ -588,18 +589,19 @@ impl RootView {
                             .text_xs()
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(theme::muted())
-                            .child("CONNECTIONS"),
+                            .child(t("CONNECTIONS")),
                     )
                     .when(has_profiles && !no_match, |row| {
                         row.child(
-                            small_button("batch-select", "Edit…")
-                                .tooltip(tooltip("Edit multiple connections in the current results"))
+                            small_button("batch-select", t("Edit…"))
+                                .tooltip(tooltip(t("Edit multiple connections in the current results")))
                                 .debug_selector(|| "batch-select".into())
                                 .on_click(cx.listener(|this, _, _, cx| this.open_batch_selection(cx))),
                         )
                     })
                     .child(
-                        small_button("new-group", "+ Group")
+                        small_button("new-group", t("+ Group"))
+                            .debug_selector(|| "new-group".into())
                             .on_click(cx.listener(|this, _, _, cx| this.open_group_dialog(None, cx))),
                     ),
             )
@@ -616,23 +618,26 @@ impl RootView {
                     .border_t_1()
                     .border_color(theme::border())
                     .child(
-                        small_button("export", "Export…")
+                        small_button("export", t("Export…"))
                             .flex_1()
-                            .tooltip(tooltip("Export the connections to an encrypted archive"))
+                            .px_1()
+                            .tooltip(tooltip(t("Export the connections to an encrypted archive")))
                             .debug_selector(|| "export-button".into())
                             .on_click(cx.listener(|this, _, _, cx| this.open_transfer(true, cx))),
                     )
                     .child(
-                        small_button("bulk-import", "RDP / CSV")
+                        small_button("bulk-import", t("RDP / CSV"))
                             .flex_1()
-                            .tooltip(tooltip("Preview and import .rdp or CSV files"))
+                            .px_1()
+                            .tooltip(tooltip(t("Preview and import .rdp or CSV files")))
                             .debug_selector(|| "bulk-import-button".into())
                             .on_click(cx.listener(|this, _, _, cx| this.open_bulk_import(cx))),
                     )
                     .child(
-                        small_button("import", "Import…")
+                        small_button("import", t("Import…"))
                             .flex_1()
-                            .tooltip(tooltip("Import connections from an archive"))
+                            .px_1()
+                            .tooltip(tooltip(t("Import connections from an archive")))
                             .debug_selector(|| "import-button".into())
                             .on_click(cx.listener(|this, _, _, cx| this.open_transfer(false, cx))),
                     ),
@@ -655,7 +660,7 @@ impl RootView {
         let name = section
             .group
             .as_ref()
-            .map_or_else(|| "Ungrouped".to_owned(), |g| g.name.clone());
+            .map_or_else(|| t("Ungrouped").to_owned(), |g| g.name.clone());
         let count = section.profiles.len();
         let servers: Vec<_> = section
             .profiles
@@ -678,7 +683,7 @@ impl RootView {
             actions = actions
                 .child(
                     icon_button(("group-add", index), "+")
-                        .tooltip(tooltip("New connection in this group"))
+                        .tooltip(tooltip(t("New connection in this group")))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
                             this.new_profile(DEFAULT_PROTOCOL, Some(group.id), cx);
@@ -686,7 +691,7 @@ impl RootView {
                 )
                 .child(
                     icon_button(("group-rename", index), "✎")
-                        .tooltip(tooltip("Rename"))
+                        .tooltip(tooltip(t("Rename")))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
                             this.open_group_dialog(Some(rename.clone()), cx);
@@ -694,7 +699,7 @@ impl RootView {
                 )
                 .child(
                     icon_button(("group-delete", index), "×")
-                        .tooltip(tooltip("Delete the group (connections are kept)"))
+                        .tooltip(tooltip(t("Delete the group (connections are kept)")))
                         .on_click(cx.listener({
                             let name = name.clone();
                             move |this, _, _, cx| {
@@ -771,7 +776,7 @@ impl RootView {
                 header.child(
                     icon_button(("group-connect", index), "↗")
                         .debug_selector(move || format!("group-connect-{index}"))
-                        .tooltip(tooltip("Choose servers to connect in this group"))
+                        .tooltip(tooltip(t("Choose servers to connect in this group")))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
                             this.open_group_connections(name.clone(), servers.clone(), cx);
@@ -818,7 +823,7 @@ impl RootView {
                         .pl(px(NESTED_INDENT + 4.0))
                         .text_xs()
                         .text_color(theme::muted())
-                        .child("Drag connections here"),
+                        .child(t("Drag connections here")),
                 );
             }
             for (position, profile) in section.profiles.iter().enumerate() {
@@ -921,7 +926,7 @@ impl RootView {
                             .text_color(theme::status_color(&info.snapshot.status))
                             .child(status_dot(&info.snapshot.status))
                             .when(info.bell_pending, |row| row.child(bell_badge("profile-bell")))
-                            .child(div().truncate().child(info.snapshot.status.to_string())),
+                            .child(div().truncate().child(status_display(&info.snapshot.status))),
                         None => div()
                             .text_xs()
                             .text_color(theme::muted())
@@ -946,7 +951,7 @@ impl RootView {
                     .group_hover(hover_group, |s| s.opacity(1.0))
                     .child(
                         icon_button(SharedString::from(format!("{prefix}-edit-{id}")), "✎")
-                            .tooltip(tooltip("Edit"))
+                            .tooltip(tooltip(t("Edit")))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
                                 this.edit_profile(edit_profile.clone(), cx);
@@ -973,7 +978,7 @@ impl RootView {
                     if let Err(err) = result {
                         state.notify_user(
                             NoticeLevel::Error,
-                            format!("Could not move the connection: {err}"),
+                            tf("Could not move the connection: {err}", &[("err", &err)]),
                             cx,
                         );
                     }
@@ -986,7 +991,7 @@ impl RootView {
     /// Opens the dialog that creates (`None`) or renames a group.
     pub(crate) fn open_group_dialog(&mut self, group: Option<ConnectionGroup>, cx: &mut Context<Self>) {
         let text = group.as_ref().map(|g| g.name.clone()).unwrap_or_default();
-        let name = cx.new(|cx| TextInput::new(cx, "Group name").with_text(text));
+        let name = cx.new(|cx| TextInput::new(cx, t_key("Group name")).with_text(text));
         let submit = cx.subscribe(&name, |this: &mut Self, _, _: &Submitted, cx| {
             this.submit_group_dialog(cx);
         });
@@ -1022,7 +1027,7 @@ impl RootView {
             return;
         }
         if duplicate {
-            *error = Some("A group with this name already exists.".to_owned());
+            *error = Some(t("A group with this name already exists.").to_owned());
             cx.notify();
             return;
         }
@@ -1035,12 +1040,12 @@ impl RootView {
                 async move { services.save_group(candidate).await },
                 move |state, result, cx| {
                     if let Err(err) = result {
-                        let action = if created { "create" } else { "rename" };
-                        state.notify_user(
-                            NoticeLevel::Error,
-                            format!("Could not {action} the group: {err}"),
-                            cx,
-                        );
+                        let text = if created {
+                            tf("Could not create the group: {err}", &[("err", &err)])
+                        } else {
+                            tf("Could not rename the group: {err}", &[("err", &err)])
+                        };
+                        state.notify_user(NoticeLevel::Error, text, cx);
                     }
                     state.reload_catalog(cx);
                 },
@@ -1062,7 +1067,7 @@ impl RootView {
                     if let Err(err) = result {
                         state.notify_user(
                             NoticeLevel::Error,
-                            format!("Could not delete the group: {err}"),
+                            tf("Could not delete the group: {err}", &[("err", &err)]),
                             cx,
                         );
                     }

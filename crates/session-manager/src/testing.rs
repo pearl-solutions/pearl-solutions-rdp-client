@@ -5,8 +5,8 @@ use std::sync::{Arc, Mutex};
 
 use domain::{FailureKind, SessionFailure, SessionStatus};
 use protocol_api::{
-    BoxFuture, EngineCommand, EngineContext, EngineEvent, EngineFactory, FileNotice, FileProgress, RdpInput,
-    RemoteFilesSummary, RenderSignal, SessionEngine, SessionSurface,
+    BoxFuture, DisplaySize, EngineCommand, EngineContext, EngineEvent, EngineFactory, FileNotice,
+    FileProgress, RdpInput, RemoteFilesSummary, RenderSignal, SessionEngine, SessionSurface,
 };
 use terminal_engine::TerminalEmulator;
 
@@ -37,6 +37,8 @@ pub struct MockStats {
     /// Keyboard and mouse input received, in order (clipboard and file
     /// commands are answered instead of recorded).
     pub rdp_inputs: Mutex<Vec<RdpInput>>,
+    /// Remote desktop sizes requested, in order.
+    pub resizes: Mutex<Vec<DisplaySize>>,
 }
 
 /// Factory producing [`MockEngine`]s.
@@ -214,7 +216,11 @@ impl SessionEngine for MockEngine {
                                 inputs.push(input);
                             }
                         }
-                        Some(EngineCommand::RdpResize(_)) => {}
+                        Some(EngineCommand::RdpResize(size)) => {
+                            if let Ok(mut resizes) = self.stats.resizes.lock() {
+                                resizes.push(size);
+                            }
+                        }
                     }
                 }
             }

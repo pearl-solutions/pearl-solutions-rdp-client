@@ -1,4 +1,5 @@
-//! "About" dialog: the version and where this build comes from.
+//! "About" dialog: the version and where this build comes from, and the
+//! interface language setting.
 //!
 //! The executable path is shown (several copies may be installed side by
 //! side) but left out of the copied details: it can contain the user name,
@@ -10,8 +11,9 @@ use gpui::{AnyElement, ClipboardItem, Context, FontWeight, div, prelude::*, px};
 
 use super::{Dialog, RootView, actions_row, plain_modal};
 use crate::brand;
+use crate::i18n::{LANGUAGES, t};
 use crate::theme;
-use crate::widgets::button;
+use crate::widgets::{button, chip};
 
 /// Width of the label and value columns. Fixed, because GPUI measures
 /// wrapped text wrongly in a column whose width depends on the window.
@@ -53,18 +55,20 @@ impl BuildInfo {
                 commit.push_str(&format!(" ({})", self.commit_date));
             }
             if self.modified {
-                commit.push_str(" + uncommitted changes");
+                commit.push_str(t(" + uncommitted changes"));
             }
         }
         [
-            ("Version", self.version.to_owned()),
-            ("Commit", commit),
-            ("Built", self.built_at.to_owned()),
-            ("Profile", self.profile.to_owned()),
-            ("Platform", self.target.to_owned()),
+            (t("Version"), self.version.to_owned()),
+            (t("Commit"), commit),
+            (t("Built"), self.built_at.to_owned()),
+            (t("Profile"), self.profile.to_owned()),
+            (t("Platform"), self.target.to_owned()),
             (
                 "FreeRDP",
-                self.freerdp.clone().unwrap_or_else(|| "not included".to_owned()),
+                self.freerdp
+                    .clone()
+                    .unwrap_or_else(|| t("not included").to_owned()),
             ),
             ("Rust", self.rustc.to_owned()),
         ]
@@ -107,9 +111,10 @@ impl RootView {
         let state = self.state.read(cx);
         let build = &state.build;
         let checking = state.checking_updates;
+        let language = state.layout_prefs().language.clone();
         let mut rows = build.details();
         if let Some(path) = &build.executable {
-            rows.push(("Location", path.display().to_string()));
+            rows.push((t("Location"), path.display().to_string()));
         }
         // Bounded so that the dialog fits in the smallest window (480 px)
         // even with a long path: the details scroll, the buttons stay.
@@ -118,7 +123,7 @@ impl RootView {
             .flex()
             .flex_col()
             .gap_1()
-            .max_h(px(232.0))
+            .max_h(px(184.0))
             .overflow_y_scroll();
         for (label, value) in rows {
             list = list.child(
@@ -157,20 +162,25 @@ impl RootView {
                     ),
             )
             .child(list)
+            .child(self.render_language_choice(language.as_deref(), cx))
             .child(
                 actions_row()
                     .child(
-                        button("about-copy", if copied { "Copied" } else { "Copy details" }, true)
-                            .debug_selector(|| "about-copy".into())
-                            .on_click(cx.listener(|this, _, _, cx| this.copy_build_details(cx))),
+                        button(
+                            "about-copy",
+                            if copied { t("Copied") } else { t("Copy details") },
+                            true,
+                        )
+                        .debug_selector(|| "about-copy".into())
+                        .on_click(cx.listener(|this, _, _, cx| this.copy_build_details(cx))),
                     )
                     .child(
                         button(
                             "about-updates",
                             if checking {
-                                "Checking…"
+                                t("Checking…")
                             } else {
-                                "Check for updates"
+                                t("Check for updates")
                             },
                             false,
                         )
@@ -180,7 +190,7 @@ impl RootView {
                         })),
                     )
                     .child(
-                        button("about-close", "Close", false)
+                        button("about-close", t("Close"), false)
                             .debug_selector(|| "about-close".into())
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.dialog = None;
@@ -188,7 +198,48 @@ impl RootView {
                             })),
                     ),
             );
-        plain_modal("About", body.into_any_element())
+        plain_modal(t("About"), body.into_any_element())
+    }
+
+    /// "Language" row: System (follow the operating system), then each
+    /// language named in itself. Applied at once.
+    fn render_language_choice(&self, current: Option<&str>, cx: &mut Context<Self>) -> AnyElement {
+        let current = current
+            .and_then(crate::i18n::resolve_locale)
+            .map(|i| LANGUAGES[i].code);
+        let choices = std::iter::once((None, t("System")))
+            .chain(LANGUAGES.iter().map(|l| (Some(l.code), l.native_name)));
+        let mut row = div()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .gap_1()
+            .w(px(VALUE_WIDTH));
+        for (index, (code, name)) in choices.enumerate() {
+            row = row.child(
+                chip(("about-language", index), name, current == code)
+                    .debug_selector(move || format!("about-language-{}", code.unwrap_or("system")))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.state.update(cx, |s, cx| s.set_language(code, cx));
+                    })),
+            );
+        }
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_3()
+            .text_sm()
+            .child(
+                div()
+                    .flex_none()
+                    .w(px(LABEL_WIDTH))
+                    .text_color(theme::muted())
+                    .child(t("Language")),
+            )
+            .child(row)
+            .into_any_element()
     }
 }
 

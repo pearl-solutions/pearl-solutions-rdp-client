@@ -8,8 +8,16 @@
 //! set by the root view ([`ROOT_CONTEXT`]) and around the session content
 //! ([`SESSION_CONTEXT`]). The `ctrl-alt-…` alternatives work everywhere,
 //! including inside sessions (they are not sent to the remote side).
+//!
+//! Tab shortcuts follow the platform: Cmd+W, Cmd+R and Cmd+1..9 on macOS
+//! (terminals never send Cmd to the remote side); Ctrl+Shift+W,
+//! Ctrl+Shift+R and Ctrl+Alt+1..9 elsewhere, because Ctrl+W, Ctrl+R and
+//! Ctrl+digits are keys that remote shells use. Reconnecting and going to
+//! a missing tab let the keystroke through to the session.
 
-use gpui::{App, KeyBinding, actions};
+use std::cell::Cell;
+
+use gpui::{Action, App, KeyBinding, Keystroke, actions};
 
 actions!(
     remote_client,
@@ -31,9 +39,49 @@ actions!(
         /// Picks the next connection of the search results.
         SelectNext,
         /// Picks the previous connection of the search results.
-        SelectPrevious
+        SelectPrevious,
+        /// Closes the active tab like its close button (asks first unless
+        /// the session has already ended).
+        CloseTab,
+        /// Reconnects (or restarts) the active session once it has ended.
+        ReconnectTab
     ]
 );
+
+/// Activates the tab at this position (1-based) of the window.
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = remote_client, no_json)]
+pub struct GoToTab(pub usize);
+
+/// Modifier of the tab shortcuts on this platform.
+const TAB_MODIFIER: &str = if cfg!(target_os = "macos") {
+    "cmd"
+} else {
+    "ctrl-alt"
+};
+/// Close and reconnect keys of the active tab on this platform.
+const CLOSE_TAB_KEY: &str = if cfg!(target_os = "macos") {
+    "cmd-w"
+} else {
+    "ctrl-shift-w"
+};
+const RECONNECT_TAB_KEY: &str = if cfg!(target_os = "macos") {
+    "cmd-r"
+} else {
+    "ctrl-shift-r"
+};
+
+/// Shortcut labels shown in tooltips and menus.
+pub(crate) const CLOSE_TAB_LABEL: &str = if cfg!(target_os = "macos") {
+    "Cmd+W"
+} else {
+    "Ctrl+Shift+W"
+};
+pub(crate) const RECONNECT_TAB_LABEL: &str = if cfg!(target_os = "macos") {
+    "Cmd+R"
+} else {
+    "Ctrl+Shift+R"
+};
 
 /// Key context of the root view of a window.
 pub(crate) const ROOT_CONTEXT: &str = "RemoteClient";
@@ -63,7 +111,41 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("escape", ClearSearch, Some(SEARCH_CONTEXT)),
         KeyBinding::new("down", SelectNext, Some(SEARCH_CONTEXT)),
         KeyBinding::new("up", SelectPrevious, Some(SEARCH_CONTEXT)),
+        KeyBinding::new(CLOSE_TAB_KEY, CloseTab, Some(ROOT_CONTEXT)),
+        KeyBinding::new(RECONNECT_TAB_KEY, ReconnectTab, Some(ROOT_CONTEXT)),
     ]);
+    cx.bind_keys(
+        (1..=9).map(|n| KeyBinding::new(&format!("{TAB_MODIFIER}-{n}"), GoToTab(n), Some(ROOT_CONTEXT))),
+    );
+    // Runs before the bindings are matched, for every keystroke.
+    cx.intercept_keystrokes(|event, _, _| TYPES_TEXT.set(types_altgr_text(&event.keystroke)))
+        .detach();
+}
+
+thread_local! {
+    /// Whether the keystroke being dispatched types a character with
+    /// Ctrl+Alt ([`types_altgr_text`]).
+    static TYPES_TEXT: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Whether the keystroke being dispatched is Ctrl+Alt typing a character:
+/// [`GoToTab`] then lets it through to the session as text.
+pub(crate) fn keystroke_types_text() -> bool {
+    TYPES_TEXT.get()
+}
+
+/// Whether `keystroke` is Ctrl+Alt+key typing another character. Windows
+/// types with Ctrl+Alt what AltGr types, and GPUI reports AltGr as
+/// Ctrl+Alt on layouts it does not know (Belgian, Danish, Swiss…), where
+/// AltGr+2 is "@": that must reach the session, not switch tabs.
+pub(crate) fn types_altgr_text(keystroke: &Keystroke) -> bool {
+    let m = &keystroke.modifiers;
+    m.control
+        && m.alt
+        && keystroke
+            .key_char
+            .as_ref()
+            .is_some_and(|typed| *typed != keystroke.key)
 }
 
 /// Index of the tab after (`forward`) or before `active` among `count`
@@ -82,7 +164,24 @@ pub(crate) fn cycle_index(active: Option<usize>, count: usize, forward: bool) ->
 
 #[cfg(test)]
 mod tests {
-    use super::cycle_index;
+    use super::{cycle_index, types_altgr_text};
+    use gpui::Keystroke;
+
+    #[test]
+    fn ctrl_alt_digits_that_type_a_character_are_text() {
+        let key = |source: &str, typed: Option<&str>| Keystroke {
+            key_char: typed.map(str::to_owned),
+            ..Keystroke::parse(source).expect("keystroke")
+        };
+        // AltGr+2 read as Ctrl+Alt on a Belgian layout (Windows).
+        assert!(types_altgr_text(&key("ctrl-alt-2", Some("@"))));
+        // US layout: nothing typed (Windows) or the digit itself (Linux).
+        assert!(!types_altgr_text(&key("ctrl-alt-2", None)));
+        assert!(!types_altgr_text(&key("ctrl-alt-2", Some("2"))));
+        // Not Ctrl+Alt: never text for this rule.
+        assert!(!types_altgr_text(&key("cmd-2", Some("@"))));
+        assert!(!types_altgr_text(&key("alt-2", Some("@"))));
+    }
 
     #[test]
     fn tab_cycling_wraps_around() {

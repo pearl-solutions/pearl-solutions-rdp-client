@@ -64,6 +64,7 @@ use protocol_api::{
 };
 use rdp_engine::keymap::scancode_for_key;
 
+use crate::i18n::{t, tf, tn};
 use crate::sftp_panel::human_size;
 use crate::theme;
 use crate::widgets::small_button;
@@ -83,10 +84,15 @@ pub(crate) struct FileBanner {
 /// "a.txt", "a.txt and b.txt", "a.txt, b.txt and 3 more".
 fn name_list(names: &[String]) -> String {
     match names {
-        [] => "nothing".to_owned(),
-        [one] => format!("“{one}”"),
-        [a, b] => format!("“{a}” and “{b}”"),
-        [a, b, rest @ ..] => format!("“{a}”, “{b}” and {} more", rest.len()),
+        [] => t("nothing").to_owned(),
+        [one] => tf("“{name}”", &[("name", one)]),
+        [a, b] => tf("“{a}” and “{b}”", &[("a", a), ("b", b)]),
+        [a, b, rest @ ..] => tn(
+            "“{a}”, “{b}” and {count} more",
+            "“{a}”, “{b}” and {count} more",
+            rest.len(),
+            &[("a", a), ("b", b)],
+        ),
     }
 }
 
@@ -104,9 +110,9 @@ fn remote_files_text(summary: &RemoteFilesSummary) -> String {
         .total_bytes
         .map(|b| format!(" ({})", human_size(b)))
         .unwrap_or_default();
-    format!(
-        "Copied on the remote computer: {}{size}",
-        name_list(&summary.names)
+    tf(
+        "Copied on the remote computer: {names}{size}",
+        &[("names", &name_list(&summary.names)), ("size", &size)],
     )
 }
 
@@ -120,9 +126,13 @@ fn progress_text(progress: &FileProgress) -> String {
     } else {
         String::new()
     };
-    format!(
-        "Saving files from the remote computer… {}/{} files{percent}",
-        progress.files_done, progress.files_total
+    tf(
+        "Saving files from the remote computer… {done}/{total} files{percent}",
+        &[
+            ("done", &progress.files_done),
+            ("total", &progress.files_total),
+            ("percent", &percent),
+        ],
     )
 }
 
@@ -135,28 +145,38 @@ fn notice_banner(notice: &FileNotice, folder: &Path, on_clipboard: bool) -> File
         .unwrap_or_else(|| folder.display().to_string());
     match notice {
         FileNotice::Offered { files, bytes } => FileBanner {
-            text: format!(
-                "{files} file(s) ({}) ready: paste them in the remote session (Ctrl+V).",
-                human_size(*bytes)
+            text: tn(
+                "{count} file ({size}) ready: paste it in the remote session (Ctrl+V).",
+                "{count} files ({size}) ready: paste them in the remote session (Ctrl+V).",
+                *files,
+                &[("size", &human_size(*bytes))],
             ),
             error: false,
             auto_hide: true,
         },
         FileNotice::OfferRejected(reason) => FileBanner {
-            text: format!("Cannot copy the files: {reason}."),
+            text: tf("Cannot copy the files: {reason}.", &[("reason", reason)]),
             error: true,
             auto_hide: false,
         },
         FileNotice::Saved { saved, files, bytes } => FileBanner {
-            text: format!(
-                "Saved in {folder}: {} ({files} file(s), {}).{}",
-                file_name_list(saved),
-                human_size(*bytes),
-                if on_clipboard {
-                    " Also copied here: paste them anywhere (Ctrl+V)."
-                } else {
-                    ""
-                }
+            text: tn(
+                "Saved in {folder}: {names} ({count} file, {size}).{also}",
+                "Saved in {folder}: {names} ({count} files, {size}).{also}",
+                *files,
+                &[
+                    ("folder", &folder),
+                    ("names", &file_name_list(saved)),
+                    ("size", &human_size(*bytes)),
+                    (
+                        "also",
+                        &if on_clipboard {
+                            t(" Also copied here: paste them anywhere (Ctrl+V).")
+                        } else {
+                            ""
+                        },
+                    ),
+                ],
             ),
             error: false,
             auto_hide: !on_clipboard,
@@ -169,13 +189,19 @@ fn notice_banner(notice: &FileNotice, folder: &Path, on_clipboard: bool) -> File
             let kept = if saved.is_empty() {
                 String::new()
             } else {
-                format!(" Kept in {folder}: {}.", file_name_list(saved))
+                tf(
+                    " Kept in {folder}: {names}.",
+                    &[("folder", &folder), ("names", &file_name_list(saved))],
+                )
             };
             FileBanner {
                 text: if *cancelled {
-                    format!("Copy cancelled.{kept}")
+                    tf("Copy cancelled.{kept}", &[("kept", &kept)])
                 } else {
-                    format!("Could not save the files: {reason}.{kept}")
+                    tf(
+                        "Could not save the files: {reason}.{kept}",
+                        &[("reason", reason), ("kept", &kept)],
+                    )
                 },
                 error: !*cancelled,
                 auto_hide: false,
@@ -499,9 +525,11 @@ impl RdpView {
                     .snapshot(self.session)
                     .is_some_and(|s| s.status.is_active())
             {
-                "Turn on “Copy and paste files” in this connection's settings to copy files to the remote computer."
+                t(
+                    "Turn on “Copy and paste files” in this connection's settings to copy files to the remote computer.",
+                )
             } else {
-                "Connect the session to copy files to the remote computer."
+                t("Connect the session to copy files to the remote computer.")
             };
             self.show_banner(
                 FileBanner {
@@ -608,14 +636,14 @@ impl RdpView {
             .child(div().min_w(px(0.0)).child(text));
         if save {
             row = row.child(
-                small_button("rdp-files-save", "Save to Downloads")
+                small_button("rdp-files-save", t("Save to Downloads"))
                     .flex_none()
                     .on_click(cx.listener(|this, _, _, cx| this.save_remote_files(cx))),
             );
         }
         if cancel {
             row = row.child(
-                small_button("rdp-files-cancel", "Cancel")
+                small_button("rdp-files-cancel", t("Cancel"))
                     .flex_none()
                     .on_click(cx.listener(|this, _, _, cx| {
                         let _ = this
@@ -1380,7 +1408,7 @@ mod tests {
             folder,
             false,
         );
-        assert!(offered.text.contains("2 file(s)") && offered.text.contains("2.0 KiB"));
+        assert!(offered.text.contains("2 files") && offered.text.contains("2.0 KiB"));
         assert!(offered.auto_hide && !offered.error);
         let saved = FileNotice::Saved {
             saved: vec![folder.join("a.pdf"), folder.join("Tools")],

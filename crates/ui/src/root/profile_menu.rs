@@ -11,18 +11,20 @@ use gpui::{
 };
 
 use super::{Dialog, MENU_WIDTH, ProfileMenu, RootView, menu_item, menu_item_disabled, menu_separator};
+use crate::i18n::{t, t_key, tf};
 use crate::state::NoticeLevel;
 use crate::theme;
 
 /// Suffix added to the name of a duplicated connection.
-const COPY_SUFFIX: &str = " (copy)";
+const COPY_SUFFIX: &str = t_key(" (copy)");
 
 /// Name of the copy of a connection named `name`, kept within the name
 /// length limit.
 pub(crate) fn copy_name(name: &str) -> String {
-    let room = MAX_NAME_CHARS.saturating_sub(COPY_SUFFIX.chars().count());
+    let suffix = t(COPY_SUFFIX);
+    let room = MAX_NAME_CHARS.saturating_sub(suffix.chars().count());
     let base: String = name.trim_end().chars().take(room).collect();
-    format!("{}{COPY_SUFFIX}", base.trim_end())
+    format!("{}{suffix}", base.trim_end())
 }
 
 impl RootView {
@@ -65,22 +67,22 @@ impl RootView {
                 move |state, result, cx| {
                     match result {
                         Ok(copy) => {
-                            let mut text = format!("“{}” created.", copy.name);
+                            let mut text = tf("“{name}” created.", &[("name", &copy.name)]);
                             if had_secret {
-                                text.push_str(
+                                text.push_str(t(
                                     " The saved password is not copied: it is asked at the first connection.",
-                                );
+                                ));
                             }
                             if gateway_password {
-                                text.push_str(
+                                text.push_str(t(
                                     " The gateway password is not copied: enter it in the gateway settings.",
-                                );
+                                ));
                             }
                             state.notify_user(NoticeLevel::Info, text, cx);
                         }
                         Err(err) => state.notify_user(
                             NoticeLevel::Error,
-                            format!("Could not duplicate the connection: {err}"),
+                            tf("Could not duplicate the connection: {err}", &[("err", &err)]),
                             cx,
                         ),
                     }
@@ -121,7 +123,7 @@ impl RootView {
                     if let Err(err) = result {
                         state.notify_user(
                             NoticeLevel::Error,
-                            format!("Could not delete the connection: {err}"),
+                            tf("Could not delete the connection: {err}", &[("err", &err)]),
                             cx,
                         );
                     }
@@ -193,7 +195,7 @@ impl RootView {
             );
 
         items = match session {
-            Some(sid) => items.child(menu_item("profile-menu-open", "Open session", false).on_click(
+            Some(sid) => items.child(menu_item("profile-menu-open", t("Open session"), false).on_click(
                 cx.listener(move |this, _, _, cx| {
                     this.profile_menu = None;
                     this.activate(sid, cx);
@@ -202,7 +204,7 @@ impl RootView {
             None => {
                 let connect = profile.clone();
                 items.child(
-                    menu_item("profile-menu-connect", "Connect", false).on_click(cx.listener(
+                    menu_item("profile-menu-connect", t("Connect"), false).on_click(cx.listener(
                         move |this, _, _, cx| {
                             this.close_profile_menu(cx);
                             this.connect(connect.clone(), cx);
@@ -214,17 +216,27 @@ impl RootView {
         if profile.protocol() == domain::Protocol::Ssh {
             let explore = profile.clone();
             items = items.child(
-                menu_item("profile-menu-file-explorer", "Open file explorer", false).on_click(cx.listener(
-                    move |this, _, _, cx| {
+                menu_item("profile-menu-file-explorer", t("Open file explorer"), false).on_click(
+                    cx.listener(move |this, _, _, cx| {
                         this.close_profile_menu(cx);
                         this.open_file_explorer(explore.clone(), cx);
-                    },
-                )),
+                    }),
+                ),
             );
         }
         if let Some(sid) = session {
+            // Connecting shows the open session; this always opens another.
+            let another = profile.clone();
             items = items.child(
-                menu_item("profile-menu-session", "Session actions…", false).on_click(cx.listener(
+                menu_item("profile-menu-new-session", t("Open another session"), false)
+                    .debug_selector(|| "profile-menu-new-session".into())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.close_profile_menu(cx);
+                        this.connect(another.clone(), cx);
+                    })),
+            );
+            items = items.child(
+                menu_item("profile-menu-session", t("Session actions…"), false).on_click(cx.listener(
                     move |this, _, _, cx| {
                         this.profile_menu = None;
                         this.open_session_menu(sid, position, cx);
@@ -237,13 +249,15 @@ impl RootView {
         items = items
             .child(menu_separator())
             .child(
-                menu_item("profile-menu-edit", "Edit", false).on_click(cx.listener(move |this, _, _, cx| {
-                    this.close_profile_menu(cx);
-                    this.edit_profile(edit.clone(), cx);
-                })),
+                menu_item("profile-menu-edit", t("Edit"), false).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        this.close_profile_menu(cx);
+                        this.edit_profile(edit.clone(), cx);
+                    },
+                )),
             )
             .child(
-                menu_item("profile-menu-duplicate", "Duplicate", false).on_click(cx.listener(
+                menu_item("profile-menu-duplicate", t("Duplicate"), false).on_click(cx.listener(
                     move |this, _, _, cx| {
                         this.close_profile_menu(cx);
                         this.duplicate_profile(duplicate.clone(), cx);
@@ -254,9 +268,9 @@ impl RootView {
                 menu_item(
                     "profile-menu-move",
                     if show_groups {
-                        "Move to group ▾"
+                        t("Move to group ▾")
                     } else {
-                        "Move to group ▸"
+                        t("Move to group ▸")
                     },
                     false,
                 )
@@ -270,7 +284,7 @@ impl RootView {
         if show_groups {
             let mut targets: Vec<(Option<domain::GroupId>, String)> =
                 groups.iter().map(|g| (Some(g.id), g.name.clone())).collect();
-            targets.push((None, "Ungrouped".to_owned()));
+            targets.push((None, t("Ungrouped").to_owned()));
             let mut list = div()
                 .id("profile-menu-groups")
                 .flex()
@@ -293,16 +307,13 @@ impl RootView {
             items = items.child(list);
         }
         let delete = profile.clone();
-        items =
-            items
-                .child(menu_separator())
-                .child(
-                    menu_item("profile-menu-delete", "Delete…", true).on_click(cx.listener(
-                        move |this, _, _, cx| {
-                            this.confirm_delete_profile(&delete, cx);
-                        },
-                    )),
-                );
+        items = items.child(menu_separator()).child(
+            menu_item("profile-menu-delete", t("Delete…"), true).on_click(cx.listener(
+                move |this, _, _, cx| {
+                    this.confirm_delete_profile(&delete, cx);
+                },
+            )),
+        );
 
         Some(
             deferred(

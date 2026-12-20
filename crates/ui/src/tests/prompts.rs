@@ -137,6 +137,10 @@ fn about_shows_the_build_and_copies_it_without_the_path(cx: &mut TestAppContext)
     // Not clicked: it would ask GitHub.
     let updates = cx.debug_bounds("about-updates").expect("check for updates");
     assert!(updates.bottom() <= px(480.0), "{updates:?}");
+    for selector in ["about-language-system", "about-language-de"] {
+        let chip = cx.debug_bounds(selector).expect(selector);
+        assert!(chip.bottom() <= updates.top(), "{selector}: {chip:?}");
+    }
     click(cx, "about-copy");
     assert!(h.root.read_with(cx, |r, _| matches!(
         r.dialog,

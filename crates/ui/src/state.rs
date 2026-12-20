@@ -10,8 +10,8 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use application::{
-    AppEvent, Catalog, CredentialRetry, Services, TransferId, TrustDecision, TrustPrompt, UiPrefs, WindowId,
-    WindowPlacement, Workspace,
+    AppEvent, Catalog, CredentialRetry, DetectedShell, Services, TransferId, TrustDecision, TrustPrompt,
+    UiPrefs, WindowId, WindowPlacement, Workspace,
 };
 use domain::{
     ConnectionOptions, FtpSecurity, GroupId, ProfileId, Protocol, SessionId, SessionKind, SessionSnapshot,
@@ -22,6 +22,7 @@ use protocol_api::SessionSurface;
 use session_manager::SessionEvent;
 
 use crate::file_explorer::FileExplorer;
+use crate::i18n::{t, tf};
 use crate::rdp_view::RdpView;
 use crate::root::BuildInfo;
 use crate::terminal_view::{PasteRefused, TerminalView};
@@ -160,7 +161,7 @@ impl SessionInfo {
             Protocol::Ftp if self.plain_ftp => "FTP",
             Protocol::Ftp => "FTPS",
             Protocol::Rdp => "RDP",
-            Protocol::Local => "Local",
+            Protocol::Local => t("Local"),
         }
     }
 
@@ -260,6 +261,10 @@ pub struct AppState {
     /// by every window and remembered across restarts; change it through
     /// [`AppState::toggle_group`] / [`AppState::expand_group`].
     pub collapsed_groups: HashSet<Option<GroupId>>,
+    /// Shells offered by the "+" menu of the tabs, detected once off the
+    /// UI thread (`None` until known).
+    pub local_shells: Option<Vec<DetectedShell>>,
+    detecting_shells: bool,
     prefs: PrefsStore,
     next_notice: u64,
 }
@@ -286,6 +291,8 @@ impl AppState {
             checking_updates: false,
             pending_restart_request: None,
             collapsed_groups: HashSet::new(),
+            local_shells: None,
+            detecting_shells: false,
             prefs: PrefsStore {
                 current: UiPrefs::default(),
                 path: None,
@@ -331,6 +338,18 @@ impl AppState {
             self.prefs.current.sidebar_open = open;
             self.schedule_prefs_save(cx);
         }
+    }
+
+    /// Sets the interface language (`None` follows the operating system),
+    /// remembers it and redraws every window.
+    pub fn set_language(&mut self, code: Option<&str>, cx: &mut Context<Self>) {
+        crate::i18n::set_language(code);
+        let code = code.map(str::to_owned);
+        if self.prefs.current.language != code {
+            self.prefs.current.language = code;
+            self.schedule_prefs_save(cx);
+        }
+        cx.refresh_windows();
     }
 
     /// Remembers the terminal font size (zoom shortcuts).
@@ -414,6 +433,25 @@ impl AppState {
         spawn_then(&self.services, cx, fut, then);
     }
 
+    /// Detects the local shells once, off the UI thread, for the "+" menu
+    /// of the tabs ([`AppState::local_shells`]).
+    pub fn detect_local_shells(&mut self, cx: &mut Context<Self>) {
+        if self.local_shells.is_some() || self.detecting_shells {
+            return;
+        }
+        self.detecting_shells = true;
+        let services = self.services.clone();
+        self.run_async(
+            cx,
+            async move { services.detect_shells().await },
+            |state, shells, cx| {
+                state.detecting_shells = false;
+                state.local_shells = Some(shells);
+                cx.notify();
+            },
+        );
+    }
+
     /// Adds a notice.
     pub fn notify_user(&mut self, level: NoticeLevel, text: impl Into<String>, cx: &mut Context<Self>) {
         self.push_notice(level, text.into(), None, cx);
@@ -480,9 +518,11 @@ impl AppState {
                         state.collapsed_groups_changed(cx);
                     }
                 }
-                Err(err) => {
-                    state.notify_user(NoticeLevel::Error, format!("Could not load profiles: {err}"), cx)
-                }
+                Err(err) => state.notify_user(
+                    NoticeLevel::Error,
+                    tf("Could not load profiles: {err}", &[("err", &err)]),
+                    cx,
+                ),
             },
         );
     }
@@ -677,7 +717,10 @@ impl AppState {
                     && !info.connection_lost
                 {
                     info.connection_lost = true;
-                    let text = format!("{} connection ended", info.protocol_label());
+                    let text = tf(
+                        "{protocol} connection ended",
+                        &[("protocol", &info.protocol_label())],
+                    );
                     self.push_notice(NoticeLevel::Error, text, Some(id), cx);
                 }
                 return;
@@ -751,7 +794,7 @@ impl AppState {
                 self.prompts.retain(|p| p.id != id);
                 self.notify_user(
                     NoticeLevel::Error,
-                    "A server identity prompt expired and the connection was refused.",
+                    t("A server identity prompt expired and the connection was refused."),
                     cx,
                 );
             }
@@ -774,7 +817,7 @@ impl AppState {
                     self.transfers.remove(&id);
                 } else {
                     let transfer = self.transfers.entry(id).or_insert_with(|| TransferInfo {
-                        name: format!("Transfer {}", id.0),
+                        name: tf("Transfer {id}", &[("id", &id.0)]),
                         done: 0,
                         total: None,
                     });
@@ -794,7 +837,10 @@ impl AppState {
             AppEvent::SecretSaved => self.reload_catalog(cx),
             AppEvent::SecretNotSaved { message } => self.notify_user(
                 NoticeLevel::Error,
-                format!("Connected, but the password or passphrase was not saved: {message}"),
+                tf(
+                    "Connected, but the password or passphrase was not saved: {message}",
+                    &[("message", &message)],
+                ),
                 cx,
             ),
             AppEvent::UpdateAvailable {
@@ -888,7 +934,10 @@ impl AppState {
                     Ok(true) => {}
                     Ok(false) => state.notify_user(
                         NoticeLevel::Info,
-                        format!("You have the latest version ({}).", state.build.version),
+                        tf(
+                            "You have the latest version ({version}).",
+                            &[("version", &state.build.version)],
+                        ),
                         cx,
                     ),
                     Err(err) => state.notify_user(NoticeLevel::Error, err.to_string(), cx),
@@ -924,7 +973,7 @@ impl AppState {
         if let Err(err) = self.services.sessions().close(id) {
             self.notify_user(
                 NoticeLevel::Error,
-                format!("Could not close the session: {err}"),
+                tf("Could not close the session: {err}", &[("err", &err)]),
                 cx,
             );
         }

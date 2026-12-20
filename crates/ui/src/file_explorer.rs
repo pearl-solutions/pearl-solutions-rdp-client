@@ -28,6 +28,7 @@ use protocol_api::files::{Listing, join_remote, normalize_new_name, remote_paren
 pub(crate) use pane::Side;
 use pane::{Entry, Pane, SortKey};
 
+use crate::i18n::{status_name, t, t_key, tf, tn};
 use crate::sftp_panel::{display_name, display_text, human_size, name_list};
 use crate::state::spawn_then;
 use crate::text_input::{Submitted, TextInput};
@@ -89,7 +90,7 @@ impl Render for DraggedEntries {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         let label = match &self.names[..] {
             [one] => display_text(one),
-            names => format!("{} items", names.len()),
+            names => tn("{count} item", "{count} items", names.len(), &[]),
         };
         div()
             .px_3()
@@ -151,7 +152,7 @@ impl FileExplorer {
         status: Option<SessionStatus>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let name_input = cx.new(|cx| TextInput::new(cx, "Name"));
+        let name_input = cx.new(|cx| TextInput::new(cx, t_key("Name")));
         let submit = cx.subscribe(&name_input, |this: &mut Self, _, _: &Submitted, cx| {
             this.submit_edit(cx)
         });
@@ -242,11 +243,11 @@ impl FileExplorer {
                         this.local_hidden = listing.hidden;
                         if listing.truncated {
                             this.message =
-                                Some((false, "Only the first 10,000 local entries are shown.".into()));
+                                Some((false, t("Only the first 10,000 local entries are shown.").into()));
                         }
                         this.local_dir = Some(listing.path);
                     }
-                    Err(err) => this.message = Some((false, format!("Local folder: {err}"))),
+                    Err(err) => this.message = Some((false, tf("Local folder: {err}", &[("err", &err)]))),
                 }
             },
         );
@@ -291,11 +292,11 @@ impl FileExplorer {
                             .set_entries(listing.entries.iter().map(Entry::from).collect(), same);
                         if listing.truncated {
                             this.message =
-                                Some((false, "Only the first 10,000 remote entries are shown.".into()));
+                                Some((false, t("Only the first 10,000 remote entries are shown.").into()));
                         }
                         this.remote_dir = Some(listing.path);
                     }
-                    Err(err) => this.message = Some((false, format!("Server folder: {err}"))),
+                    Err(err) => this.message = Some((false, tf("Server folder: {err}", &[("err", &err)]))),
                 }
             },
         );
@@ -396,7 +397,7 @@ impl FileExplorer {
             return;
         }
         let Some(remote_dir) = self.remote_dir.clone().filter(|_| self.connected()) else {
-            self.message = Some((false, "Wait for the server folder to load.".into()));
+            self.message = Some((false, t("Wait for the server folder to load.").into()));
             cx.notify();
             return;
         };
@@ -406,7 +407,7 @@ impl FileExplorer {
             &self.services,
             cx,
             async move { services.enqueue_upload(session, paths, remote_dir).await },
-            |this, result, _| this.queued(result, "upload"),
+            |this, result, _| this.queued(result, false),
         );
     }
 
@@ -417,7 +418,7 @@ impl FileExplorer {
             return;
         }
         let (true, Some(local_dir)) = (self.connected(), self.local_dir.clone()) else {
-            self.message = Some((false, "Wait for both folders to load.".into()));
+            self.message = Some((false, t("Wait for both folders to load.").into()));
             cx.notify();
             return;
         };
@@ -431,14 +432,32 @@ impl FileExplorer {
                     .enqueue_download(session, remote_dir, names, local_dir)
                     .await
             },
-            |this, result, _| this.queued(result, "download"),
+            |this, result, _| this.queued(result, true),
         );
     }
 
-    fn queued(&mut self, result: Result<Vec<TransferId>, AppError>, what: &str) {
-        self.message = Some(match result {
-            Ok(ids) => (true, format!("{} {what}(s) queued.", ids.len())),
-            Err(err) => (false, format!("Could not queue the {what}: {err}")),
+    fn queued(&mut self, result: Result<Vec<TransferId>, AppError>, download: bool) {
+        self.message = Some(match (result, download) {
+            (Ok(ids), true) => (
+                true,
+                tn(
+                    "{count} download queued.",
+                    "{count} downloads queued.",
+                    ids.len(),
+                    &[],
+                ),
+            ),
+            (Ok(ids), false) => (
+                true,
+                tn(
+                    "{count} upload queued.",
+                    "{count} uploads queued.",
+                    ids.len(),
+                    &[],
+                ),
+            ),
+            (Err(err), true) => (false, tf("Could not queue the download: {err}", &[("err", &err)])),
+            (Err(err), false) => (false, tf("Could not queue the upload: {err}", &[("err", &err)])),
         });
     }
 
@@ -581,7 +600,7 @@ impl FileExplorer {
     /// Runs the pending inline operation.
     pub(crate) fn submit_edit(&mut self, cx: &mut Context<Self>) {
         if self.busy {
-            self.message = Some((false, "Wait for the current operation to finish.".into()));
+            self.message = Some((false, t("Wait for the current operation to finish.").into()));
             cx.notify();
             return;
         }
@@ -595,7 +614,7 @@ impl FileExplorer {
             (Edit::Delete { .. }, _) => String::new(),
             (_, Ok(name)) => name,
             (_, Err(err)) => {
-                self.message = Some((false, format!("Invalid name: {err}.")));
+                self.message = Some((false, tf("Invalid name: {err}.", &[("err", &err)])));
                 cx.notify();
                 return;
             }
@@ -608,7 +627,7 @@ impl FileExplorer {
                 cx,
                 async move { services.create_local_dir(dir, name).await },
                 move |this, result, cx| {
-                    let result = result.map(|path| format!("Created {}.", display_name(&path)));
+                    let result = result.map(|path| tf("Created {name}.", &[("name", &display_name(&path))]));
                     this.finish_edit(&submitted, result, Side::Local, cx)
                 },
             ),
@@ -617,7 +636,7 @@ impl FileExplorer {
                 cx,
                 async move { services.files_create_dir(session, dir, name).await },
                 move |this, result, cx| {
-                    let result = result.map(|_| "Folder created.".to_owned());
+                    let result = result.map(|_| t("Folder created.").to_owned());
                     this.finish_edit(&submitted, result, Side::Remote, cx)
                 },
             ),
@@ -630,7 +649,7 @@ impl FileExplorer {
                 cx,
                 async move { services.files_rename(session, dir, from, name).await },
                 move |this, result, cx| {
-                    let result = result.map(|_| "Renamed.".to_owned());
+                    let result = result.map(|_| t("Renamed.").to_owned());
                     this.finish_edit(&submitted, result, Side::Remote, cx)
                 },
             ),
@@ -657,14 +676,21 @@ impl FileExplorer {
                             this.edit = None;
                         }
                         this.message = Some(if failed.is_empty() {
-                            (true, format!("Deleted {count} item(s)."))
+                            (
+                                true,
+                                tn("Deleted {count} item.", "Deleted {count} items.", count, &[]),
+                            )
                         } else {
                             (
                                 false,
-                                format!(
-                                    "Deleted {} of {count} item(s). Not deleted: {}.",
-                                    count - failed.len(),
-                                    name_list(&failed)
+                                tn(
+                                    "Deleted {deleted} of {count} item. Not deleted: {names}.",
+                                    "Deleted {deleted} of {count} items. Not deleted: {names}.",
+                                    count,
+                                    &[
+                                        ("deleted", &(count - failed.len())),
+                                        ("names", &name_list(&failed)),
+                                    ],
                                 ),
                             )
                         });
@@ -704,18 +730,25 @@ impl FileExplorer {
     /// Question of the delete confirmation, when one is open.
     pub(crate) fn delete_question(&self) -> Option<String> {
         match &self.edit {
-            Some(Edit::Delete { entries, .. }) if entries.len() == 1 => Some("Delete 1 item?".into()),
-            Some(Edit::Delete { entries, .. }) => Some(format!("Delete {} items?", entries.len())),
+            Some(Edit::Delete { entries, .. }) => Some(tn(
+                "Delete {count} item?",
+                "Delete {count} items?",
+                entries.len(),
+                &[],
+            )),
             _ => None,
         }
     }
 
     fn render_edit(&self, edit: &Edit, cx: &mut Context<Self>) -> gpui::Div {
         let (title, confirm) = match edit {
-            Edit::LocalFolder { .. } => ("New folder on this computer".to_owned(), "Create"),
-            Edit::RemoteFolder { .. } => ("New folder on the server".to_owned(), "Create"),
-            Edit::Rename { from, .. } => (format!("Rename “{}”", display_text(from)), "Rename"),
-            Edit::Delete { .. } => (self.delete_question().unwrap_or_default(), "Delete"),
+            Edit::LocalFolder { .. } => (t("New folder on this computer").to_owned(), t("Create")),
+            Edit::RemoteFolder { .. } => (t("New folder on the server").to_owned(), t("Create")),
+            Edit::Rename { from, .. } => (
+                tf("Rename “{name}”", &[("name", &display_text(from))]),
+                t("Rename"),
+            ),
+            Edit::Delete { .. } => (self.delete_question().unwrap_or_default(), t("Delete")),
         };
         let is_delete = matches!(edit, Edit::Delete { .. });
         let confirm_button = if is_delete {
@@ -748,19 +781,16 @@ impl FileExplorer {
                     .min_w(px(0.0))
                     .child(div().text_sm().truncate().child(title))
                     .when(is_delete, |d| {
-                        d.child(
-                            div()
-                                .text_xs()
-                                .text_color(theme::muted())
-                                .child("Only files and empty folders are deleted. This cannot be undone."),
-                        )
+                        d.child(div().text_xs().text_color(theme::muted()).child(t(
+                            "Only files and empty folders are deleted. This cannot be undone.",
+                        )))
                     }),
             )
             .when(!is_delete, |d| {
                 d.child(div().w(px(260.0)).child(self.name_input.clone()))
             })
             .child(
-                button("explorer-edit-cancel", "Cancel", false)
+                button("explorer-edit-cancel", t("Cancel"), false)
                     .on_click(cx.listener(|this, _, _, cx| this.cancel_edit(cx))),
             )
             .child(
@@ -839,7 +869,7 @@ impl FileExplorer {
                 name = format!("📁 {name}");
             }
             if entry.is_symlink {
-                name.push_str(" (link)");
+                name.push_str(t(" (link)"));
             }
             let size = if entry.is_dir {
                 String::new()
@@ -926,8 +956,8 @@ impl FileExplorer {
         let has_selection = !pane.selection().is_empty();
         let connected = self.connected();
         let (title, loading) = match side {
-            Side::Local => ("This computer", self.local_loading),
-            Side::Remote => ("Server", self.remote_loading),
+            Side::Local => (t("This computer"), self.local_loading),
+            Side::Remote => (t("Server"), self.remote_loading),
         };
 
         let mut header = div()
@@ -955,14 +985,14 @@ impl FileExplorer {
                     .border_1()
                     .border_color(theme::danger())
                     .text_xs()
-                    .child("Not encrypted")
-                    .tooltip(tooltip(
+                    .child(t("Not encrypted"))
+                    .tooltip(tooltip(t(
                         "Plain FTP: the password and the files travel in clear text.",
-                    )),
+                    ))),
             );
         }
         header = header.child(div().text_xs().text_color(theme::muted()).child(if loading {
-            "loading…"
+            t("loading…")
         } else {
             ""
         }));
@@ -993,31 +1023,31 @@ impl FileExplorer {
             );
         }
 
-        let mut tools = div()
-            .flex()
-            .flex_row()
-            .flex_wrap()
-            .gap_1()
-            .px_2()
-            .pb_1()
-            .flex_none()
-            .child(
-                small_button(id("up"), "Up").on_click(cx.listener(move |this, _, _, cx| this.up(side, cx))),
-            )
-            .child(
-                small_button(id("refresh"), "Refresh")
-                    .on_click(cx.listener(move |this, _, _, cx| this.refresh(side, cx))),
-            )
-            .child(
-                small_button(id("new-folder"), "New folder").on_click(
+        let mut tools =
+            div()
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .gap_1()
+                .px_2()
+                .pb_1()
+                .flex_none()
+                .child(
+                    small_button(id("up"), t("Up"))
+                        .on_click(cx.listener(move |this, _, _, cx| this.up(side, cx))),
+                )
+                .child(
+                    small_button(id("refresh"), t("Refresh"))
+                        .on_click(cx.listener(move |this, _, _, cx| this.refresh(side, cx))),
+                )
+                .child(small_button(id("new-folder"), t("New folder")).on_click(
                     cx.listener(move |this, _, window, cx| this.start_new_folder(side, window, cx)),
-                ),
-            );
+                ));
         let enabled = |b: gpui::Stateful<gpui::Div>, on: bool| if on { b } else { b.opacity(0.5) };
         tools = match side {
             Side::Local => tools.child(enabled(
-                small_button("local-upload", "Upload →")
-                    .tooltip(tooltip("Upload the selection to the server folder"))
+                small_button("local-upload", t("Upload →"))
+                    .tooltip(tooltip(t("Upload the selection to the server folder")))
                     .on_click(cx.listener(|this, _, _, cx| this.upload_selected(cx))),
                 has_selection && connected,
             )),
@@ -1025,18 +1055,18 @@ impl FileExplorer {
                 let one = pane.selection().len() == 1;
                 tools
                     .child(enabled(
-                        small_button("remote-download", "← Download")
-                            .tooltip(tooltip("Download the selection to the local folder"))
+                        small_button("remote-download", t("← Download"))
+                            .tooltip(tooltip(t("Download the selection to the local folder")))
                             .on_click(cx.listener(|this, _, _, cx| this.download_selected(cx))),
                         has_selection && connected,
                     ))
                     .child(enabled(
-                        small_button("remote-rename", "Rename")
+                        small_button("remote-rename", t("Rename"))
                             .on_click(cx.listener(|this, _, window, cx| this.start_rename(window, cx))),
                         one && connected,
                     ))
                     .child(enabled(
-                        small_button("remote-delete", "Delete")
+                        small_button("remote-delete", t("Delete"))
                             .text_color(theme::danger())
                             .on_click(cx.listener(|this, _, _, cx| this.start_delete(cx))),
                         has_selection && connected,
@@ -1074,11 +1104,11 @@ impl FileExplorer {
             .items_center()
             .border_b_1()
             .border_color(theme::border())
-            .child(column("sort-name", "Name", SortKey::Name, None))
-            .child(column("sort-size", "Size", SortKey::Size, Some(80.0)))
+            .child(column("sort-name", t("Name"), SortKey::Name, None))
+            .child(column("sort-size", t("Size"), SortKey::Size, Some(80.0)))
             .child(column(
                 "sort-modified",
-                "Modified (UTC)",
+                t("Modified (UTC)"),
                 SortKey::Modified,
                 Some(120.0),
             ));
@@ -1086,12 +1116,12 @@ impl FileExplorer {
         let count = pane.entries().len();
         let body: gpui::AnyElement = if side == Side::Remote && !connected {
             let text = match &self.status {
-                Some(status) if status.is_active() => format!("{status}…"),
-                _ => "Not connected.".to_owned(),
+                Some(status) if status.is_active() => format!("{}…", status_name(status)),
+                _ => t("Not connected.").to_owned(),
             };
             centered_note(text)
         } else if count == 0 {
-            centered_note(if loading { "" } else { "Empty folder" }.to_owned())
+            centered_note(if loading { "" } else { t("Empty folder") }.to_owned())
         } else {
             uniform_list(
                 id("list"),
@@ -1103,15 +1133,12 @@ impl FileExplorer {
         };
 
         let hidden = (side == Side::Local && self.local_hidden > 0).then(|| {
-            div()
-                .px_2()
-                .py_1()
-                .text_xs()
-                .text_color(theme::muted())
-                .child(format!(
-                    "{} entries with names that cannot be transferred are not shown.",
-                    self.local_hidden
-                ))
+            div().px_2().py_1().text_xs().text_color(theme::muted()).child(tn(
+                "{count} entry with a name that cannot be transferred is not shown.",
+                "{count} entries with names that cannot be transferred are not shown.",
+                self.local_hidden,
+                &[],
+            ))
         });
 
         let session = self.session;
@@ -1164,10 +1191,10 @@ impl FileExplorer {
             .h(px(24.0))
             .text_xs()
             .text_color(theme::muted())
-            .child(format!("Transfers · {} pending", live.len()))
+            .child(tf("Transfers · {count} pending", &[("count", &live.len())]))
             .when(!self.finished.is_empty(), |row| {
                 row.child(
-                    small_button("explorer-clear-finished", "Clear finished").on_click(cx.listener(
+                    small_button("explorer-clear-finished", t("Clear finished")).on_click(cx.listener(
                         |this, _, _, cx| {
                             this.finished.clear();
                             cx.notify();
@@ -1218,7 +1245,7 @@ impl FileExplorer {
             };
             let id = transfer.id;
             let progress = match (transfer.state, transfer.total) {
-                (TransferState::Queued, _) => "queued".to_owned(),
+                (TransferState::Queued, _) => t("queued").to_owned(),
                 (TransferState::Running, Some(total)) => {
                     format!("{} / {}", human_size(transfer.done), human_size(total))
                 }
@@ -1226,7 +1253,7 @@ impl FileExplorer {
             };
             rows.push(
                 queue_row(transfer, progress, theme::muted()).child(
-                    small_button(("explorer-cancel", id.0), "Cancel")
+                    small_button(("explorer-cancel", id.0), t("Cancel"))
                         .debug_selector(move || format!("explorer-cancel-row-{index}"))
                         .on_click(cx.listener(move |this, _, _, cx| this.cancel_transfer(id, cx))),
                 ),
@@ -1300,10 +1327,18 @@ fn queue_row(transfer: &TransferInfo, text: String, color: gpui::Rgba) -> gpui::
 /// `(ok, text)` of a finished transfer.
 fn outcome_text(outcome: &TransferOutcome) -> (bool, String) {
     match outcome {
-        TransferOutcome::Done => (true, "done".into()),
-        TransferOutcome::Cancelled => (true, "cancelled".into()),
-        TransferOutcome::Failed(message) => (false, format!("failed: {message}")),
-        TransferOutcome::Partial { skipped } => (false, format!("partly done, {skipped} entries skipped")),
+        TransferOutcome::Done => (true, t("done").into()),
+        TransferOutcome::Cancelled => (true, t("cancelled").into()),
+        TransferOutcome::Failed(message) => (false, tf("failed: {message}", &[("message", message)])),
+        TransferOutcome::Partial { skipped } => (
+            false,
+            tn(
+                "partly done, {count} entry skipped",
+                "partly done, {count} entries skipped",
+                *skipped,
+                &[],
+            ),
+        ),
     }
 }
 

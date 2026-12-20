@@ -6,6 +6,7 @@ use domain::{Protocol, SessionId, SessionStatus};
 use gpui::{AnyElement, Context, FontWeight, SharedString, div, prelude::*, px};
 
 use super::{Dialog, RootView, actions_row, credentials, plain_modal, status_dot};
+use crate::i18n::{failure_title, status_name, t, tf};
 use crate::state::{AppState, ReconnectAction, SessionInfo};
 use crate::theme;
 use crate::widgets::{button, chip, small_button, tooltip};
@@ -16,18 +17,18 @@ pub(super) fn retry_label(state: &AppState, id: SessionId) -> Option<&'static st
     match state.reconnect_action(id)? {
         ReconnectAction::AskCredentials(retry) => Some(credentials::ask_label(retry.need)),
         ReconnectAction::Reconnect if state.session(id)?.snapshot.protocol == Protocol::Local => {
-            Some("Restart")
+            Some(t("Restart"))
         }
-        ReconnectAction::Reconnect => Some("Reconnect"),
+        ReconnectAction::Reconnect => Some(t("Reconnect")),
     }
 }
 
 fn status_text(status: &SessionStatus, connection_lost: bool, bell_pending: bool) -> &'static str {
     match status {
-        SessionStatus::Failed(failure) => failure.kind.title(),
-        SessionStatus::Disconnected if connection_lost => "Connection ended",
-        SessionStatus::Connected if bell_pending => "Connected · Bell",
-        status => status.name(),
+        SessionStatus::Failed(failure) => failure_title(failure.kind),
+        SessionStatus::Disconnected if connection_lost => t("Connection ended"),
+        SessionStatus::Connected if bell_pending => t("Connected · Bell"),
+        status => status_name(status),
     }
 }
 
@@ -55,10 +56,10 @@ impl RootView {
             .count();
         let mut filters = div().flex().items_center().gap_2();
         for (id, label, filter) in [
-            ("dashboard-all", format!("All ({all})"), false),
+            ("dashboard-all", tf("All ({count})", &[("count", &all)]), false),
             (
                 "dashboard-attention",
-                format!("Needs attention ({attention})"),
+                tf("Needs attention ({count})", &[("count", &attention)]),
                 true,
             ),
         ] {
@@ -79,7 +80,7 @@ impl RootView {
                 .text_right()
                 .text_xs()
                 .text_color(theme::muted())
-                .child(format!("{connected} connected")),
+                .child(tf("{count} connected", &[("count", &connected)])),
         );
         let mut rows = div()
             .id(if attention_only {
@@ -100,9 +101,9 @@ impl RootView {
                     .text_sm()
                     .text_color(theme::muted())
                     .child(if all == 0 {
-                        "No open sessions."
+                        t("No open sessions.")
                     } else {
-                        "No sessions need attention."
+                        t("No sessions need attention.")
                     }),
             );
         }
@@ -120,7 +121,7 @@ impl RootView {
             .child(rows)
             .child(
                 actions_row().child(
-                    button("dashboard-close", "Close", false)
+                    button("dashboard-close", t("Close"), false)
                         .debug_selector(|| "dashboard-close".into())
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.dialog = None;
@@ -128,7 +129,7 @@ impl RootView {
                         })),
                 ),
             );
-        plain_modal("Sessions", body.into_any_element())
+        plain_modal(t("Sessions"), body.into_any_element())
     }
 
     fn dashboard_row(&self, info: &SessionInfo, cx: &Context<Self>) -> gpui::Div {
@@ -136,10 +137,10 @@ impl RootView {
         let snapshot = &info.snapshot;
         let id = snapshot.id;
         let (location, view_label) = match state.workspace.window_of(id) {
-            Some(window) if window != self.window_id => ("Other window", "Move here"),
-            Some(_) if state.active_session(self.window_id) == Some(id) => ("Current tab", "View"),
-            Some(_) => ("This window", "View"),
-            None => ("Background", "View"),
+            Some(window) if window != self.window_id => (t("Other window"), t("Move here")),
+            Some(_) if state.active_session(self.window_id) == Some(id) => (t("Current tab"), t("View")),
+            Some(_) => (t("This window"), t("View")),
+            None => (t("Background"), t("View")),
         };
         let status = status_text(&snapshot.status, info.connection_lost, info.bell_pending);
         let details = div()

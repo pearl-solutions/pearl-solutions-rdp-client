@@ -123,6 +123,45 @@ async fn the_quick_terminal_saves_nothing_and_closes_its_program() {
     assert!(services.sessions().snapshot(id).is_none());
 }
 
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_picked_shell_runs_and_duplicates_into_a_second_session() {
+    let (services, mut events, _creds, _dir) = services();
+    let first = services
+        .open_local_shell(sh("echo picked; sleep 300"))
+        .expect("open");
+    next_status(&mut events, first, |s| *s == SessionStatus::Connected).await;
+    let second = services.duplicate_local(first).expect("duplicate");
+    assert_ne!(first, second);
+    next_status(&mut events, second, |s| *s == SessionStatus::Connected).await;
+    let (a, b) = (
+        services.sessions().snapshot(first).expect("first"),
+        services.sessions().snapshot(second).expect("second"),
+    );
+    assert_eq!(a.profile_id, b.profile_id, "same (unsaved) profile");
+    tokio::time::timeout(WAIT, async {
+        while !screen(&services, second).contains("picked") {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the duplicate runs the same shell");
+    assert!(services.load().await.expect("load").profiles.is_empty());
+    for id in [first, second] {
+        services.sessions().close(id).expect("close");
+        removed(&mut events, id).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_known_local_sessions_are_duplicated_here() {
+    let (services, _events, _creds, _dir) = services();
+    assert!(matches!(
+        services.duplicate_local(SessionId::new()),
+        Err(AppError::NotFound)
+    ));
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn importing_skips_local_terminals_with_a_custom_command() {
     let (services, _events, _creds, dir) = services();

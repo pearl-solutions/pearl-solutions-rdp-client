@@ -96,8 +96,10 @@ or cost decision from the owner first.
       duplicate detection (ADR 0026).
 - [ ] **Import `~/.ssh/config`** and open a `.rdp` passed on the command
       line. Effort: medium.
-- [ ] **French interface** with a string catalogue so other languages can
-      follow. Effort: high. *(decision)*
+- [x] **Interface languages**: English, French, Spanish and German from
+      gettext-style catalogues (`crates/ui/locales/*.po`); the system
+      language by default, overridden in About > Language. Messages built by
+      lower layers (error details) are still English.
 
 ### Reliability and performance
 
@@ -128,21 +130,20 @@ or cost decision from the owner first.
 - [ ] **Installable packages**: per-user Windows installer with a winget
       manifest, a `.deb` that depends on FreeRDP, FreeRDP bundled in the
       macOS app. Effort: high. *(decision)*
-- [ ] **ARM64 builds** (Windows on ARM, Linux aarch64); the updater already
-      handles `aarch64` but no archive exists. Effort: medium. *(decision)*
+- [x] **ARM64 builds** (Windows on ARM, Linux aarch64): the `Package`
+      workflow builds `windows-aarch64` and `linux-aarch64` archives on
+      native ARM runners and the updater picks the running architecture.
+      The ARM jobs have not run on GitHub yet (docs/BUILDING.md).
 
 ### Code quality and docs
 
 - [ ] **Test `TextInput`** (password field: UTF-8/UTF-16 offsets, masking,
       length limit) and filter control characters on the IME path too.
       Effort: low.
-- [ ] **Update PLAN.md and stale ADRs**: the status dates from before the
-      three releases and does not mention ADR 0018 and 0019. Effort: low.
+- [x] **Update PLAN.md and stale ADRs**.
 - [x] **Split the largest files**: `ui/src/root.rs` (~2,300 lines),
       `ui/src/tests.rs`, `rdp-ffi/src/lib.rs` (~2,000 lines). Effort: medium.
-- [ ] **User guide and troubleshooting** separate from the README (logs
-      location, certificate and host key prompts, how to report a bug).
-      Effort: low.
+- [x] **User guide and troubleshooting** in `docs/USER_GUIDE.md`.
 - [x] **`CONTRIBUTING.md` and a vulnerability reporting channel**
       (`SECURITY.md` at the root or in `.github/`). Effort: low.
       *(decision: contact address)*
@@ -154,18 +155,15 @@ the current code.
 
 ### Terminal (SSH and local)
 
-- [ ] **Right-click menu, double-click selects a word, triple-click a line**;
-      today only the left button is handled and selection is per character
-      (`ui/src/terminal_view.rs`). Effort: low.
-- [ ] **Search in the scrollback** (Ctrl+Shift+F); the engine has no search
-      API. Effort: medium.
-- [ ] **Cmd+C / Cmd+V on macOS** and shortcut labels per platform; Cmd
-      keystrokes are dropped today. Effort: low.
+- [x] **Right-click menu, double-click selects a word, triple-click a line**.
+- [x] **Search in the scrollback** (Ctrl+Shift+F, Cmd+F on macOS), plain
+      text, case insensitive, highlighted, wrapping around.
+- [x] **Cmd+C / Cmd+V on macOS** and shortcut labels per platform.
 - [x] **Paste size**: validate encoded SSH and local terminal input and
       show a notice when a paste is refused.
-- [ ] **Safe paste**: confirm a multi-line paste. Effort: low.
-- [ ] **Clickable links** (Ctrl+click, http/https only, OSC 8). Effort:
-      medium.
+- [x] **Safe paste**: confirm a multi-line paste.
+- [x] **Clickable links** (Ctrl+click, Cmd+click on macOS, http/https only,
+      OSC 8). A link wrapped over two lines is not detected yet.
 
 ### Tabs and sessions
 
@@ -175,16 +173,16 @@ the current code.
 - [ ] **Activity marks** for other background output. Effort: low.
 - [x] **Saved workspace order and capacity**: keep new and existing
       sessions in order and ask before opening a subset (ADR 0014).
-- [ ] **Open a second session to the same connection** (duplicate tab).
-      Effort: low.
-- [ ] **Tab shortcuts**: middle-click closes, no confirmation for a session
-      already ended, Ctrl+W, Ctrl+1..9, reconnect. The close dialog says
-      "remote session" for a local terminal too. Effort: low.
-- [ ] **Local terminal**: pick the shell from the + button (detection
-      exists), and close or restart the tab cleanly after `exit`. Effort:
-      low.
-- [ ] **True full screen for RDP**: hide tabs and sidebar, show a bar on
-      hover. Effort: medium.
+- [x] **Open a second session to the same connection**: **Duplicate** in
+      the session menu, **Open another session** in the connection menu.
+- [x] **Tab shortcuts**: middle-click closes, no confirmation for a session
+      already ended, close (Cmd+W / Ctrl+Shift+W, not Ctrl+W), go to tab
+      (Cmd+1..9 / Ctrl+Alt+1..9), reconnect (Cmd+R / Ctrl+Shift+R). The
+      close dialog says "local terminal" for a local terminal.
+- [x] **Local terminal**: pick the shell from the ▾ next to the + button
+      (or right click), and restart or close the tab cleanly after `exit`.
+- [x] **True full screen for RDP**: hide tabs and sidebar, show a bar on
+      hover.
 
 ### Files
 

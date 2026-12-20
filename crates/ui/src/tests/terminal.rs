@@ -3,8 +3,64 @@
 use super::*;
 use crate::state::SessionView;
 use domain::ProfileId;
-use gpui::ClipboardItem;
+use gpui::{ClipboardItem, MouseButton, MouseDownEvent, MouseUpEvent};
 use session_manager::SessionEvent;
+
+use crate::terminal_view::TerminalView;
+
+fn terminal_view(h: &Harness, cx: &mut VisualTestContext, id: SessionId) -> Entity<TerminalView> {
+    match h.state.read_with(cx, |s, _| s.existing_view(id)) {
+        Some(SessionView::Terminal(terminal)) => terminal,
+        _ => panic!("no terminal"),
+    }
+}
+
+fn paste(terminal: &Entity<TerminalView>, cx: &mut VisualTestContext, text: &str) {
+    terminal.update(cx, |view, cx| {
+        cx.write_to_clipboard(ClipboardItem::new_string(text.to_owned()));
+        view.paste(cx);
+    });
+    cx.run_until_parked();
+}
+
+/// Row and column of `text` on the screen.
+fn find_on_screen(terminal: &Entity<TerminalView>, cx: &mut VisualTestContext, text: &str) -> (u16, u16) {
+    let screen = terminal.read_with(cx, |v, _| v.screen_text());
+    let (row, line) = screen
+        .lines()
+        .enumerate()
+        .find(|(_, line)| line.contains(text))
+        .expect(text);
+    let col = line[..line.find(text).expect(text)].chars().count();
+    (u16::try_from(col).expect("col"), u16::try_from(row).expect("row"))
+}
+
+fn click_cell(
+    terminal: &Entity<TerminalView>,
+    cx: &mut VisualTestContext,
+    (col, row): (u16, u16),
+    clicks: usize,
+) {
+    let position = terminal
+        .read_with(cx, |v, _| v.cell_center(col, row))
+        .expect("laid out");
+    for click_count in 1..=clicks {
+        cx.simulate_event(MouseDownEvent {
+            position,
+            modifiers: gpui::Modifiers::default(),
+            button: MouseButton::Left,
+            click_count,
+            first_mouse: false,
+        });
+        cx.simulate_event(MouseUpEvent {
+            position,
+            modifiers: gpui::Modifiers::default(),
+            button: MouseButton::Left,
+            click_count,
+        });
+    }
+    cx.run_until_parked();
+}
 
 #[gpui::test]
 fn oversized_ssh_paste_has_a_visible_refusal(cx: &mut TestAppContext) {
@@ -67,5 +123,104 @@ fn background_bells_are_acknowledged_on_display(cx: &mut TestAppContext) {
     assert_eq!(h.active_tab(cx), Some(id));
     assert!(!pending(cx));
     assert!(h.sessions_alive(&[id, other]));
+    h.shutdown();
+}
+
+#[gpui::test]
+fn multi_line_paste_asks_first(cx: &mut TestAppContext) {
+    let (h, cx) = Harness::new(cx, "paste-confirm");
+    cx.simulate_resize(size(px(1200.0), px(800.0)));
+    let id = file_explorer::open_session(&h, cx, ProfileId::new(), Protocol::Ssh, None);
+    let terminal = terminal_view(&h, cx, id);
+    let pending = |cx: &mut VisualTestContext| terminal.read_with(cx, |v, _| v.paste_pending());
+    let screen = |cx: &mut VisualTestContext| terminal.read_with(cx, |v, _| v.screen_text());
+
+    paste(&terminal, cx, "echo one\necho two\n");
+    assert!(pending(cx));
+    assert!(cx.debug_bounds("paste-confirm").is_some());
+    click_inside(cx, "paste-cancel");
+    assert!(!pending(cx));
+    assert!(!screen(cx).contains("echo"), "nothing sent on cancel");
+
+    // Escape cancels too; nothing reaches the remote side meanwhile.
+    paste(&terminal, cx, "echo one\necho two\n");
+    let handle = terminal.read_with(cx, |v, cx| v.focus_handle(cx));
+    cx.update(|window, _| window.focus(&handle));
+    cx.simulate_keystrokes("x escape");
+    assert!(!pending(cx));
+    assert!(!screen(cx).contains('x'));
+
+    paste(&terminal, cx, "echo one\necho two\n");
+    click_inside(cx, "paste-confirm");
+    assert!(!pending(cx));
+    wait_until(cx, "the confirmed paste", |cx| screen(cx).contains("echo two"));
+
+    // A single line goes through at once.
+    paste(&terminal, cx, "single");
+    assert!(!pending(cx));
+    wait_until(cx, "the single-line paste", |cx| screen(cx).contains("single"));
+    assert!(h.sessions_alive(&[id]));
+    h.shutdown();
+}
+
+#[gpui::test]
+fn terminal_menu_selection_and_search(cx: &mut TestAppContext) {
+    let (h, cx) = Harness::new(cx, "terminal-menu");
+    cx.simulate_resize(size(px(1200.0), px(800.0)));
+    let id = file_explorer::open_session(&h, cx, ProfileId::new(), Protocol::Ssh, None);
+    let terminal = terminal_view(&h, cx, id);
+    let selection = |cx: &mut VisualTestContext| terminal.read_with(cx, |v, _| v.selection_text());
+    paste(&terminal, cx, "alpha beta");
+    wait_until(cx, "the echo", |cx| {
+        terminal.read_with(cx, |v, _| v.screen_text().contains("alpha beta"))
+    });
+    let (col, row) = find_on_screen(&terminal, cx, "beta");
+
+    // Double click selects a word, triple click the line.
+    click_cell(&terminal, cx, (col + 1, row), 2);
+    assert_eq!(selection(cx).as_deref(), Some("beta"));
+    click_cell(&terminal, cx, (col + 1, row), 3);
+    assert_eq!(selection(cx).as_deref().map(str::trim_end), Some("alpha beta"));
+    click_cell(&terminal, cx, (col + 1, row), 1);
+    assert_eq!(selection(cx), None);
+
+    // Right click: the menu; Copy is disabled without a selection.
+    let position = terminal
+        .read_with(cx, |v, _| v.cell_center(col, row))
+        .expect("laid out");
+    cx.simulate_mouse_down(position, MouseButton::Right, gpui::Modifiers::default());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("terminal-menu").is_some());
+    click_inside(cx, "terminal-menu-select-all");
+    assert!(selection(cx).is_some_and(|text| text.contains("alpha beta")));
+
+    cx.simulate_mouse_down(position, MouseButton::Right, gpui::Modifiers::default());
+    cx.run_until_parked();
+    click_inside(cx, "terminal-menu-find");
+    assert!(terminal.read_with(cx, |v, _| v.search_open()));
+    cx.simulate_input("BETA");
+    cx.run_until_parked();
+    assert_eq!(selection(cx).as_deref(), Some("beta"));
+    assert!(cx.debug_bounds("terminal-search").is_some());
+    // Escape closes the bar and gives the keyboard back to the terminal.
+    cx.simulate_keystrokes("escape");
+    assert!(!terminal.read_with(cx, |v, _| v.search_open()));
+    let focused = terminal.read_with(cx, |v, cx| v.focus_handle(cx));
+    assert!(cx.update(|window, _| focused.is_focused(window)));
+    assert_eq!(selection(cx).as_deref(), Some("beta"), "the match stays selected");
+
+    // The platform shortcut opens it from the terminal.
+    cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "cmd-f"
+    } else {
+        "ctrl-shift-f"
+    });
+    assert!(terminal.read_with(cx, |v, _| v.search_open()));
+    cx.simulate_input("nothing-like-this");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("terminal-search-up").is_some());
+    cx.simulate_keystrokes("escape");
+    assert!(!terminal.read_with(cx, |v, _| v.search_open()));
+    assert!(h.sessions_alive(&[id]));
     h.shutdown();
 }

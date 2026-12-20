@@ -17,6 +17,7 @@ use sftp_engine::{
     Listing, MAX_UPLOAD_BATCH, SftpError, UploadOutcome, join_remote, normalize_new_name, remote_parent,
 };
 
+use crate::i18n::{t, t_key, tf, tn};
 use crate::state::spawn_then;
 use crate::text_input::{Submitted, TextInput};
 use crate::theme;
@@ -67,8 +68,8 @@ pub struct SftpPanel {
 impl SftpPanel {
     /// Creates the panel and loads the home directory.
     pub fn new(session: SessionId, services: Services, cx: &mut Context<Self>) -> Self {
-        let upload_path = cx.new(|cx| TextInput::new(cx, "Local file to upload (full path)"));
-        let name_input = cx.new(|cx| TextInput::new(cx, "Name"));
+        let upload_path = cx.new(|cx| TextInput::new(cx, t_key("Local file to upload (full path)")));
+        let name_input = cx.new(|cx| TextInput::new(cx, t_key("Name")));
         let subscriptions = [
             cx.subscribe(&upload_path, |this: &mut Self, _, _: &Submitted, cx| {
                 this.upload(cx)
@@ -107,7 +108,7 @@ impl SftpPanel {
                 match result {
                     Ok(listing) => {
                         if listing.truncated {
-                            panel.message = Some((false, "Listing truncated to 10000 entries.".into()));
+                            panel.message = Some((false, t("Listing truncated to 10000 entries.").into()));
                         }
                         // A pending operation never applies to another folder.
                         if panel.edit.as_ref().is_some_and(|e| e.dir() != listing.path) {
@@ -122,7 +123,7 @@ impl SftpPanel {
                         }
                         panel.listing = Some(listing);
                     }
-                    Err(err) => panel.message = Some((false, format!("SFTP: {err}"))),
+                    Err(err) => panel.message = Some((false, tf("SFTP: {err}", &[("err", &err)]))),
                 }
             },
         );
@@ -145,15 +146,15 @@ impl SftpPanel {
         let services = self.services.clone();
         let session = self.session;
         let transfer = services.new_transfer_id();
-        self.message = Some((true, format!("Downloading {name}…")));
+        self.message = Some((true, tf("Downloading {name}…", &[("name", &name)])));
         spawn_then(
             &self.services,
             cx,
             async move { services.sftp_download(session, transfer, dir, name).await },
             |panel, result, _| {
                 panel.message = Some(match result {
-                    Ok(path) => (true, format!("Saved to {}", path.display())),
-                    Err(err) => (false, format!("Download failed: {err}")),
+                    Ok(path) => (true, tf("Saved to {path}", &[("path", &path.display())])),
+                    Err(err) => (false, tf("Download failed: {err}", &[("err", &err)])),
                 });
             },
         );
@@ -171,7 +172,7 @@ impl SftpPanel {
         let services = self.services.clone();
         let session = self.session;
         let transfer = services.new_transfer_id();
-        self.message = Some((true, "Uploading…".into()));
+        self.message = Some((true, t("Uploading…").into()));
         spawn_then(
             &self.services,
             cx,
@@ -182,11 +183,11 @@ impl SftpPanel {
             },
             |panel, result, cx| match result {
                 Ok(remote) => {
-                    panel.message = Some((true, format!("Uploaded to {remote}")));
+                    panel.message = Some((true, tf("Uploaded to {path}", &[("path", &remote)])));
                     panel.upload_path.update(cx, |input, cx| input.clear(cx));
                     panel.reload(cx);
                 }
-                Err(err) => panel.message = Some((false, format!("Upload failed: {err}"))),
+                Err(err) => panel.message = Some((false, tf("Upload failed: {err}", &[("err", &err)]))),
             },
         );
         cx.notify();
@@ -207,7 +208,10 @@ impl SftpPanel {
                 Ok(Err(err)) => {
                     panel.message = Some((
                         false,
-                        format!("Cannot open the file dialog ({err}); type the path instead."),
+                        tf(
+                            "Cannot open the file dialog ({err}); type the path instead.",
+                            &[("err", &err)],
+                        ),
                     ));
                     cx.notify();
                 }
@@ -225,14 +229,20 @@ impl SftpPanel {
             return;
         }
         let Some(dir) = self.current_dir() else {
-            self.message = Some((false, "Wait for the folder to load before dropping files.".into()));
+            self.message = Some((
+                false,
+                t("Wait for the folder to load before dropping files.").into(),
+            ));
             cx.notify();
             return;
         };
         if paths.len() > MAX_UPLOAD_BATCH {
             self.message = Some((
                 false,
-                format!("Too many files dropped (maximum {MAX_UPLOAD_BATCH} at once)."),
+                tf(
+                    "Too many files dropped (maximum {max} at once).",
+                    &[("max", &MAX_UPLOAD_BATCH)],
+                ),
             ));
             cx.notify();
             return;
@@ -240,7 +250,15 @@ impl SftpPanel {
         let locals = paths.to_vec();
         let services = self.services.clone();
         let session = self.session;
-        self.message = Some((true, format!("Uploading {} item(s)…", locals.len())));
+        self.message = Some((
+            true,
+            tn(
+                "Uploading {count} item…",
+                "Uploading {count} items…",
+                locals.len(),
+                &[],
+            ),
+        ));
         spawn_then(
             &self.services,
             cx,
@@ -252,7 +270,7 @@ impl SftpPanel {
                         panel.reload(cx);
                     }
                 }
-                Err(err) => panel.message = Some((false, format!("Upload failed: {err}"))),
+                Err(err) => panel.message = Some((false, tf("Upload failed: {err}", &[("err", &err)]))),
             },
         );
         cx.notify();
@@ -318,13 +336,17 @@ impl SftpPanel {
                     Ok(name) => name,
                     Err(err) => return self.invalid_name(&err, cx),
                 };
-                self.start_busy(format!("Creating {name}…"), cx);
+                self.start_busy(tf("Creating {name}…", &[("name", &name)]), cx);
                 spawn_then(
                     &self.services,
                     cx,
                     async move { services.files_create_dir(session, dir, name).await },
                     |panel, result, cx| {
-                        panel.finish_busy(result.map(|path| format!("Created {path}")), "Create folder", cx)
+                        panel.finish_busy(
+                            result.map(|path| tf("Created {path}", &[("path", &path)])),
+                            t("Create folder"),
+                            cx,
+                        )
                     },
                 );
             }
@@ -336,31 +358,35 @@ impl SftpPanel {
                 if to == from {
                     return self.cancel_edit(cx);
                 }
-                self.start_busy(format!("Renaming {from}…"), cx);
+                self.start_busy(tf("Renaming {name}…", &[("name", &from)]), cx);
                 spawn_then(
                     &self.services,
                     cx,
                     async move { services.files_rename(session, dir, from, to).await },
                     |panel, result, cx| {
-                        panel.finish_busy(result.map(|path| format!("Renamed to {path}")), "Rename", cx)
+                        panel.finish_busy(
+                            result.map(|path| tf("Renamed to {path}", &[("path", &path)])),
+                            t("Rename"),
+                            cx,
+                        )
                     },
                 );
             }
             Edit::ConfirmDelete { dir, name, is_dir } => {
-                self.start_busy(format!("Deleting {name}…"), cx);
-                let done = format!("Deleted {name}");
+                self.start_busy(tf("Deleting {name}…", &[("name", &name)]), cx);
+                let done = tf("Deleted {name}", &[("name", &name)]);
                 spawn_then(
                     &self.services,
                     cx,
                     async move { services.files_remove(session, dir, name, is_dir).await },
-                    |panel, result, cx| panel.finish_busy(result.map(|()| done), "Delete", cx),
+                    |panel, result, cx| panel.finish_busy(result.map(|()| done), t("Delete"), cx),
                 );
             }
         }
     }
 
     fn invalid_name(&mut self, err: &sftp_engine::NameError, cx: &mut Context<Self>) {
-        self.message = Some((false, format!("Invalid name: {err}.")));
+        self.message = Some((false, tf("Invalid name: {err}.", &[("err", err)])));
         cx.notify();
     }
 
@@ -387,22 +413,27 @@ impl SftpPanel {
                 self.name_input.update(cx, |input, cx| input.clear(cx));
                 self.reload(cx);
             }
-            Err(err) => self.message = Some((false, format!("{action} failed: {err}"))),
+            Err(err) => {
+                self.message = Some((
+                    false,
+                    tf("{action} failed: {err}", &[("action", &action), ("err", &err)]),
+                ))
+            }
         }
     }
 
     fn render_edit(&self, edit: &Edit, cx: &mut Context<Self>) -> gpui::Div {
         let busy = self.busy;
         let (title, confirm, body): (String, &str, Option<String>) = match edit {
-            Edit::NewFolder { .. } => ("New folder in this directory".into(), "Create", None),
-            Edit::Rename { from, .. } => (format!("Rename “{from}”"), "Rename", None),
+            Edit::NewFolder { .. } => (t("New folder in this directory").into(), t("Create"), None),
+            Edit::Rename { from, .. } => (tf("Rename “{name}”", &[("name", from)]), t("Rename"), None),
             Edit::ConfirmDelete { name, is_dir, .. } => (
-                format!("Delete “{name}”?"),
-                "Delete",
+                tf("Delete “{name}”?", &[("name", name)]),
+                t("Delete"),
                 Some(if *is_dir {
-                    "Only empty folders can be deleted.".into()
+                    t("Only empty folders can be deleted.").into()
                 } else {
-                    "This cannot be undone.".into()
+                    t("This cannot be undone.").into()
                 }),
             ),
         };
@@ -439,7 +470,7 @@ impl SftpPanel {
                     .gap_2()
                     .justify_end()
                     .child(
-                        button("sftp-edit-cancel", "Cancel", false)
+                        button("sftp-edit-cancel", t("Cancel"), false)
                             .on_click(cx.listener(|this, _, _, cx| this.cancel_edit(cx))),
                     )
                     .child(
@@ -483,7 +514,12 @@ pub(crate) fn name_list(names: &[String]) -> String {
         .collect::<Vec<_>>()
         .join(", ");
     if names.len() > SUMMARY_NAMES {
-        format!("{shown} and {} more", names.len() - SUMMARY_NAMES)
+        tn(
+            "{names} and {count} more",
+            "{names} and {count} more",
+            names.len() - SUMMARY_NAMES,
+            &[("names", &shown)],
+        )
     } else {
         shown
     }
@@ -507,22 +543,27 @@ fn upload_summary(outcomes: &[UploadOutcome]) -> (bool, String) {
     }
     let mut parts = Vec::new();
     if uploaded > 0 || outcomes.is_empty() {
-        parts.push(format!("Uploaded {uploaded} file(s)."));
+        parts.push(tn(
+            "Uploaded {count} file.",
+            "Uploaded {count} files.",
+            uploaded,
+            &[],
+        ));
     }
     if !folders.is_empty() {
-        parts.push(format!(
-            "Skipped folders (not supported): {}.",
-            name_list(&folders)
+        parts.push(tf(
+            "Skipped folders (not supported): {names}.",
+            &[("names", &name_list(&folders))],
         ));
     }
     if !existing.is_empty() {
-        parts.push(format!(
-            "Already on the server, not overwritten: {}.",
-            name_list(&existing)
+        parts.push(tf(
+            "Already on the server, not overwritten: {names}.",
+            &[("names", &name_list(&existing))],
         ));
     }
     if !failed.is_empty() {
-        parts.push(format!("Failed: {}.", name_list(&failed)));
+        parts.push(tf("Failed: {names}.", &[("names", &name_list(&failed))]));
     }
     let ok = folders.is_empty() && existing.is_empty() && failed.is_empty();
     (ok, parts.join(" "))
@@ -573,7 +614,7 @@ impl Render for SftpPanel {
                     .min_h(px(28.0))
                     .child(div().flex_1().min_w(px(0.0)).text_sm().truncate().child(label))
                     .child(if is_dir {
-                        div().text_xs().text_color(theme::muted()).child("open")
+                        div().text_xs().text_color(theme::muted()).child(t("open"))
                     } else {
                         div()
                             .text_xs()
@@ -603,14 +644,14 @@ impl Render for SftpPanel {
                 if !is_dir {
                     let download = name.clone();
                     row = row
-                        .child(small_button(("sftp-dl", index), "Download").on_click(
+                        .child(small_button(("sftp-dl", index), t("Download")).on_click(
                             cx.listener(move |this, _, _, cx| this.download(download.clone(), cx)),
                         ));
                 }
                 let toggle = name.clone();
                 row = row.child(
                     small_button(("sftp-more", index), "…")
-                        .tooltip(tooltip("Rename or delete"))
+                        .tooltip(tooltip(t("Rename or delete")))
                         .on_click(cx.listener(move |this, _, _, cx| this.toggle_actions(toggle.clone(), cx))),
                 );
                 let mut item = div()
@@ -631,12 +672,12 @@ impl Render for SftpPanel {
                             .px_2()
                             .pb_1()
                             .child(
-                                small_button(("sftp-rename", index), "Rename").on_click(cx.listener(
+                                small_button(("sftp-rename", index), t("Rename")).on_click(cx.listener(
                                     move |this, _, window, cx| this.start_rename(rename.clone(), window, cx),
                                 )),
                             )
                             .child(
-                                small_button(("sftp-delete", index), "Delete")
+                                small_button(("sftp-delete", index), t("Delete"))
                                     .text_color(theme::danger())
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.start_delete(delete.clone(), is_dir, cx)
@@ -677,22 +718,22 @@ impl Render for SftpPanel {
                     .border_b_1()
                     .border_color(theme::border())
                     .child(
-                        small_button("sftp-up", "Up").on_click(cx.listener(move |this, _, _, cx| {
+                        small_button("sftp-up", t("Up")).on_click(cx.listener(move |this, _, _, cx| {
                             if let Some(parent) = parent.clone() {
                                 this.load(Some(parent), cx);
                             }
                         })),
                     )
                     .child(
-                        small_button("sftp-refresh", "Refresh")
+                        small_button("sftp-refresh", t("Refresh"))
                             .on_click(cx.listener(|this, _, _, cx| this.reload(cx))),
                     )
                     .child(
-                        small_button("sftp-new-folder", "New folder")
+                        small_button("sftp-new-folder", t("New folder"))
                             .on_click(cx.listener(|this, _, window, cx| this.start_new_folder(window, cx))),
                     )
                     .child(div().text_xs().text_color(theme::muted()).child(if self.loading {
-                        "loading…".to_owned()
+                        t("loading…").to_owned()
                     } else {
                         String::new()
                     })),
@@ -723,13 +764,13 @@ impl Render for SftpPanel {
                             .flex_row()
                             .gap_1()
                             .child(
-                                button("sftp-upload", "Upload to this folder", true)
+                                button("sftp-upload", t("Upload to this folder"), true)
                                     .flex_1()
                                     .on_click(cx.listener(|this, _, _, cx| this.upload(cx))),
                             )
                             .child(
-                                small_button("sftp-choose", "Choose files…")
-                                    .tooltip(tooltip("Pick files to upload to this folder"))
+                                small_button("sftp-choose", t("Choose files…"))
+                                    .tooltip(tooltip(t("Pick files to upload to this folder")))
                                     .on_click(cx.listener(|this, _, _, cx| this.choose_files(cx))),
                             ),
                     )
@@ -738,7 +779,7 @@ impl Render for SftpPanel {
                             .text_xs()
                             .text_color(theme::muted())
                             .text_center()
-                            .child("or drop files on this panel"),
+                            .child(t("or drop files on this panel")),
                     ),
             );
         if let Some((ok, message)) = &self.message {
@@ -784,7 +825,7 @@ mod tests {
             outcome("b.txt", Ok("/srv/b.txt".into())),
         ]);
         assert!(ok);
-        assert_eq!(text, "Uploaded 2 file(s).");
+        assert_eq!(text, "Uploaded 2 files.");
 
         let (ok, text) = upload_summary(&[
             outcome("a.txt", Ok("/srv/a.txt".into())),
@@ -795,7 +836,7 @@ mod tests {
         assert!(!ok);
         assert_eq!(
             text,
-            "Uploaded 1 file(s). Skipped folders (not supported): photos. \
+            "Uploaded 1 file. Skipped folders (not supported): photos. \
              Already on the server, not overwritten: b.txt. \
              Failed: c.txt (permission denied)."
         );

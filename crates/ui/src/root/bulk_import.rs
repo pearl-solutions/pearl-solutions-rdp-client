@@ -8,6 +8,7 @@ use domain::{ConnectionOptions, Protocol};
 use gpui::{AnyElement, AppContext, Context, Entity, PathPromptOptions, div, prelude::*, px, uniform_list};
 
 use super::{Dialog, RootView, actions_row, plain_modal};
+use crate::i18n::{t, t_key, tf, tn};
 use crate::state::NoticeLevel;
 use crate::text_input::TextInput;
 use crate::theme;
@@ -26,7 +27,7 @@ impl RootView {
             return;
         }
         self.dialog = Some(Dialog::BulkImport(Box::new(BulkImport {
-            path: cx.new(|cx| TextInput::new(cx, "Path to one .rdp or .csv file")),
+            path: cx.new(|cx| TextInput::new(cx, t_key("Path to one .rdp or .csv file"))),
             preview: None,
             busy: false,
             error: None,
@@ -63,7 +64,7 @@ impl RootView {
                 match picked {
                     Ok(Ok(Some(paths))) => this.preview_bulk_files(paths, cx),
                     Ok(Err(_)) => {
-                        dialog.error = Some("Cannot open the file picker. Enter one path instead.".into())
+                        dialog.error = Some(t("Cannot open the file picker. Enter one path instead.").into())
                     }
                     Ok(Ok(None)) | Err(_) => {}
                 }
@@ -131,16 +132,26 @@ impl RootView {
                 async move { services.import_bulk(preview).await },
                 move |state, result, cx| match result {
                     Ok(count) => {
-                        let mut text = format!("Imported {count} connection(s).");
+                        let mut text = tn(
+                            "Imported {count} connection.",
+                            "Imported {count} connections.",
+                            count,
+                            &[],
+                        );
                         if count < ready {
-                            text.push_str(&format!(" Skipped {} new duplicate(s).", ready - count));
+                            text.push_str(&tn(
+                                " Skipped {count} new duplicate.",
+                                " Skipped {count} new duplicates.",
+                                ready - count,
+                                &[],
+                            ));
                         }
                         state.notify_user(NoticeLevel::Info, text, cx);
                         state.reload_catalog(cx);
                     }
                     Err(_) => state.notify_user(
                         NoticeLevel::Error,
-                        "Could not save this batch. No connections were added.",
+                        t("Could not save this batch. No connections were added."),
                         cx,
                     ),
                 },
@@ -153,15 +164,19 @@ impl RootView {
         let mut body = div().flex().flex_col().gap_2();
         let mut actions = actions_row();
         if dialog.busy {
-            body = body.child(div().text_center().text_sm().child("Waiting for files…"));
+            body = body.child(div().text_center().text_sm().child(t("Waiting for files…")));
         } else {
             if let Some(preview) = &dialog.preview {
                 let count = preview.rows().len();
                 let ready = preview.ready();
                 let duplicates = preview.duplicates();
-                body = body.child(div().text_sm().text_center().child(format!(
-                    "{ready} new  ·  {duplicates} duplicate  ·  {} invalid",
-                    count - ready - duplicates
+                body = body.child(div().text_sm().text_center().child(tf(
+                    "{ready} new  ·  {duplicates} duplicate  ·  {invalid} invalid",
+                    &[
+                        ("ready", &ready),
+                        ("duplicates", &duplicates),
+                        ("invalid", &(count - ready - duplicates)),
+                    ],
                 )));
                 body = body.child(
                     uniform_list(
@@ -181,23 +196,23 @@ impl RootView {
                     )
                     .h(px(46.0 * count.min(5) as f32)),
                 );
-                body = body.child(hint(
+                body = body.child(hint(t(
                     "Only new connections will be saved. No connections will open.",
-                ));
+                )));
                 if ready > 0 {
                     actions = actions.child(
-                        button("bulk-confirm", format!("Import {ready}"), true)
+                        button("bulk-confirm", tf("Import {count}", &[("count", &ready)]), true)
                             .debug_selector(|| "bulk-confirm".into())
                             .on_click(cx.listener(|this, _, _, cx| this.commit_bulk_import(cx))),
                     );
                 }
             } else {
                 body = body
-                    .child(hint("Choose one or more .rdp or UTF-8 CSV files. Up to 128 files, 2 MiB total and 5,000 connections. Remove all passwords first."))
-                    .child(hint("CSV requires host. Optional columns are name, port, username, domain and protocol (RDP by default, SSH or FTPS)."))
+                    .child(hint(t("Choose one or more .rdp or UTF-8 CSV files. Up to 128 files, 2 MiB total and 5,000 connections. Remove all passwords first.")))
+                    .child(hint(t("CSV requires host. Optional columns are name, port, username, domain and protocol (RDP by default, SSH or FTPS).")))
                     .child(div().flex().items_center().gap_2()
                         .child(div().flex_1().min_w(px(0.)).child(dialog.path.clone()))
-                        .child(small_button("bulk-preview", "Preview")
+                        .child(small_button("bulk-preview", t("Preview"))
                             .debug_selector(|| "bulk-preview".into())
                             .on_click(cx.listener(|this, _, _, cx| {
                                 let Some(Dialog::BulkImport(dialog)) = &this.dialog else { return };
@@ -205,9 +220,9 @@ impl RootView {
                                 this.preview_bulk_files(vec![path], cx);
                             }))));
             }
-            body = body.child(hint("RDP imports keep audio, clipboard and graphics off. Gateway and command settings are ignored."));
+            body = body.child(hint(t("RDP imports keep audio, clipboard and graphics off. Gateway and command settings are ignored.")));
             actions = actions.child(
-                button("bulk-browse", "Choose files…", dialog.preview.is_none())
+                button("bulk-browse", t("Choose files…"), dialog.preview.is_none())
                     .on_click(cx.listener(|this, _, _, cx| this.browse_bulk_import(cx))),
             );
         }
@@ -221,14 +236,17 @@ impl RootView {
             );
         }
         actions = actions.child(
-            button("bulk-cancel", "Cancel", false)
+            button("bulk-cancel", t("Cancel"), false)
                 .debug_selector(|| "bulk-cancel".into())
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.dialog = None;
                     cx.notify();
                 })),
         );
-        plain_modal("Import RDP and CSV files", body.child(actions).into_any_element())
+        plain_modal(
+            t("Import RDP and CSV files"),
+            body.child(actions).into_any_element(),
+        )
     }
 }
 
@@ -242,24 +260,32 @@ fn hint(text: &'static str) -> gpui::Div {
 
 fn preview_row(index: usize, row: &PreviewRow) -> gpui::Div {
     let source = match row.line {
-        Some(line) => format!("File {} · row {line}", row.file),
-        None => format!("File {}", row.file),
+        Some(line) => tf(
+            "File {file} · row {line}",
+            &[("file", &row.file), ("line", &line)],
+        ),
+        None => tf("File {file}", &[("file", &row.file)]),
     };
     let (label, color, detail) = match &row.status {
-        RowStatus::Invalid(reason) => ("Invalid", theme::danger(), reason.clone()),
+        RowStatus::Invalid(reason) => (t("Invalid"), theme::danger(), reason.clone()),
         RowStatus::Ready(profile) | RowStatus::Duplicate(profile) => {
             let (label, color) = if matches!(row.status, RowStatus::Ready(_)) {
-                ("New", theme::success())
+                (t("New"), theme::success())
             } else {
-                ("Duplicate", theme::warning())
+                (t("import row|Duplicate"), theme::warning())
             };
             let protocol = match profile.protocol() {
                 Protocol::Ftp => "FTPS".to_owned(),
                 protocol => protocol.to_string(),
             };
-            let mut detail = format!(
-                "{protocol} · {} · {} · port {}",
-                profile.name, profile.host, profile.port
+            let mut detail = tf(
+                "{protocol} · {name} · {host} · port {port}",
+                &[
+                    ("protocol", &protocol),
+                    ("name", &profile.name),
+                    ("host", &profile.host),
+                    ("port", &profile.port),
+                ],
             );
             if let ConnectionOptions::Rdp(rdp) = &profile.options
                 && let Some(domain) = &rdp.domain

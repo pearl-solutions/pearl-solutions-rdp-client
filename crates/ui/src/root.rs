@@ -11,6 +11,7 @@ mod bulk_import;
 mod credentials;
 mod dashboard;
 mod dialogs;
+mod full_screen;
 mod notices;
 mod profile_menu;
 mod selection;
@@ -23,11 +24,11 @@ mod transfer;
 mod window;
 mod workspaces;
 
-use application::{ConnectCredentials, CredentialNeed, WindowId};
+use application::{AppError, ConnectCredentials, CredentialNeed, Services, WindowId};
 use std::collections::VecDeque;
 
 use domain::{
-    ConnectionProfile, GroupId, ProfileId, Protocol, SavedWorkspace, SavedWorkspaceId, SessionId,
+    ConnectionProfile, GroupId, LocalShell, ProfileId, Protocol, SavedWorkspace, SavedWorkspaceId, SessionId,
     SessionKind, SessionStatus,
 };
 use gpui::{
@@ -39,6 +40,7 @@ use storage::KnownHost;
 pub use about::BuildInfo;
 
 use crate::brand;
+use crate::i18n::{t_key, tf};
 use crate::profile_editor::{EditorEvent, ProfileEditor};
 use crate::state::{AppState, NoticeLevel, SessionView};
 use crate::text_input::{Submitted, TextInput};
@@ -165,10 +167,13 @@ const MENU_WIDTH: f32 = 220.0;
 
 pub(crate) use credentials::RetryPrompt;
 #[cfg(test)]
-pub(crate) use dialogs::prompt_content;
+pub(crate) use dialogs::{close_hint, prompt_content};
 pub use shortcuts::bind_keys;
+#[cfg(test)]
+pub(crate) use shortcuts::keystroke_types_text;
 pub(crate) use shortcuts::{
-    FocusSearch, NewLocalTerminal, NextTab, PreviousTab, ToggleFullScreen, ToggleSidebar,
+    CloseTab, FocusSearch, GoToTab, NewLocalTerminal, NextTab, PreviousTab, ReconnectTab, ToggleFullScreen,
+    ToggleSidebar,
 };
 #[cfg(test)]
 pub(crate) use transfer::TransferDialog;
@@ -183,12 +188,17 @@ pub struct RootView {
     pub(crate) dialog: Option<Dialog>,
     pub(crate) session_menu: Option<SessionMenu>,
     pub(crate) profile_menu: Option<ProfileMenu>,
+    /// Shell menu of the "+" button of the tabs, opened at this position.
+    pub(crate) shell_menu: Option<Point<Pixels>>,
     /// Session whose "Send keys" menu is open (always the active tab, see
     /// `send_keys`).
     pub(crate) keys_menu: Option<SessionId>,
     /// The connections sidebar is shown (per window). Hiding it gives the
     /// whole window to the session; the tabs stay at the top.
     pub(crate) sidebar_open: bool,
+    /// The bar over a remote desktop in full screen is shown (see
+    /// `full_screen`).
+    pub(crate) full_screen_bar: bool,
     /// Connection search field of the sidebar (per window).
     pub(crate) search: Entity<TextInput>,
     /// Connection picked with the arrow keys of the search field: the
@@ -247,7 +257,10 @@ fn start_connect(
                 }
                 Err(err) => state.notify_user(
                     NoticeLevel::Error,
-                    format!("Cannot connect to “{}”: {err}", profile.name),
+                    tf(
+                        "Cannot connect to “{name}”: {err}",
+                        &[("name", &profile.name), ("err", &err)],
+                    ),
                     cx,
                 ),
             }
@@ -271,7 +284,7 @@ impl RootView {
             this.follow_credentials(cx);
             cx.notify();
         });
-        let search = cx.new(|cx| TextInput::new(cx, "Search connections (Ctrl+K)"));
+        let search = cx.new(|cx| TextInput::new(cx, t_key("Search connections (Ctrl+K)")));
         let observe_search = cx.observe(&search, |_, _, cx| cx.notify());
         let launch = cx.subscribe(&search, |this: &mut Self, _, _: &Submitted, cx| {
             this.launch_selected(cx);
@@ -284,8 +297,10 @@ impl RootView {
             dialog: None,
             session_menu: None,
             profile_menu: None,
+            shell_menu: None,
             keys_menu: None,
             sidebar_open,
+            full_screen_bar: false,
             search,
             launcher: None,
             focus_handle: cx.focus_handle(),
@@ -378,7 +393,11 @@ impl RootView {
                         let _ = root.update(cx, |root, cx| root.ask_credentials(profile, need, files, cx));
                     }
                     Err(err) => {
-                        state.notify_user(NoticeLevel::Error, format!("Cannot connect: {err}"), cx);
+                        state.notify_user(
+                            NoticeLevel::Error,
+                            tf("Cannot connect: {err}", &[("err", &err)]),
+                            cx,
+                        );
                         workspaces::connect_step_done_later(root, cx);
                     }
                 },
@@ -507,13 +526,29 @@ impl RootView {
     /// does nothing while a dialog, a trust prompt or the connection form
     /// is open.
     pub(crate) fn open_local_terminal(&mut self, cx: &mut Context<Self>) {
-        if self.dialog.is_some() || self.editor.is_some() || !self.state.read(cx).prompts.is_empty() {
+        self.open_local_with(Services::open_local_terminal, cx);
+    }
+
+    /// Like [`RootView::open_local_terminal`], with a shell picked in the
+    /// menu of the "+" button.
+    pub(crate) fn open_local_shell(&mut self, shell: LocalShell, cx: &mut Context<Self>) {
+        self.open_local_with(move |services| services.open_local_shell(shell), cx);
+    }
+
+    fn open_local_with(
+        &mut self,
+        open: impl FnOnce(&Services) -> Result<SessionId, AppError>,
+        cx: &mut Context<Self>,
+    ) {
+        self.shell_menu = None;
+        if self.overlay_open(cx) {
+            cx.notify();
             return;
         }
         let window_id = self.window_id;
         let opened = self.state.update(cx, |state, cx| {
             // Never blocks: the program starts in the session's engine.
-            match state.services.open_local_terminal() {
+            match open(&state.services) {
                 Ok(session) => {
                     state.workspace.open_tab(window_id, session);
                     cx.notify();
@@ -522,7 +557,7 @@ impl RootView {
                 Err(err) => {
                     state.notify_user(
                         NoticeLevel::Error,
-                        format!("Cannot open a local terminal: {err}"),
+                        tf("Cannot open a local terminal: {err}", &[("err", &err)]),
                         cx,
                     );
                     false
@@ -537,10 +572,133 @@ impl RootView {
         }
     }
 
+    /// Opens the shell menu of the "+" button at `position`; the shells are
+    /// detected once, off the UI thread.
+    pub(crate) fn open_shell_menu(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        self.session_menu = None;
+        self.profile_menu = None;
+        self.shell_menu = Some(position);
+        self.state.update(cx, |s, cx| s.detect_local_shells(cx));
+        cx.notify();
+    }
+
+    /// Opens another session for the profile of session `id`, even when
+    /// connecting would show the open one: same connection (or the same
+    /// local shell), same kind (terminal or file explorer).
+    pub(crate) fn duplicate_session(&mut self, id: SessionId, cx: &mut Context<Self>) {
+        self.session_menu = None;
+        let state = self.state.read(cx);
+        let Some(info) = state.session(id) else {
+            return;
+        };
+        if info.snapshot.protocol == Protocol::Local {
+            self.open_local_with(move |services| services.duplicate_local(id), cx);
+            return;
+        }
+        let files = info.snapshot.kind == SessionKind::Files;
+        let profile = state
+            .catalog
+            .profiles
+            .iter()
+            .find(|p| p.id == info.snapshot.profile_id);
+        if let Some(profile) = profile.cloned() {
+            self.start_flow(profile, files, cx);
+        }
+    }
+
+    /// Whether [`RootView::duplicate_session`] can open another session
+    /// like `id` (a remote profile must still exist).
+    pub(crate) fn can_duplicate(&self, id: SessionId, cx: &App) -> bool {
+        let state = self.state.read(cx);
+        state.session(id).is_some_and(|info| {
+            info.snapshot.protocol == Protocol::Local
+                || state
+                    .catalog
+                    .profiles
+                    .iter()
+                    .any(|p| p.id == info.snapshot.profile_id)
+        })
+    }
+
+    /// Close button, middle click and shortcut of a tab: a session that has
+    /// already ended (disconnected, failed, exited) closes at once; a live
+    /// one asks first, offering to send it to the background instead.
+    pub(crate) fn request_close(&mut self, id: SessionId, cx: &mut Context<Self>) {
+        self.session_menu = None;
+        let ended = self
+            .state
+            .read(cx)
+            .session(id)
+            .is_some_and(|s| s.snapshot.status.can_reconnect());
+        if ended {
+            self.state.update(cx, |s, cx| s.close_session(id, cx));
+        } else {
+            self.dialog = Some(Dialog::CloseSession(id));
+        }
+        cx.notify();
+    }
+
+    /// Closes the active tab of this window like its close button. Does
+    /// nothing while a dialog, a trust prompt or the connection form is
+    /// open.
+    pub(crate) fn close_active_tab(&mut self, cx: &mut Context<Self>) {
+        if self.overlay_open(cx) {
+            return;
+        }
+        if let Some(id) = self.state.read(cx).active_session(self.window_id) {
+            self.request_close(id, cx);
+        }
+    }
+
+    /// Activates the tab at `position` (1-based). `false` when there is no
+    /// such tab, or something covers the window: the keystroke then goes
+    /// on to the session.
+    pub(crate) fn go_to_tab(&mut self, position: usize, cx: &mut Context<Self>) -> bool {
+        if self.overlay_open(cx) {
+            return false;
+        }
+        let tab = self
+            .state
+            .read(cx)
+            .workspace
+            .window(self.window_id)
+            .and_then(|w| w.tabs.get(position.wrapping_sub(1)).copied());
+        let Some(tab) = tab else {
+            return false;
+        };
+        self.session_menu = None;
+        self.profile_menu = None;
+        self.activate(tab, cx);
+        true
+    }
+
+    /// Reconnects (restarts, for a local terminal) the active session once
+    /// it has ended. `false` when it has not: the keystroke then goes on to
+    /// the session, which may use it.
+    pub(crate) fn reconnect_active(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.overlay_open(cx) {
+            return false;
+        }
+        let state = self.state.read(cx);
+        let Some(id) = state.active_session(self.window_id) else {
+            return false;
+        };
+        if state.reconnect_action(id).is_none() {
+            return false;
+        }
+        self.reconnect_session(id, cx);
+        true
+    }
+
     /// Enters or leaves full screen. Sessions are not affected; the RDP
     /// view reports its new size.
     pub(crate) fn toggle_full_screen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.session_menu = None;
+        // The ⛶ button or the sidebar may hold the keyboard: give it back
+        // to a remote desktop, which fills the window in full screen.
+        if self.active_rdp(cx).is_some() {
+            self.focus_active = true;
+        }
         window.toggle_fullscreen();
         cx.notify();
     }
@@ -581,7 +739,7 @@ impl RootView {
 }
 
 /// A dialog. No coloured strip on top (owner rule, see AGENTS.md §6).
-fn plain_modal(title: &str, body: AnyElement) -> AnyElement {
+pub(crate) fn plain_modal(title: &str, body: AnyElement) -> AnyElement {
     div()
         .absolute()
         .top_0()
@@ -629,7 +787,7 @@ fn plain_modal(title: &str, body: AnyElement) -> AnyElement {
 }
 
 /// Item of the session and connection menus.
-fn menu_item(
+pub(crate) fn menu_item(
     id: impl Into<gpui::ElementId>,
     label: impl Into<SharedString>,
     danger: bool,
@@ -650,7 +808,7 @@ fn menu_item(
 }
 
 /// A menu item that cannot be chosen (shown for information).
-fn menu_item_disabled(
+pub(crate) fn menu_item_disabled(
     id: impl Into<gpui::ElementId>,
     label: impl Into<SharedString>,
 ) -> gpui::Stateful<gpui::Div> {
@@ -672,7 +830,7 @@ fn menu_separator() -> gpui::Div {
 }
 
 /// A centred, wrapping row of dialog buttons.
-fn actions_row() -> gpui::Div {
+pub(crate) fn actions_row() -> gpui::Div {
     div()
         .flex()
         .flex_row()
@@ -805,6 +963,13 @@ impl Render for RootView {
             self.render_welcome()
         };
 
+        // A remote desktop in full screen takes the whole window (see
+        // `full_screen`).
+        let full_screen = self.full_screen_session(window, cx);
+        if full_screen.is_none() {
+            self.full_screen_bar = false;
+        }
+
         // A pick of the launcher lasts while the search field has the focus.
         if self.launcher.is_some() && !self.search.focus_handle(cx).is_focused(window) {
             self.launcher = None;
@@ -853,13 +1018,39 @@ impl Render for RootView {
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(|this, _: &NextTab, _, cx| this.cycle_tab(true, cx)))
             .on_action(cx.listener(|this, _: &PreviousTab, _, cx| this.cycle_tab(false, cx)))
-            .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| this.toggle_sidebar(cx)))
+            // Neither the sidebar nor its search field is drawn over a
+            // remote desktop in full screen.
+            .on_action(cx.listener(|this, _: &ToggleSidebar, window, cx| {
+                if this.full_screen_session(window, cx).is_none() {
+                    this.toggle_sidebar(cx);
+                }
+            }))
             .on_action(cx.listener(|this, _: &NewLocalTerminal, _, cx| this.open_local_terminal(cx)))
-            .on_action(cx.listener(|this, _: &FocusSearch, window, cx| this.focus_search(window, cx)))
+            .on_action(cx.listener(|this, _: &FocusSearch, window, cx| {
+                if this.full_screen_session(window, cx).is_none() {
+                    this.focus_search(window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &CloseTab, _, cx| this.close_active_tab(cx)))
+            .on_action(cx.listener(|this, tab: &GoToTab, _, cx| {
+                if shortcuts::keystroke_types_text() || !this.go_to_tab(tab.0, cx) {
+                    cx.propagate();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &ReconnectTab, _, cx| {
+                if !this.reconnect_active(cx) {
+                    cx.propagate();
+                }
+            }))
             .on_action(
                 cx.listener(|this, _: &ToggleFullScreen, window, cx| this.toggle_full_screen(window, cx)),
             )
-            .when(self.sidebar_open, |root| root.child(self.render_sidebar(cx)))
+            .when(self.sidebar_open && full_screen.is_none(), |root| {
+                root.child(self.render_sidebar(cx))
+            })
+            .when(full_screen.is_some(), |root| {
+                root.on_mouse_move(cx.listener(Self::track_full_screen_pointer))
+            })
             .child(
                 div()
                     .flex()
@@ -869,9 +1060,14 @@ impl Render for RootView {
                     // past the window.
                     .min_w(px(0.0))
                     .h_full()
-                    .child(self.render_tabs(window, cx))
+                    .when(full_screen.is_none(), |column| {
+                        column.child(self.render_tabs(window, cx))
+                    })
                     .child(div().flex_1().overflow_hidden().child(content)),
             );
+        if let Some(bar) = full_screen.and_then(|session| self.render_full_screen_bar(session, cx)) {
+            root = root.child(bar);
+        }
         // Notices float over the content instead of taking a row of the
         // layout: showing or hiding one never resizes the session.
         if let Some(notices) = self.render_notices(cx) {
@@ -882,6 +1078,8 @@ impl Render for RootView {
         } else if let Some(menu) = self.render_session_menu(window, cx) {
             root = root.child(menu);
         } else if let Some(menu) = self.render_profile_menu(cx) {
+            root = root.child(menu);
+        } else if let Some(menu) = self.render_shell_menu(cx) {
             root = root.child(menu);
         }
         root

@@ -11,15 +11,18 @@
 //! * Automatic responses (device status reports...) are bounded per call.
 
 pub mod input;
+pub mod links;
 mod palette;
 
+use std::cell::RefCell;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use alacritty_terminal::event::{Event, EventListener};
 use alacritty_terminal::grid::{Dimensions, Scroll};
-use alacritty_terminal::index::{Column, Line, Point, Side};
+use alacritty_terminal::index::{Boundary, Column, Direction, Line, Point, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::term::cell::Flags;
+use alacritty_terminal::term::search::{Match, RegexIter, RegexSearch};
 use alacritty_terminal::term::{Config, Osc52, Term, TermMode};
 use alacritty_terminal::vte::ansi::{Color, NamedColor, Processor};
 
@@ -35,6 +38,18 @@ pub const MAX_DIMENSION: u16 = 1000;
 pub const MAX_TITLE_CHARS: usize = 256;
 /// Maximum number of response bytes produced by a single `feed` call.
 pub const MAX_RESPONSE_BYTES: usize = 64 * 1024;
+/// Longest search query, in characters.
+pub const MAX_SEARCH_CHARS: usize = 256;
+/// Most search matches highlighted in one snapshot.
+pub const MAX_HIGHLIGHTED_MATCHES: usize = 1000;
+/// Background of search matches other than the current one (the current
+/// match is the selection).
+const SEARCH_MATCH_BG: Rgb = Rgb {
+    r: 0xe5,
+    g: 0xc0,
+    b: 0x7b,
+};
+const SEARCH_MATCH_FG: Rgb = Rgb { r: 0, g: 0, b: 0 };
 
 #[derive(Default)]
 struct PendingEffects {
@@ -183,6 +198,31 @@ pub struct TerminalSnapshot {
     pub display_offset: usize,
 }
 
+/// How a mouse selection grows.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum SelectionKind {
+    /// Cell by cell (single click).
+    #[default]
+    Cells,
+    /// Word by word (double click).
+    Word,
+    /// Line by line (triple click).
+    Line,
+}
+
+/// A link under a viewport cell.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Link {
+    /// Validated `http` or `https` URL.
+    pub uri: String,
+    /// Viewport row.
+    pub row: u16,
+    /// First column.
+    pub start_col: u16,
+    /// Last column (inclusive).
+    pub end_col: u16,
+}
+
 /// Terminal emulator state for one session.
 pub struct TerminalEmulator {
     term: Term<Listener>,
@@ -190,6 +230,9 @@ pub struct TerminalEmulator {
     pending: Arc<Mutex<PendingEffects>>,
     size: TermSize,
     title: String,
+    /// Active scrollback search. In a cell because highlighting in
+    /// [`Self::snapshot`] needs the DFA caches mutably.
+    search: RefCell<Option<RegexSearch>>,
 }
 
 impl std::fmt::Debug for TerminalEmulator {
@@ -234,6 +277,7 @@ impl TerminalEmulator {
             pending,
             size,
             title: String::new(),
+            search: RefCell::new(None),
         }
     }
 
@@ -312,8 +356,28 @@ impl TerminalEmulator {
 
     /// Starts a selection at a viewport cell.
     pub fn start_selection(&mut self, col: u16, row: u16) {
+        self.start_selection_by(col, row, SelectionKind::Cells);
+    }
+
+    /// Starts a selection at a viewport cell that grows by `kind`: a word
+    /// or a line is selected at once.
+    pub fn start_selection_by(&mut self, col: u16, row: u16, kind: SelectionKind) {
         let point = self.viewport_point(col, row);
-        self.term.selection = Some(Selection::new(SelectionType::Simple, point, Side::Left));
+        let ty = match kind {
+            SelectionKind::Cells => SelectionType::Simple,
+            SelectionKind::Word => SelectionType::Semantic,
+            SelectionKind::Line => SelectionType::Lines,
+        };
+        self.term.selection = Some(Selection::new(ty, point, Side::Left));
+    }
+
+    /// Selects the whole scrollback and screen.
+    pub fn select_all(&mut self) {
+        let start = Point::new(self.term.topmost_line(), Column(0));
+        let end = Point::new(self.term.bottommost_line(), self.term.last_column());
+        let mut selection = Selection::new(SelectionType::Lines, start, Side::Left);
+        selection.update(end, Side::Right);
+        self.term.selection = Some(selection);
     }
 
     /// Extends the current selection to a viewport cell.
@@ -334,6 +398,126 @@ impl TerminalEmulator {
         self.term.selection_to_string().filter(|text| !text.is_empty())
     }
 
+    /// Starts searching the scrollback for `query`: plain text, case
+    /// insensitive. Returns `false` (and stops searching) when the query is
+    /// empty, longer than [`MAX_SEARCH_CHARS`] or cannot be compiled.
+    pub fn set_search(&mut self, query: &str) -> bool {
+        let regex = (!query.is_empty() && query.chars().count() <= MAX_SEARCH_CHARS)
+            .then(|| RegexSearch::new(&format!("(?i){}", escape_regex(query))).ok())
+            .flatten();
+        let active = regex.is_some();
+        *self.search.get_mut() = regex;
+        active
+    }
+
+    /// Stops searching; the current match stays selected.
+    pub fn clear_search(&mut self) {
+        *self.search.get_mut() = None;
+    }
+
+    /// Selects the next match above the selection (`upwards`, towards
+    /// older output) or below it, wrapping around, and scrolls to it.
+    /// Without a selection, starts from the bottom (upwards) or the top.
+    /// Returns `false` when nothing matches.
+    pub fn search_step(&mut self, upwards: bool) -> bool {
+        let term = &self.term;
+        let Some(regex) = self.search.get_mut().as_mut() else {
+            return false;
+        };
+        let current = term.selection.as_ref().and_then(|s| s.to_range(term));
+        let (origin, direction) = match (current, upwards) {
+            (Some(range), true) => (range.start.sub(term, Boundary::None, 1), Direction::Left),
+            (Some(range), false) => (range.end.add(term, Boundary::None, 1), Direction::Right),
+            (None, true) => (
+                Point::new(term.bottommost_line(), term.last_column()),
+                Direction::Left,
+            ),
+            (None, false) => (Point::new(term.topmost_line(), Column(0)), Direction::Right),
+        };
+        // The scrollback (at most 100,000 lines) bounds the search.
+        let Some(found) = term.search_next(regex, origin, direction, Side::Left, None) else {
+            return false;
+        };
+        let mut selection = Selection::new(SelectionType::Simple, *found.start(), Side::Left);
+        selection.update(*found.end(), Side::Right);
+        self.term.selection = Some(selection);
+        self.term.scroll_to_point(*found.start());
+        true
+    }
+
+    /// Matches of the active search in the viewport, in order.
+    fn visible_matches(&self) -> Vec<Match> {
+        let Ok(mut search) = self.search.try_borrow_mut() else {
+            return Vec::new();
+        };
+        let Some(regex) = search.as_mut() else {
+            return Vec::new();
+        };
+        let offset = i32::try_from(self.term.grid().display_offset()).unwrap_or(i32::MAX);
+        let rows = i32::try_from(self.size.rows).unwrap_or(i32::MAX);
+        let start = Point::new(Line(-offset), Column(0));
+        let end = Point::new(Line(rows - 1 - offset), self.term.last_column());
+        RegexIter::new(start, end, Direction::Right, &self.term, regex)
+            .take(MAX_HIGHLIGHTED_MATCHES)
+            .collect()
+    }
+
+    /// The `http`/`https` link under a viewport cell: an OSC 8 hyperlink
+    /// or a URL in the text of that line.
+    pub fn link_at(&self, col: u16, row: u16) -> Option<Link> {
+        // `viewport_point` clamps: a click beside the grid is not on a link.
+        if usize::from(col) >= self.size.cols || usize::from(row) >= self.size.rows {
+            return None;
+        }
+        let point = self.viewport_point(col, row);
+        let line = &self.term.grid()[point.line];
+        let cols = self.size.cols;
+        let to_u16 = |c: usize| u16::try_from(c).unwrap_or(u16::MAX);
+        if let Some(link) = line[point.column].hyperlink() {
+            let same = |c: usize| line[Column(c)].hyperlink().as_ref() == Some(&link);
+            let start = (0..point.column.0).rev().take_while(|&c| same(c)).last();
+            let end = (point.column.0 + 1..cols).take_while(|&c| same(c)).last();
+            return links::is_web_url(link.uri()).then(|| Link {
+                uri: link.uri().to_owned(),
+                row,
+                start_col: to_u16(start.unwrap_or(point.column.0)),
+                end_col: to_u16(end.unwrap_or(point.column.0)),
+            });
+        }
+        // shortcut: a URL wrapped over two lines is not joined (refused
+        // below); read the neighbouring lines if users ask for it.
+        let mut chars = Vec::with_capacity(cols);
+        let mut columns = Vec::with_capacity(cols);
+        for c in 0..cols {
+            let cell = &line[Column(c)];
+            if cell
+                .flags
+                .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
+            {
+                continue;
+            }
+            chars.push(if cell.c == '\0' { ' ' } else { cell.c });
+            columns.push(c);
+        }
+        let index = columns.iter().rposition(|&c| c <= point.column.0)?;
+        let range = links::url_at(&chars, index)?;
+        // A URL cut by a line wrap would open truncated: refuse it.
+        let wrapped_from_above = point.line > self.term.topmost_line()
+            && self.term.grid()[point.line - 1i32][self.term.last_column()]
+                .flags
+                .contains(Flags::WRAPLINE);
+        let wraps_below = line[self.term.last_column()].flags.contains(Flags::WRAPLINE);
+        if (range.start == 0 && wrapped_from_above) || (range.end == chars.len() && wraps_below) {
+            return None;
+        }
+        Some(Link {
+            uri: chars[range.clone()].iter().collect(),
+            row,
+            start_col: to_u16(columns[range.start]),
+            end_col: to_u16(columns[range.end - 1]),
+        })
+    }
+
     /// Builds a snapshot of the visible content.
     pub fn snapshot(&self) -> TerminalSnapshot {
         let content = self.term.renderable_content();
@@ -344,6 +528,8 @@ impl TerminalEmulator {
         let display_offset = content.display_offset;
         let offset = i32::try_from(display_offset).unwrap_or(i32::MAX);
         let selection = content.selection;
+        let matches = self.visible_matches();
+        let mut next_match = 0;
 
         let rows = self.size.rows;
         let mut lines: Vec<SnapshotLine> = vec![SnapshotLine::default(); rows];
@@ -367,11 +553,23 @@ impl TerminalEmulator {
                 fg = fg.dimmed();
             }
             let mut inverse = cell.flags.contains(Flags::INVERSE);
-            if selection.is_some_and(|range| range.contains(indexed.point)) {
+            let selected = selection.is_some_and(|range| range.contains(indexed.point));
+            if selected {
                 inverse = !inverse;
             }
             if inverse {
                 std::mem::swap(&mut fg, &mut bg);
+            }
+            while matches.get(next_match).is_some_and(|m| *m.end() < indexed.point) {
+                next_match += 1;
+            }
+            if !selected
+                && matches
+                    .get(next_match)
+                    .is_some_and(|m| m.contains(&indexed.point))
+            {
+                fg = SEARCH_MATCH_FG;
+                bg = SEARCH_MATCH_BG;
             }
             if cell.flags.contains(Flags::HIDDEN) {
                 fg = bg;
@@ -433,6 +631,18 @@ impl TerminalEmulator {
             display_offset,
         }
     }
+}
+
+/// Escapes the regex syntax in `text` so it is searched literally.
+fn escape_regex(text: &str) -> String {
+    let mut escaped = String::with_capacity(text.len());
+    for c in text.chars() {
+        if "\\.+*?()|[]{}^$#&-~".contains(c) {
+            escaped.push('\\');
+        }
+        escaped.push(c);
+    }
+    escaped
 }
 
 #[cfg(test)]
@@ -555,6 +765,161 @@ mod tests {
         assert_eq!(term.selection_text().as_deref(), Some("hello"));
         term.clear_selection();
         assert_eq!(term.selection_text(), None);
+    }
+
+    #[test]
+    fn double_and_triple_clicks_select_words_and_lines() {
+        let mut term = TerminalEmulator::new(30, 3, 0);
+        term.feed(b"ls -la /tmp/x (dir) end\r\nnext line");
+        let select = |term: &mut TerminalEmulator, col, kind| {
+            term.start_selection_by(col, 0, kind);
+            term.selection_text()
+        };
+        assert_eq!(select(&mut term, 1, SelectionKind::Word).as_deref(), Some("ls"));
+        assert_eq!(select(&mut term, 3, SelectionKind::Word).as_deref(), Some("-la"));
+        assert_eq!(
+            select(&mut term, 9, SelectionKind::Word).as_deref(),
+            Some("/tmp/x")
+        );
+        // Brackets end a word.
+        assert_eq!(select(&mut term, 15, SelectionKind::Word).as_deref(), Some("dir"));
+        assert_eq!(
+            select(&mut term, 0, SelectionKind::Line).as_deref(),
+            Some("ls -la /tmp/x (dir) end\n")
+        );
+        // Dragging a word selection extends it word by word.
+        term.start_selection_by(1, 0, SelectionKind::Word);
+        term.update_selection(5, 1);
+        assert_eq!(
+            term.selection_text().as_deref(),
+            Some("ls -la /tmp/x (dir) end\nnext line")
+        );
+        term.select_all();
+        // The third, empty row ends with its own line break.
+        assert_eq!(
+            term.selection_text().as_deref(),
+            Some("ls -la /tmp/x (dir) end\nnext line\n\n")
+        );
+    }
+
+    #[test]
+    fn search_finds_matches_across_the_scrollback_and_wraps() {
+        let mut term = TerminalEmulator::new(20, 3, 100);
+        for i in 0..30 {
+            term.feed(format!("line {i}\r\n").as_bytes());
+        }
+        term.feed(b"Needle a.b");
+        assert!(term.set_search("LINE 1"));
+        let current = |term: &TerminalEmulator| {
+            let range = term.term.selection.as_ref().and_then(|s| s.to_range(&term.term));
+            range.map(|r| r.start.line)
+        };
+        // Upwards from the bottom: line 19 first ("line 1" matches in it).
+        assert!(term.search_step(true));
+        assert_eq!(term.selection_text().as_deref(), Some("line 1"));
+        assert!(term.snapshot().display_offset > 0, "scrolled to the match");
+        let mut seen = vec![current(&term)];
+        for _ in 0..11 {
+            assert!(term.search_step(true));
+            seen.push(current(&term));
+        }
+        // Eleven matches (lines 1 and 10..=19), then back to the first.
+        assert_eq!(seen[11], seen[0]);
+        let mut distinct = seen[..11].to_vec();
+        distinct.sort();
+        distinct.dedup();
+        assert_eq!(distinct.len(), 11);
+        assert!(seen.windows(2).take(9).all(|w| w[1] < w[0]), "upwards: {seen:?}");
+        // Downwards goes back.
+        assert!(term.search_step(false));
+        assert_eq!(current(&term), seen[10]);
+        // Plain text: regex syntax is literal.
+        assert!(term.set_search("a.b"));
+        term.clear_selection();
+        assert!(term.search_step(true));
+        assert_eq!(term.selection_text().as_deref(), Some("a.b"));
+        assert!(term.set_search("a+b"));
+        assert!(!term.search_step(true));
+        assert!(term.set_search("-l~&# ]"), "escaped syntax compiles");
+        assert!(term.set_search("(["));
+        assert!(!term.search_step(false));
+        // Case insensitive whatever the case of the query.
+        assert!(term.set_search("needle"));
+        assert!(term.search_step(false));
+        assert_eq!(term.selection_text().as_deref(), Some("Needle"));
+    }
+
+    #[test]
+    fn search_is_bounded_and_highlighted() {
+        let mut term = TerminalEmulator::new(20, 3, 10);
+        term.feed(b"xx yy xx");
+        assert!(!term.set_search(""));
+        assert!(!term.search_step(true));
+        assert!(!term.set_search(&"x".repeat(MAX_SEARCH_CHARS + 1)));
+        assert!(term.set_search(&"x".repeat(2)));
+        let snap = term.snapshot();
+        let highlighted: Vec<bool> = snap.lines[0]
+            .runs
+            .iter()
+            .flat_map(|run| run.text.chars().map(move |_| run.style.bg == SEARCH_MATCH_BG))
+            .take(8)
+            .collect();
+        assert_eq!(highlighted, [true, true, false, false, false, false, true, true]);
+        // The current match (the last one, searching upwards) is the
+        // selection, shown inverted.
+        assert!(term.search_step(true));
+        let snap = term.snapshot();
+        let bg: Vec<Rgb> = snap.lines[0]
+            .runs
+            .iter()
+            .flat_map(|run| run.text.chars().map(move |_| run.style.bg))
+            .collect();
+        assert_eq!(&bg[..2], [SEARCH_MATCH_BG; 2]);
+        assert_eq!(&bg[6..8], [snap.foreground; 2]);
+        term.clear_search();
+        assert!(!term.search_step(true));
+        assert_eq!(term.selection_text().as_deref(), Some("xx"));
+        assert!(
+            term.snapshot().lines[0]
+                .runs
+                .iter()
+                .all(|r| r.style.bg != SEARCH_MATCH_BG)
+        );
+        // Many matches: highlighting stops at the bound without failing.
+        let mut term = TerminalEmulator::new(1000, 3, 0);
+        term.feed("a".repeat(3000).as_bytes());
+        assert!(term.set_search("a"));
+        assert_eq!(term.visible_matches().len(), MAX_HIGHLIGHTED_MATCHES);
+    }
+
+    #[test]
+    fn links_are_found_in_text_and_osc8() {
+        let mut term = TerminalEmulator::new(60, 3, 0);
+        term.feed("漢 see https://example.test/a). file:///etc\r\n".as_bytes());
+        term.feed(b"\x1b]8;;https://example.test/doc\x1b\\docs\x1b]8;;\x1b\\ ");
+        term.feed(b"\x1b]8;;file:///etc/passwd\x1b\\bad\x1b]8;;\x1b\\");
+        let link = term.link_at(10, 0).expect("text link");
+        assert_eq!(link.uri, "https://example.test/a");
+        // The wide character takes two columns.
+        assert_eq!((link.row, link.start_col, link.end_col), (0, 7, 28));
+        assert_eq!(term.link_at(29, 0), None);
+        assert_eq!(term.link_at(35, 0), None);
+        let link = term.link_at(2, 1).expect("OSC 8 link");
+        assert_eq!(link.uri, "https://example.test/doc");
+        assert_eq!((link.start_col, link.end_col), (0, 3));
+        assert_eq!(term.link_at(6, 1), None, "other schemes are refused");
+        assert_eq!(term.link_at(4, 1), None);
+        // Beside the grid (clamped cells) is not on a link.
+        assert_eq!(term.link_at(60, 0), None);
+        assert_eq!(term.link_at(10, 3), None);
+        // A URL cut by a line wrap is refused on both lines.
+        let mut term = TerminalEmulator::new(20, 3, 0);
+        term.feed(b"x https://example.test/long/path");
+        assert_eq!(term.link_at(5, 0), None);
+        assert_eq!(term.link_at(2, 1), None);
+        let mut term = TerminalEmulator::new(30, 3, 0);
+        term.feed(b"x https://example.test/ok");
+        assert!(term.link_at(5, 0).is_some());
     }
 
     #[test]

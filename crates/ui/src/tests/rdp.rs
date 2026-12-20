@@ -54,7 +54,7 @@ fn rdp_view_offers_dropped_files_and_saves_remote_ones(cx: &mut TestAppContext) 
         view.read_with(cx, |v, _| {
             v.file_banner
                 .as_ref()
-                .is_some_and(|b| b.text.contains("ready: paste them in the remote session"))
+                .is_some_and(|b| b.text.contains("ready: paste it in the remote session"))
         })
     });
 
@@ -526,5 +526,146 @@ fn a_remote_drag_ends_when_released_over_a_notice(cx: &mut TestAppContext) {
     cx.simulate_mouse_up(notice, gpui::MouseButton::Left, none);
     wait_until(cx, "button released", |_| buttons(&stats).len() == 2);
     assert_eq!(buttons(&stats), [(Button::Left, true), (Button::Left, false)]);
+    h.shutdown();
+}
+
+#[gpui::test]
+fn a_remote_desktop_in_full_screen_fills_the_window(cx: &mut TestAppContext) {
+    use protocol_api::RdpInput;
+
+    let (h, cx) = Harness::new(cx, "rdp-full-screen");
+    let root = h.root.clone();
+    cx.simulate_resize(size(px(720.0), px(480.0)));
+    cx.update(|window, _| window.activate_window());
+    let (ssh, _) = open_mock_session(&h, cx, Protocol::Ssh);
+    let (rdp, stats) = open_mock_session(&h, cx, Protocol::Rdp);
+    let sidebar_open = root.read_with(cx, |r, _| r.sidebar_open);
+    let scale = cx.update(|window, _| window.scale_factor());
+    let whole = ((720.0 * scale) as u32, (480.0 * scale) as u32);
+    // A desktop as large as the window, so that every point maps to it.
+    let Some(protocol_api::SessionSurface::Frame { frame, .. }) = h.services.sessions().surface(rdp) else {
+        panic!("no frame");
+    };
+    frame
+        .lock()
+        .expect("frame")
+        .resize(whole.0, whole.1)
+        .expect("size");
+    let last_size = |cx: &mut VisualTestContext| {
+        wait_until(cx, "a resize", |_| {
+            !stats.resizes.lock().expect("resizes").is_empty()
+        });
+        let size = *stats.resizes.lock().expect("resizes").last().expect("size");
+        (size.width, size.height)
+    };
+    let wait_size = |cx: &mut VisualTestContext, done: &dyn Fn((u32, u32)) -> bool| {
+        wait_until(cx, "remote size", |_| {
+            stats
+                .resizes
+                .lock()
+                .expect("resizes")
+                .last()
+                .is_some_and(|s| done((s.width, s.height)))
+        });
+    };
+    let windowed = last_size(cx);
+    assert!(windowed.0 < whole.0 && windowed.1 < whole.1, "{windowed:?}");
+    let full_screen =
+        |cx: &mut VisualTestContext| cx.update(|window, cx| root.read(cx).full_screen_session(window, cx));
+    assert_eq!(full_screen(cx), None);
+
+    // Full screen while the desktop does not hold the keyboard (as after a
+    // click on ⛶): no tabs, no sidebar, the remote resolution follows the
+    // whole window, and the keyboard goes back to the desktop.
+    cx.update(|window, _| window.blur());
+    cx.run_until_parked();
+    cx.simulate_keystrokes("ctrl-alt-enter");
+    assert_eq!(full_screen(cx), Some(rdp));
+    wait_size(cx, &|s| s == whole);
+    assert!(cx.debug_bounds("full-screen-bar").is_none());
+    assert_eq!(
+        root.read_with(cx, |r, _| r.sidebar_open),
+        sidebar_open,
+        "layout kept"
+    );
+    // Ctrl+Alt+B does not bring the sidebar over the desktop.
+    cx.simulate_keystrokes("ctrl-alt-b");
+    assert_eq!(root.read_with(cx, |r, _| r.sidebar_open), sidebar_open);
+
+    // Keys and clicks go to the remote desktop while the bar is hidden.
+    let none = gpui::Modifiers::default();
+    stats.rdp_inputs.lock().expect("inputs").clear();
+    cx.simulate_keystrokes("a");
+    cx.simulate_click(gpui::point(px(360.0), px(10.0)), none);
+    wait_until(cx, "inputs", |_| {
+        let inputs = stats.rdp_inputs.lock().expect("inputs");
+        inputs.contains(&RdpInput::Unicode {
+            code: u16::from(b'a'),
+            down: true,
+        }) && inputs
+            .iter()
+            .any(|i| matches!(i, RdpInput::MouseButton { down: false, .. }))
+    });
+
+    // The bar appears at the top edge, stays over itself and hides below.
+    let bar = |cx: &mut VisualTestContext| root.read_with(cx, |r, _| r.full_screen_bar);
+    let move_to = |cx: &mut VisualTestContext, y: f32| {
+        cx.simulate_mouse_move(gpui::point(px(360.0), px(y)), None, none);
+        cx.run_until_parked();
+    };
+    move_to(cx, 200.0);
+    assert!(!bar(cx));
+    move_to(cx, 1.0);
+    assert!(bar(cx));
+    let drawn = cx.debug_bounds("full-screen-bar").expect("bar");
+    assert_eq!(drawn.top(), px(0.0));
+    assert_eq!(drawn.size.width, px(720.0));
+    move_to(cx, 45.0);
+    assert!(bar(cx), "no flicker just below the bar");
+    move_to(cx, 200.0);
+    assert!(!bar(cx));
+    // A drag on the desktop does not open it.
+    cx.simulate_mouse_move(gpui::point(px(360.0), px(1.0)), gpui::MouseButton::Left, none);
+    cx.run_until_parked();
+    assert!(!bar(cx));
+    // The bar does not change the remote size, which is sent once.
+    let sizes = stats.resizes.lock().expect("resizes").clone();
+    assert!(sizes.windows(2).all(|w| w[0] != w[1]), "{sizes:?}");
+    assert_eq!(sizes.iter().filter(|s| (s.width, s.height) == whole).count(), 1);
+
+    // A click on the bar keeps the keyboard with the desktop; its button
+    // leaves full screen and gives back the previous layout.
+    move_to(cx, 1.0);
+    let Some(crate::state::SessionView::Rdp(view)) = h.state.read_with(cx, |s, _| s.existing_view(rdp))
+    else {
+        panic!("rdp view not rendered");
+    };
+    let label = cx.debug_bounds("full-screen-bar").expect("bar");
+    cx.simulate_click(gpui::point(label.left() + px(40.0), label.center().y), none);
+    assert!(cx.update(|window, cx| view.focus_handle(cx).is_focused(window)));
+    click_inside(cx, "full-screen-exit");
+    assert_eq!(full_screen(cx), None);
+    assert!(!cx.update(|window, _| window.is_fullscreen()));
+    assert!(!bar(cx));
+    assert_eq!(root.read_with(cx, |r, _| r.sidebar_open), sidebar_open);
+    wait_size(cx, &|s| s == windowed);
+
+    // Other tabs keep the tab bar in full screen.
+    root.update(cx, |r, cx| r.activate(ssh, cx));
+    cx.run_until_parked();
+    cx.simulate_keystrokes("ctrl-alt-enter");
+    assert!(cx.update(|window, _| window.is_fullscreen()));
+    assert_eq!(full_screen(cx), None);
+    // Back on the desktop: it fills the window again, and the bar's
+    // Disconnect button ends the connection (the tab stays).
+    root.update(cx, |r, cx| r.activate(rdp, cx));
+    cx.run_until_parked();
+    assert_eq!(full_screen(cx), Some(rdp));
+    wait_size(cx, &|s| s == whole);
+    move_to(cx, 0.0);
+    click_inside(cx, "full-screen-disconnect");
+    wait_status(&h, cx, rdp, &SessionStatus::Disconnected);
+    assert_eq!(h.active_tab(cx), Some(rdp));
+    assert!(h.sessions_alive(&[ssh]));
     h.shutdown();
 }

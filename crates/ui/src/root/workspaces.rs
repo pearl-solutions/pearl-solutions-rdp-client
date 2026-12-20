@@ -19,6 +19,7 @@ use gpui::{AnyElement, App, AppContext, Context, FontWeight, SharedString, WeakE
 
 use super::sidebar::icon_button;
 use super::{Dialog, RootView};
+use crate::i18n::{t, t_key, tf, tn};
 use crate::state::NoticeLevel;
 use crate::text_input::{Submitted, TextInput};
 use crate::theme;
@@ -136,14 +137,14 @@ impl RootView {
             self.state.update(cx, |s, cx| {
                 s.notify_user(
                     NoticeLevel::Info,
-                    "Open some connections first, then save them.",
+                    t("Open some connections first, then save them."),
                     cx,
                 );
             });
             return;
         }
         let text = workspace.as_ref().map(|w| w.name.clone()).unwrap_or_default();
-        let name = cx.new(|cx| TextInput::new(cx, "Workspace name").with_text(text));
+        let name = cx.new(|cx| TextInput::new(cx, t_key("Workspace name")).with_text(text));
         let submit = cx.subscribe(&name, |this: &mut Self, _, _: &Submitted, cx| {
             this.submit_workspace_dialog(cx);
         });
@@ -183,7 +184,7 @@ impl RootView {
             return;
         }
         if duplicate {
-            *error = Some("A workspace with this name already exists.".to_owned());
+            *error = Some(t("A workspace with this name already exists.").to_owned());
             cx.notify();
             return;
         }
@@ -197,7 +198,7 @@ impl RootView {
         let profiles = self.tab_profiles(cx);
         if profiles.is_empty() {
             self.state.update(cx, |s, cx| {
-                s.notify_user(NoticeLevel::Info, "No open tab to save in this window.", cx);
+                s.notify_user(NoticeLevel::Info, t("No open tab to save in this window."), cx);
             });
             return;
         }
@@ -217,12 +218,17 @@ impl RootView {
                     match result {
                         Ok(()) => state.notify_user(
                             NoticeLevel::Info,
-                            format!("Workspace “{name}” saved ({count} connection(s))."),
+                            tn(
+                                "Workspace “{name}” saved ({count} connection).",
+                                "Workspace “{name}” saved ({count} connections).",
+                                count,
+                                &[("name", &name)],
+                            ),
                             cx,
                         ),
                         Err(err) => state.notify_user(
                             NoticeLevel::Error,
-                            format!("Could not save the workspace: {err}"),
+                            tf("Could not save the workspace: {err}", &[("err", &err)]),
                             cx,
                         ),
                     }
@@ -244,7 +250,7 @@ impl RootView {
                     if let Err(err) = result {
                         state.notify_user(
                             NoticeLevel::Error,
-                            format!("Could not delete the workspace: {err}"),
+                            tf("Could not delete the workspace: {err}", &[("err", &err)]),
                             cx,
                         );
                     }
@@ -297,9 +303,11 @@ impl RootView {
             self.state.update(cx, |state, cx| {
                 state.notify_user(
                     NoticeLevel::Info,
-                    format!(
-                        "{} connection(s) of “{name}” no longer exist and were skipped.",
-                        plan.missing
+                    tn(
+                        "{count} connection of “{name}” no longer exists and was skipped.",
+                        "{count} connections of “{name}” no longer exist and were skipped.",
+                        plan.missing,
+                        &[("name", &name)],
                     ),
                     cx,
                 );
@@ -341,7 +349,7 @@ impl RootView {
                         } else if sessions.len() >= sessions.max_sessions() {
                             state.notify_user(
                                 NoticeLevel::Info,
-                                "Session limit reached. Skipped a connection.",
+                                t("Session limit reached. Skipped a connection."),
                                 cx,
                             );
                             continue;
@@ -401,12 +409,15 @@ impl RootView {
                     .text_xs()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme::muted())
-                    .child("WORKSPACES"),
+                    .child(t("WORKSPACES")),
             )
             .child(
-                small_button("save-workspace", "+ Save tabs")
+                small_button("save-workspace", t("+ Save tabs"))
+                    .debug_selector(|| "save-workspace".into())
                     .when(!has_tabs, |s| s.opacity(0.5))
-                    .tooltip(tooltip("Save the connections open in this window as a workspace"))
+                    .tooltip(tooltip(t(
+                        "Save the connections open in this window as a workspace",
+                    )))
                     .on_click(cx.listener(|this, _, _, cx| this.open_workspace_dialog(None, cx))),
             );
 
@@ -425,7 +436,7 @@ impl RootView {
                     .pb_2()
                     .text_xs()
                     .text_color(theme::muted())
-                    .child("Save the open tabs to reconnect them all in one click."),
+                    .child(t("Save the open tabs to reconnect them all in one click.")),
             );
         }
         for workspace in workspaces {
@@ -469,7 +480,7 @@ impl RootView {
         if has_tabs {
             actions = actions.child(
                 icon_button(SharedString::from(format!("workspace-update-{id}")), "⟳")
-                    .tooltip(tooltip("Replace with the tabs of this window"))
+                    .tooltip(tooltip(t("Replace with the tabs of this window")))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
                         this.update_workspace_tabs(update.clone(), cx);
@@ -479,7 +490,7 @@ impl RootView {
         actions = actions
             .child(
                 icon_button(SharedString::from(format!("workspace-rename-{id}")), "✎")
-                    .tooltip(tooltip("Rename"))
+                    .tooltip(tooltip(t("Rename")))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
                         this.open_workspace_dialog(Some(rename.clone()), cx);
@@ -487,7 +498,7 @@ impl RootView {
             )
             .child(
                 icon_button(SharedString::from(format!("workspace-delete-{id}")), "×")
-                    .tooltip(tooltip("Delete the workspace (connections are kept)"))
+                    .tooltip(tooltip(t("Delete the workspace (connections are kept)")))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
                         this.dialog = Some(Dialog::DeleteWorkspace {
@@ -512,7 +523,7 @@ impl RootView {
             .rounded_md()
             .cursor_pointer()
             .hover(|s| s.bg(theme::surface()))
-            .tooltip(tooltip("Open and connect every connection of this workspace"))
+            .tooltip(tooltip(t("Open and connect every connection of this workspace")))
             .on_click(cx.listener(move |this, _, _, cx| this.open_saved_workspace(&open, cx)))
             .child(
                 div()
@@ -540,7 +551,7 @@ impl RootView {
                     .child(count.to_string()),
             )
             .child(
-                small_button(SharedString::from(format!("workspace-open-{id}")), "Open").on_click(
+                small_button(SharedString::from(format!("workspace-open-{id}")), t("Open")).on_click(
                     cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
                         this.open_saved_workspace(&open_button, cx);

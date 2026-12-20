@@ -6,6 +6,7 @@
 
 mod brand;
 mod file_explorer;
+mod i18n;
 mod profile_editor;
 mod rdp_view;
 mod root;
@@ -37,6 +38,8 @@ const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 /// describes the running build ("About" dialog).
 pub fn run(services: Services, streams: EventStreams, layout: LayoutPrefs, build: BuildInfo) {
     Application::new().run(move |cx| {
+        // Before any text is composed (this is the UI thread).
+        i18n::set_language(layout.prefs.language.as_deref());
         text_input::bind_keys(cx);
         root::bind_keys(cx);
         let mut font = terminal_view::TerminalFont {

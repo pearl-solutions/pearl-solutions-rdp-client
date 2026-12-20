@@ -3,11 +3,13 @@
 
 use domain::{SessionId, SessionKind};
 use gpui::{
-    AnyElement, App, AppContext, Context, MouseButton, MouseDownEvent, SharedString, Window, div, prelude::*,
-    px,
+    AnyElement, App, AppContext, Context, FontWeight, MouseButton, MouseDownEvent, SharedString, Window,
+    anchored, deferred, div, prelude::*, px,
 };
 
-use super::{Dialog, DraggedTab, RootView, status_dot};
+use super::shortcuts::CLOSE_TAB_LABEL;
+use super::{DraggedTab, MENU_WIDTH, RootView, menu_item, menu_item_disabled, menu_separator, status_dot};
+use crate::i18n::{status_display, t, tf};
 use crate::theme;
 use crate::widgets::tooltip;
 
@@ -37,9 +39,9 @@ impl RootView {
                     .w(px(26.0))
                     .h(px(26.0))
                     .tooltip(tooltip(if sidebar_open {
-                        "Hide the connections (Ctrl+Alt+B)"
+                        t("Hide the connections (Ctrl+Alt+B)")
                     } else {
-                        "Show the connections (Ctrl+Alt+B)"
+                        t("Show the connections (Ctrl+Alt+B)")
                     }))
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx))),
             )
@@ -49,9 +51,9 @@ impl RootView {
                     .h(px(26.0))
                     .when(full_screen, |s| s.text_color(theme::accent()))
                     .tooltip(tooltip(if full_screen {
-                        "Exit full screen (F11 or Ctrl+Alt+Enter)"
+                        t("Exit full screen (F11 or Ctrl+Alt+Enter)")
                     } else {
-                        "Full screen (F11 or Ctrl+Alt+Enter)"
+                        t("Full screen (F11 or Ctrl+Alt+Enter)")
                     }))
                     .on_click(cx.listener(|this, _, window, cx| this.toggle_full_screen(window, cx))),
             );
@@ -75,6 +77,7 @@ impl RootView {
             bar = bar.child(
                 div()
                     .id(SharedString::from(format!("tab-{id}")))
+                    .debug_selector(move || format!("tab-{index}"))
                     .on_drag(dragged, |dragged: &DraggedTab, _, _, cx: &mut App| {
                         cx.new(|_| dragged.clone())
                     })
@@ -108,12 +111,19 @@ impl RootView {
                     .when(!active, |s| s.border_b_2().border_color(theme::panel()))
                     .hover(|s| s.bg(theme::background()))
                     .cursor_pointer()
-                    .tooltip(tooltip(info.snapshot.status.to_string()))
+                    .tooltip(tooltip(status_display(&info.snapshot.status)))
                     .on_click(cx.listener(move |this, _, _, cx| this.activate(id, cx)))
                     .on_mouse_down(
                         MouseButton::Right,
                         cx.listener(move |this, event: &MouseDownEvent, _, cx| {
                             this.open_session_menu(id, event.position, cx);
+                        }),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Middle,
+                        cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            this.request_close(id, cx);
                         }),
                     )
                     .child(status_dot(&info.snapshot.status))
@@ -128,7 +138,7 @@ impl RootView {
                                 .border_color(theme::border())
                                 .text_xs()
                                 .text_color(theme::muted())
-                                .child("Files"),
+                                .child(t("Files")),
                         )
                     })
                     .child(
@@ -142,7 +152,7 @@ impl RootView {
                     )
                     .child(
                         tab_icon(SharedString::from(format!("tab-menu-{id}")), "⋯")
-                            .tooltip(tooltip("Session actions"))
+                            .tooltip(tooltip(t("Session actions")))
                             .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
                                 cx.stop_propagation();
                                 this.open_session_menu(id, event.position(), cx);
@@ -160,25 +170,54 @@ impl RootView {
                             .rounded_sm()
                             .text_color(theme::muted())
                             .hover(|s| s.bg(theme::surface_hover()).text_color(theme::text()))
+                            .tooltip(tooltip(tf(
+                                "Close ({keys} or middle click)",
+                                &[("keys", &CLOSE_TAB_LABEL)],
+                            )))
                             .child("×")
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
-                                this.dialog = Some(Dialog::CloseSession(id));
-                                cx.notify();
+                                this.request_close(id, cx);
                             })),
                     ),
             );
         }
-        // Like Windows Terminal: a new local terminal after the last tab.
+        // Like Windows Terminal: a new local terminal after the last tab,
+        // and the other shells in the menu next to it (or on right click).
         bar = bar.child(
-            div().flex().flex_none().items_center().h_full().px_1().child(
-                tab_icon("new-local-terminal", "+")
-                    .debug_selector(|| "new-local-terminal".into())
-                    .w(px(26.0))
-                    .h(px(26.0))
-                    .tooltip(tooltip("New local terminal (Ctrl+Alt+T)"))
-                    .on_click(cx.listener(|this, _, _, cx| this.open_local_terminal(cx))),
-            ),
+            div()
+                .flex()
+                .flex_row()
+                .flex_none()
+                .items_center()
+                .h_full()
+                .px_1()
+                .child(
+                    tab_icon("new-local-terminal", "+")
+                        .debug_selector(|| "new-local-terminal".into())
+                        .w(px(26.0))
+                        .h(px(26.0))
+                        .tooltip(tooltip(t(
+                            "New local terminal (Ctrl+Alt+T); right click to pick the shell",
+                        )))
+                        .on_click(cx.listener(|this, _, _, cx| this.open_local_terminal(cx)))
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                                this.open_shell_menu(event.position, cx);
+                            }),
+                        ),
+                )
+                .child(
+                    tab_icon("new-local-terminal-menu", "▾")
+                        .debug_selector(|| "new-local-terminal-menu".into())
+                        .w(px(16.0))
+                        .h(px(26.0))
+                        .tooltip(tooltip(t("Pick the shell")))
+                        .on_click(cx.listener(|this, event: &gpui::ClickEvent, _, cx| {
+                            this.open_shell_menu(event.position(), cx);
+                        })),
+                ),
         );
         // Dropping a tab after the last one moves it to the end.
         bar = bar.child(
@@ -206,6 +245,75 @@ impl RootView {
             .into_any_element()
     }
 
+    /// Menu of the "+" button: the default shell, then the shells found on
+    /// this computer (detected once, off the UI thread).
+    pub(super) fn render_shell_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let position = self.shell_menu?;
+        let shells = self.state.read(cx).local_shells.clone();
+        let mut items = div()
+            .id("shell-menu")
+            .debug_selector(|| "shell-menu".into())
+            .occlude()
+            .flex()
+            .flex_col()
+            .w(px(MENU_WIDTH))
+            .p_1()
+            .rounded_lg()
+            .bg(theme::panel())
+            .border_1()
+            .border_color(theme::border())
+            .shadow_lg()
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.shell_menu = None;
+                cx.notify();
+            }))
+            .child(
+                div()
+                    .px_2()
+                    .pt_1()
+                    .pb_1()
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme::muted())
+                    .child(t("New local terminal")),
+            )
+            .child(
+                menu_item("shell-default", t("Default shell"), false)
+                    .debug_selector(|| "shell-default".into())
+                    .on_click(cx.listener(|this, _, _, cx| this.open_local_terminal(cx))),
+            )
+            .child(menu_separator());
+        items = match shells {
+            None => items.child(menu_item_disabled("shell-detecting", t("Detecting shells…"))),
+            Some(shells) if shells.is_empty() => {
+                items.child(menu_item_disabled("shell-none", t("No other shell found")))
+            }
+            Some(shells) => shells
+                .into_iter()
+                .enumerate()
+                .fold(items, |items, (index, found)| {
+                    let shell = found.shell;
+                    items.child(
+                        menu_item(("shell-item", index), found.label, false)
+                            .debug_selector(move || format!("shell-item-{index}"))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.open_local_shell(shell.clone(), cx);
+                            })),
+                    )
+                }),
+        };
+        Some(
+            deferred(
+                anchored()
+                    .position(position)
+                    .snap_to_window_with_margin(px(8.0))
+                    .child(items),
+            )
+            .with_priority(1)
+            .into_any_element(),
+        )
+    }
+
     /// Moves a dragged tab to `index` in this window's tab bar (see
     /// [`application::Workspace::place_tab`]). Only the view moves.
     pub(crate) fn place_tab(&mut self, session: SessionId, index: usize, cx: &mut Context<Self>) {
@@ -229,7 +337,7 @@ pub(super) fn bell_badge(selector: &'static str) -> gpui::Div {
         .text_xs()
         .bg(theme::accent_soft())
         .text_color(theme::accent())
-        .child("Bell")
+        .child(t("Bell"))
 }
 
 /// Small square button of a tab.

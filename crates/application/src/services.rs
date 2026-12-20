@@ -764,6 +764,12 @@ impl Services {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
+        self.open_local_shell(shell)
+    }
+
+    /// Like [`Services::open_local_terminal`], with a shell picked by the
+    /// user (one of [`Services::detect_shells`]).
+    pub fn open_local_shell(&self, shell: LocalShell) -> Result<SessionId, AppError> {
         let mut draft = ProfileDraft::new(Protocol::Local);
         draft.name = "Local terminal".to_owned();
         draft.options = ConnectionOptions::Local(LocalTerminalOptions {
@@ -771,6 +777,22 @@ impl Services {
             ..LocalTerminalOptions::default()
         });
         let profile = draft.into_new_profile(OffsetDateTime::now_utc())?;
+        self.open_local(profile)
+    }
+
+    /// Opens a second local terminal like session `id` (same profile, so
+    /// the same shell and working folder), saved or not. Fails with
+    /// [`AppError::NotFound`] for an unknown session and
+    /// [`AppError::Unsupported`] for a remote one.
+    pub fn duplicate_local(&self, id: SessionId) -> Result<SessionId, AppError> {
+        let profile = self
+            .session_records()
+            .get(&id)
+            .map(|record| record.profile.clone())
+            .ok_or(AppError::NotFound)?;
+        if profile.protocol() != Protocol::Local {
+            return Err(AppError::Unsupported("only local terminals are duplicated here"));
+        }
         self.open_local(profile)
     }
 

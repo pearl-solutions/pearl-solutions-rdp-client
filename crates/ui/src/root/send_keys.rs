@@ -41,6 +41,7 @@ use rdp_engine::keymap::scancode_for_key;
 use session_manager::ManagerError;
 
 use super::{MENU_WIDTH, RootView, menu_item, menu_separator};
+use crate::i18n::{t, t_key, tf};
 use crate::state::{NoticeLevel, SessionView};
 use crate::theme;
 use crate::widgets::{small_button, tooltip};
@@ -74,56 +75,56 @@ pub(crate) const COMBOS: &[KeyCombo] = &[
     KeyCombo {
         id: "ctrl-alt-del",
         label: "Ctrl+Alt+Del",
-        purpose: "Security screen",
+        purpose: t_key("Security screen"),
         keys: &["ctrl", "alt", "delete"],
         ends_group: false,
     },
     KeyCombo {
         id: "ctrl-shift-esc",
         label: "Ctrl+Shift+Esc",
-        purpose: "Task Manager",
+        purpose: t_key("Task Manager"),
         keys: &["ctrl", "shift", "escape"],
         ends_group: true,
     },
     KeyCombo {
         id: "win",
-        label: "Windows key",
-        purpose: "Start menu",
+        label: t_key("Windows key"),
+        purpose: t_key("Start menu"),
         keys: &["win"],
         ends_group: false,
     },
     KeyCombo {
         id: "win-r",
         label: "Win+R",
-        purpose: "Run",
+        purpose: t_key("Run"),
         keys: &["win", "r"],
         ends_group: false,
     },
     KeyCombo {
         id: "win-e",
         label: "Win+E",
-        purpose: "File Explorer",
+        purpose: t_key("File Explorer"),
         keys: &["win", "e"],
         ends_group: true,
     },
     KeyCombo {
         id: "alt-tab",
         label: "Alt+Tab",
-        purpose: "Switch window",
+        purpose: t_key("Switch window"),
         keys: &["alt", "tab"],
         ends_group: false,
     },
     KeyCombo {
         id: "alt-f4",
         label: "Alt+F4",
-        purpose: "Close window",
+        purpose: t_key("Close window"),
         keys: &["alt", "f4"],
         ends_group: false,
     },
     KeyCombo {
         id: "print-screen",
-        label: "Print Screen",
-        purpose: "Screenshot",
+        label: t_key("Print Screen"),
+        purpose: t_key("Screenshot"),
         keys: &["printscreen"],
         ends_group: false,
     },
@@ -235,9 +236,9 @@ impl RootView {
         self.state.update(cx, |s, cx| {
             s.notify_user(
                 NoticeLevel::Error,
-                format!(
-                    "Could not send {} to the remote computer: {}.",
-                    combo.label, failure.error
+                tf(
+                    "Could not send {keys} to the remote computer: {err}.",
+                    &[("keys", &t(combo.label)), ("err", &failure.error)],
                 ),
                 cx,
             );
@@ -270,12 +271,12 @@ impl RootView {
         let combo = &COMBOS[index];
         let id = SharedString::from(format!("{prefix}-{}", combo.id));
         let selector = id.to_string();
-        menu_item(id, combo.label, false)
+        menu_item(id, t(combo.label), false)
             .debug_selector(move || selector)
             .flex_none()
             .justify_between()
             .whitespace_nowrap()
-            .child(div().text_xs().text_color(theme::muted()).child(combo.purpose))
+            .child(div().text_xs().text_color(theme::muted()).child(t(combo.purpose)))
             .on_click(cx.listener(move |this, _, _, cx| this.send_keys(session, combo, cx)))
             .into_any_element()
     }
@@ -296,13 +297,13 @@ impl RootView {
                 .border_l_1()
                 .border_color(theme::border())
                 .child(
-                    small_button("send-keys", "Keys ▾")
+                    small_button("send-keys", t("Keys ▾"))
                         .debug_selector(|| "send-keys".into())
                         .when(open, |s| s.bg(theme::surface_hover()))
                         .when(!open, |s| {
-                            s.tooltip(tooltip(
+                            s.tooltip(tooltip(t(
                                 "Send Ctrl+Alt+Del, the Windows key… to the remote computer",
-                            ))
+                            )))
                         })
                         // On the press, like `on_mouse_down_out` of the
                         // menu: pressing the button again closes the menu
@@ -358,7 +359,7 @@ impl RootView {
                     .border_color(theme::border())
                     .text_xs()
                     .text_color(theme::muted())
-                    .child("Send to the remote computer"),
+                    .child(t("Send to the remote computer")),
             );
         for (index, combo) in COMBOS.iter().enumerate() {
             items = items.child(self.keys_item("keys", session, index, cx));
@@ -388,9 +389,9 @@ impl RootView {
         cx: &Context<Self>,
     ) -> Stateful<gpui::Div> {
         let label = if expanded {
-            "Send keys ▾"
+            t("Send keys ▾")
         } else {
-            "Send keys ▸"
+            t("Send keys ▸")
         };
         let menu = menu.child(
             menu_item("menu-keys", label, false)
