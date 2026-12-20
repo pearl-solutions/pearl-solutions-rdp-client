@@ -87,7 +87,10 @@ pub(super) fn profile_detail(profile: &ConnectionProfile) -> String {
 /// One sidebar section: a group, or the profiles without a group.
 struct Section {
     group: Option<ConnectionGroup>,
+    /// Rows listed here; favorites are listed once, under FAVORITES.
     profiles: Vec<ConnectionProfile>,
+    /// Favorites of the section: counted and connected with the group.
+    pinned: Vec<ConnectionProfile>,
 }
 
 /// Normalized search query: trimmed and lowercased; `None` when empty.
@@ -107,6 +110,10 @@ fn text_matches(name: &str, host: &str, tags: &[String], query: &str) -> bool {
     contains(name) || contains(host) || tags.iter().any(|tag| contains(tag))
 }
 
+fn is_favorite(catalog: &Catalog, profile: &ConnectionProfile) -> bool {
+    catalog.details.get(&profile.id).is_some_and(|d| d.favorite)
+}
+
 /// Sections of the connection list for a normalized `query`, and whether
 /// any group exists. While searching, only profiles that match are kept
 /// and sections without a match are left out.
@@ -115,18 +122,22 @@ fn sidebar_sections(catalog: &Catalog, query: Option<&str>) -> (Vec<Section>, bo
     let mut sections: Vec<Section> = catalog
         .groups
         .iter()
-        .map(|group| Section {
-            group: Some(group.clone()),
-            profiles: catalog
+        .map(|group| {
+            let (pinned, profiles) = catalog
                 .profiles
                 .iter()
                 .filter(|p| p.group_id == Some(group.id))
                 .filter(shown)
                 .cloned()
-                .collect(),
+                .partition(|p| is_favorite(catalog, p));
+            Section {
+                group: Some(group.clone()),
+                profiles,
+                pinned,
+            }
         })
         .collect();
-    let ungrouped: Vec<ConnectionProfile> = catalog
+    let (pinned, ungrouped): (Vec<ConnectionProfile>, Vec<ConnectionProfile>) = catalog
         .profiles
         .iter()
         .filter(|p| {
@@ -135,7 +146,7 @@ fn sidebar_sections(catalog: &Catalog, query: Option<&str>) -> (Vec<Section>, bo
         })
         .filter(shown)
         .cloned()
-        .collect();
+        .partition(|p| is_favorite(catalog, p));
     let has_groups = !sections.is_empty();
     // An empty "Ungrouped" section is hidden; the profile menu still moves
     // a connection out of its group.
@@ -143,6 +154,7 @@ fn sidebar_sections(catalog: &Catalog, query: Option<&str>) -> (Vec<Section>, bo
         sections.push(Section {
             group: None,
             profiles: ungrouped,
+            pinned,
         });
     }
     if query.is_some() {
@@ -151,12 +163,13 @@ fn sidebar_sections(catalog: &Catalog, query: Option<&str>) -> (Vec<Section>, bo
     (sections, has_groups)
 }
 
-/// Pinned copies stay visible even when the parent group is collapsed.
+/// Favorites, listed here only (not in their group), so they stay
+/// visible even when the group is collapsed.
 fn favorite_profiles(catalog: &Catalog, query: Option<&str>) -> Vec<ConnectionProfile> {
     catalog
         .profiles
         .iter()
-        .filter(|p| catalog.details.get(&p.id).is_some_and(|d| d.favorite))
+        .filter(|p| is_favorite(catalog, p))
         .filter(|p| query.is_none_or(|q| profile_matches(p, q)))
         .cloned()
         .collect()
@@ -171,7 +184,7 @@ fn recent_profiles(catalog: &Catalog, query: Option<&str>) -> Vec<ConnectionProf
     let mut recent: Vec<&ConnectionProfile> = catalog
         .profiles
         .iter()
-        .filter(|p| p.last_connected_at.is_some() && !catalog.details.get(&p.id).is_some_and(|d| d.favorite))
+        .filter(|p| p.last_connected_at.is_some() && !is_favorite(catalog, p))
         .collect();
     recent.sort_by_key(|p| std::cmp::Reverse(p.last_connected_at));
     recent.into_iter().take(RECENT_COUNT).cloned().collect()
@@ -331,7 +344,7 @@ impl RootView {
         let favorites = favorite_profiles(&state.catalog, query.as_deref());
         let recent = recent_profiles(&state.catalog, query.as_deref());
         let selected = self.launcher_index(cx);
-        let no_match = query.is_some() && sections.is_empty();
+        let no_match = query.is_some() && sections.is_empty() && favorites.is_empty();
         let detached: Vec<_> = state
             .workspace
             .detached()
@@ -661,10 +674,11 @@ impl RootView {
             .group
             .as_ref()
             .map_or_else(|| t("Ungrouped").to_owned(), |g| g.name.clone());
-        let count = section.profiles.len();
+        let count = section.profiles.len() + section.pinned.len();
         let servers: Vec<_> = section
             .profiles
             .iter()
+            .chain(&section.pinned)
             .filter(|p| p.protocol() != Protocol::Local)
             .map(|p| p.id)
             .collect();
@@ -816,7 +830,7 @@ impl RootView {
                 .on_drop(cx.listener(move |this, dragged: &DraggedProfile, _, cx| {
                     this.move_profile(dragged.id, group_id, cx);
                 }));
-            if section.profiles.is_empty() {
+            if section.profiles.is_empty() && section.pinned.is_empty() {
                 body = body.child(
                     div()
                         .py_2()

@@ -142,6 +142,14 @@ fn batch_edit_applies_only_to_selected_rows_and_pins_them_above_groups(cx: &mut 
         assert!(catalog.profiles.contains(&b));
     });
     assert!(cx.debug_bounds("favorite-tags").is_some());
+    // A favorite is listed once, under FAVORITES, not again in its group.
+    let ids = h.root.read_with(cx, |r, cx| {
+        r.launcher_profiles(cx)
+            .into_iter()
+            .map(|p| p.id)
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(ids, [a.id, c.id, b.id]);
     h.state.update(cx, |s, cx| s.toggle_group(Some(group), cx));
     let ids = h.root.read_with(cx, |r, cx| {
         r.launcher_profiles(cx)

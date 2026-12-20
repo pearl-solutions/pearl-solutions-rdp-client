@@ -369,8 +369,9 @@ screen state, and the terminal font size.
 - While a search is active, groups without a match are hidden and matching
   groups are shown expanded.
 - **Favorite**, a label color and a one-line note (up to 512 characters,
-  plain text) are set in the connection editor. They stay on this device
-  and are not exported. Keep passwords out of notes. Tags travel with the
+  plain text) are set in the connection editor. A favorite is listed under
+  **Favorites** only, not again in its group (it still counts in the group
+  and connects with it). They stay on this device and are not exported. Keep passwords out of notes. Tags travel with the
   connection.
 - **+ Group** creates a group; drag a connection onto it to move it.
 - **Group connect:** click **↗** next to a group name, uncheck the servers
