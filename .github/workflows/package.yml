@@ -12,6 +12,9 @@ name: Package
 #   (scripts/release-notes.sh). A maintainer reviews and publishes the draft.
 #   Pre-release tags (v0.2.0-rc.1) create a pre-release draft. A re-run
 #   replaces the files of the draft; a published release is never changed.
+# * On main (when Cargo.lock or this file changes, and weekly): build only,
+#   to fill the caches. GitHub lets a tag run read the caches of main but
+#   not those of another tag, so only main runs save caches.
 #
 # See docs/BUILDING.md ("Publishing a release") and ADR 0015.
 
@@ -19,6 +22,12 @@ on:
   workflow_dispatch:
   push:
     tags: ["v*"]
+    branches: [main]
+    paths: [Cargo.lock, .github/workflows/package.yml]
+  schedule:
+    # Keeps the caches alive (GitHub drops those unused for 7 days) and
+    # fresh after a new stable Rust.
+    - cron: "17 4 * * 1"
 
 concurrency:
   # Per event: a manual run on a tag never cancels the tag's release run.
@@ -80,6 +89,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: package-windows-${{ matrix.arch }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: libclang (bindgen)
         shell: pwsh
         run: |
@@ -107,8 +117,9 @@ jobs:
         run: |
           "VCPKG_ROOT=$env:RUNNER_TEMP\vcpkg" >> $env:GITHUB_ENV
           "VCPKG_DEFAULT_BINARY_CACHE=$env:RUNNER_TEMP\vcpkg-cache" >> $env:GITHUB_ENV
-      - name: Cache vcpkg binaries
-        uses: actions/cache@v4
+      - name: Restore vcpkg binaries
+        id: vcpkg-cache
+        uses: actions/cache/restore@v4
         with:
           path: ${{ env.VCPKG_DEFAULT_BINARY_CACHE }}
           key: vcpkg-${{ env.VCPKG_COMMIT }}-${{ env.VCPKG_TRIPLET }}-freerdp-client-pkgconf
@@ -125,6 +136,12 @@ jobs:
           "PKG_CONFIG=$installed\tools\pkgconf\pkgconf.exe" >> $env:GITHUB_ENV
           "PKG_CONFIG_PATH=$installed\lib\pkgconfig" >> $env:GITHUB_ENV
           "$installed\bin" >> $env:GITHUB_PATH
+      - name: Save vcpkg binaries
+        if: github.ref == 'refs/heads/main' && steps.vcpkg-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.VCPKG_DEFAULT_BINARY_CACHE }}
+          key: ${{ steps.vcpkg-cache.outputs.cache-primary-key }}
       - name: Package
         shell: pwsh
         run: .\scripts\package-windows.ps1
@@ -165,6 +182,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: package-linux-${{ matrix.arch }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Package
         run: bash scripts/package-linux.sh
       - uses: actions/upload-artifact@v4
@@ -189,6 +207,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: package-macos
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Package
         run: bash scripts/package-macos.sh
       - uses: actions/upload-artifact@v4

@@ -17,10 +17,15 @@ branch → pull request (CI) → merge into main → bump version → tag vX.Y.Z
 | Pull request, push to `main` | `CI` | Format, Clippy, tests, RDP end-to-end tests, licence/advisory checks | No |
 | Push of a `v*` tag | `Package` | Checks the version, builds the five archives, creates a **draft** release | Draft only |
 | "Run workflow" in the Actions tab (`Package`) | `Package` | Builds the five archives as run artifacts (test builds) | No, even on a tag |
+| Push to `main` changing `Cargo.lock` or `package.yml`, and weekly | `Package` | Builds only, to fill the caches the tag builds reuse | No |
 
 Building the five archives takes about 30–60 minutes of runner time
-(mostly FreeRDP from vcpkg on Windows), which is why it only runs for
-releases.
+(mostly FreeRDP from vcpkg on Windows and the Rust dependencies). A tag
+run can read the caches of `main` but not those of another tag, so only
+`main` runs save caches (FreeRDP binaries and Rust dependencies) and the
+release builds restore them. A release right after a `Cargo.lock` change
+may start before the `main` run has saved its caches: it then builds
+without them, as before.
 
 ## Version numbers
 
