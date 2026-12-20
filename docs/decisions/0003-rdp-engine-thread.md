@@ -1,7 +1,9 @@
 # 0003 — RDP engine threading and isolation
 
 - Date: 2026-12-01
-- Status: accepted (to be revisited before release)
+- Status: accepted (to be revisited before release). *Note 2026-12-20:
+  releases have shipped since 1.0.0 with this model; the move to a worker
+  process is still open and needs an owner decision (`TODO.md`).*
 
 ## Context
 FreeRDP blocks during connect and runs its own event loop; it is native code.

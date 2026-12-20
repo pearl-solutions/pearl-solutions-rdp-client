@@ -2,7 +2,11 @@
 
 - Date: 2026-12-02
 - Status: accepted (clipboard files: superseded by ADR 0013, which adds
-  opt-in file copy-paste; files stay off unless that option is ticked)
+  opt-in file copy-paste; files stay off unless that option is ticked).
+  *Note 2026-12-20: the "off by default" statements below are superseded
+  by ADR 0017: new profiles have the graphics pipeline, audio, text
+  clipboard and file copy-paste on; existing and imported profiles are
+  unchanged. The gateway is a profile setting since ADR 0024.*
 
 ## Context
 ADR 0002 disabled every RDP channel except Display Control (ADR 0011). The

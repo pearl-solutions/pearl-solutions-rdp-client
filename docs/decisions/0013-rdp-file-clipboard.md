@@ -1,7 +1,9 @@
 # 0013 — RDP file copy-paste through the clipboard
 
 - Date: 2026-12-02
-- Status: accepted
+- Status: accepted. *Note 2026-12-20: "opt-in" and "off by default" below
+  are superseded by ADR 0017: file copy-paste is on for new profiles;
+  stored profiles without the option and imported profiles keep it off.*
 
 ## Context
 Users move files to and from Windows servers to run programs there. ADR 0012

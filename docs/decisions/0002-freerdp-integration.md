@@ -1,7 +1,8 @@
 # 0002 — FreeRDP integration
 
 - Date: 2026-12-01
-- Status: accepted
+- Status: accepted (default channel options amended by ADR 0017; see the
+  notes below)
 
 ## Context
 RDP requires a mature implementation (NLA/CredSSP, TLS, codecs). `PLAN.md`
@@ -24,7 +25,8 @@ auto-accept, device redirection (drives, printers, smart cards, ports,
 WebAuthn, microphone) always off, no auto-reconnect, a private configuration
 directory, FreeRDP console logs off. Since ADR 0012, the graphics pipeline,
 audio playback and a text-only clipboard can be enabled per profile (all off
-by default); the channel loader is wrapped so that a connection whose loaded
+by default; *note 2026-12-20: since ADR 0017 new profiles have them on,
+  imported profiles still off*); the channel loader is wrapped so that a connection whose loaded
 channels do not match that policy is refused before any network traffic.
 
 ## Consequences
@@ -37,3 +39,9 @@ described in ADR 0012.
 ## Risks
 FreeRDP API/ABI changes between 3.x releases; packaging must ship FreeRDP on
 Windows/macOS (not done yet).
+
+*Note (2026-12-20):* since 1.0.0 the Windows archive ships the FreeRDP,
+WinPR and OpenSSL DLLs built by vcpkg (ADR 0015). The macOS archive still
+links Homebrew's FreeRDP, which the user installs (`brew install freerdp`);
+`scripts/package-macos.sh --bundle-dylibs` can bundle it but the release
+job does not use it. Linux archives use the distribution's FreeRDP 3.

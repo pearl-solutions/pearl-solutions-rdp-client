@@ -1,7 +1,7 @@
 # 0010 — Platforms
 
 - Date: 2026-12-01
-- Status: accepted
+- Status: accepted, partly superseded (see the note at the end)
 
 ## Decision
 Linux x86_64 (Ubuntu 24.04) is the first verified platform: build, unit and
@@ -15,3 +15,22 @@ comes later.
 ## Consequences
 Support is announced for Linux only until the other platforms are built and
 tested on native runners.
+
+## Note (2026-12-20)
+The statements above describe the state on 2026-12-01 and are kept as
+written. Since then:
+
+- Every release since 1.0.0 ships portable archives for Windows 10/11 x64
+  (FreeRDP DLLs included), macOS on Apple Silicon (Homebrew FreeRDP needed)
+  and Linux x86_64 (Ubuntu 24.04 or newer), built on native GitHub runners
+  by the `Package` workflow (ADR 0015). Support is no longer announced for
+  Linux only.
+- The project owner reports RDP connections and the text clipboard
+  working against real servers; this is manual use, not a recorded test
+  campaign. What was verified on each platform is listed in `README.md`
+  ("Verification status") and `docs/BUILDING.md`.
+- Windows on ARM64 and Linux aarch64 archives were added to the workflow
+  (ADR 0015 addendum). They have not run on GitHub nor been tried on a
+  device yet.
+- Still not done: installers (MSI/EXE, `.deb`), code signing and
+  notarization, Intel Macs (never tested).

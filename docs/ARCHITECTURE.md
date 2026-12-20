@@ -17,7 +17,8 @@ crates/ssh-engine, sftp-engine, ftp-engine, rdp-engine (+ rdp-ffi)   protocol en
 crates/local-engine   local terminal: program in a PTY/ConPTY, shell detection (ADR 0025)
 crates/terminal-engine   VT state (alacritty_terminal)
 crates/storage, credentials   SQLite and OS credential store
-crates/platform       platform services GPUI lacks (file lists on the system clipboard)
+crates/platform       platform services GPUI lacks (file lists on the system clipboard,
+                      remote RDP cursor on Windows, ADR 0013, 0019)
 crates/updater        GitHub release check, download, checksum, extraction, self-install (ADR 0018)
 crates/domain         types and rules, no I/O
 ```

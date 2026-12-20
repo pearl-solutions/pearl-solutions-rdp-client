@@ -6,19 +6,19 @@ Each record states context, options, decision, consequences, risks and date.
 |---|---|
 | [0001](0001-toolchain-and-gpui.md) | Rust stable, edition 2024, GPUI 0.2.2 from crates.io |
 | [0002](0002-freerdp-integration.md) | FreeRDP 3 through bindgen bindings in `rdp-ffi` |
-| [0003](0003-rdp-engine-thread.md) | One OS thread per RDP connection (no worker process yet) |
+| [0003](0003-rdp-engine-thread.md) | One OS thread per RDP connection (no worker process yet; still open) |
 | [0004](0004-rdp-frame-transport.md) | Dirty-rectangle copy into a shared BGRA frame buffer |
 | [0005](0005-terminal-engine.md) | `alacritty_terminal` for VT emulation |
 | [0006](0006-tokio-gpui-integration.md) | Tokio runtime owned by the app, bridged with channels and join handles |
 | [0007](0007-storage.md) | SQLite via rusqlite (bundled) with versioned SQL migrations |
 | [0008](0008-reconnection-policy.md) | Reconnection is always an explicit user action |
 | [0009](0009-credentials.md) | OS credential store through `keyring` 3 |
-| [0010](0010-platforms.md) | Linux x86_64 verified first; Windows/macOS pending |
+| [0010](0010-platforms.md) | Linux x86_64 verified first (since 1.0.0, Windows x64, macOS arm64 and Linux x86_64 archives ship with every release; see its 2026-12-20 note) |
 | [0011](0011-rdp-dynamic-resolution.md) | RDP desktop follows the view size through the Display Control channel |
-| [0012](0012-rdp-redirections.md) | Opt-in RDP graphics pipeline, audio playback and text clipboard; channels processed on the engine thread; devices never redirected |
-| [0013](0013-rdp-file-clipboard.md) | Opt-in RDP file copy-paste through the clipboard (stream file clipboard), file lists on the system clipboard through `pearl-platform` |
+| [0012](0012-rdp-redirections.md) | Per-profile RDP graphics pipeline, audio playback and text clipboard (opt-in at first, on for new profiles since 0017); channels processed on the engine thread; devices never redirected |
+| [0013](0013-rdp-file-clipboard.md) | Per-profile RDP file copy-paste through the clipboard (stream file clipboard; on for new profiles since 0017), file lists on the system clipboard through `pearl-platform` |
 | [0014](0014-saved-workspaces.md) | Saved workspaces (schema v2) opened explicitly, connections started one after the other; tab reordering by drag and drop |
-| [0015](0015-release-publication.md) | Tagged builds create a draft GitHub release with the three portable archives and SHA-256 sums; publication stays manual |
+| [0015](0015-release-publication.md) | Tagged builds create a draft GitHub release with the portable archives (five with the ARM64 addendum) and SHA-256 sums; publication stays manual |
 | [0016](0016-product-rename.md) | Product renamed Pearl Solutions Remote Client; data directories, saved passwords and exports migrated automatically |
 | [0017](0017-rdp-sharing-on-by-default.md) | New RDP profiles have the graphics pipeline, audio, text clipboard and file copy-paste on; existing and imported profiles unchanged |
 | [0018](0018-auto-update.md) | Update check against GitHub Releases at startup (can be turned off); one-click install of the release archive after its SHA-256 check, then restart |

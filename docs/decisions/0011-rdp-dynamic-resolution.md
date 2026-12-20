@@ -25,7 +25,7 @@ Option 3, with option 1 as the fallback.
 - `rdp-ffi` enables `SupportDynamicChannels`, `SupportDisplayControl` and
   `DesktopResize`. FreeRDP then loads the `drdynvc` static channel and the
   `disp` dynamic channel. GFX, audio and the clipboard are opt-in per profile
-  since ADR 0012; device redirection stays disabled.
+  since ADR 0012 (on for new profiles since ADR 0017); device redirection stays disabled.
 - FreeRDP announces the channel (`ChannelConnected`) and the server
   capabilities (`DisplayControlCaps`). When this ADR was written that
   happened on FreeRDP's internal `drdynvc` thread; since ADR 0012 the

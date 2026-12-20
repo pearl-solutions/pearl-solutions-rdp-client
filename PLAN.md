@@ -8,12 +8,16 @@
 
 ---
 
-## Implementation status (2026-12-19)
+## Implementation status (2026-12-20)
 
 The V1 scope below is implemented in the workspace described in `README.md`
-and `docs/ARCHITECTURE.md`. Decisions taken during implementation are recorded
-in `docs/decisions/` (ADR 0001–0025, index in `docs/decisions/README.md`).
-Summary:
+and `docs/ARCHITECTURE.md`, and has grown beyond it by owner decisions.
+Decisions taken during implementation are recorded in `docs/decisions/`
+(ADR 0001–0027 at the time of writing; the index in
+`docs/decisions/README.md` is the reference for later ones). End-user
+documentation is in `docs/USER_GUIDE.md`. Released versions: 1.0.0 to
+1.10.0 (tags `v*`); the items marked "after 1.10.0" are in `main` or the
+working tree and not released yet. Summary:
 
 - **Done and tested (Linux x86_64):** domain model and session state machine,
   Session Manager (one supervisor per session, bounded queues, explicit
@@ -23,66 +27,78 @@ Summary:
   RDP engine (FreeRDP 3 on a dedicated thread, NLA/TLS, certificate trust,
   frames, input), import/export, window/tab model with background sessions and
   multiple windows, GPUI interface.
-- **Added after V1 (ADR 0013, 0014):** opt-in RDP file copy-paste through the
-  clipboard (both directions; file lists on the system clipboard through the
-  new `platform` crate on Windows and macOS), saved workspaces (schema v2,
-  opened explicitly, connections started in order), tab reordering by drag
-  and drop.
+- **Connection types today:**
+  - RDP (FreeRDP 3): dynamic resolution (ADR 0011); graphics pipeline,
+    audio playback, text clipboard and file copy-paste per profile
+    (ADR 0012, 0013), on for new profiles and off for imported ones since
+    ADR 0017; remote mouse cursor (ADR 0019); RD Gateway per profile
+    (ADR 0024). Devices, drives, printers, smart cards, ports and the
+    microphone are never redirected.
+  - SSH: password, private key and SSH agent (ADR 0020), strict host keys.
+  - SFTP side panel of SSH terminals, and a two-pane file explorer as its
+    own `Files` session for SFTP and FTP (ADR 0021).
+  - FTP/FTPS (ADR 0022): FTPS by default, plain FTP behind a warning. FTP
+    is no longer out of the initial scope (§1.2) by owner decision.
+  - Local terminal (ADR 0025): default, detected or custom shell, WSL;
+    command execution allowed for this feature by owner decision.
 - **Product rename (ADR 0016):** Remote Manager became Pearl Solutions Remote
   Client (binary `pearl-solutions-remote-client`, crates `pearl-*`); data
   directories, saved passwords and profile exports of the former name are
   migrated automatically.
-- **Release pipeline (ADR 0015):** a `v*` tag matching the `Cargo.toml`
-  version builds the Windows, Linux and macOS portable archives and creates
-  a draft GitHub release with SHA-256 sums; publishing stays a manual step.
-  Not exercised yet (first run planned with the next feature).
-- **Later decisions (ADR 0017–0019):** RDP sharing options on for new
-  profiles, update check and one-click install from GitHub Releases, remote
-  mouse cursor.
-- **SSH agent (ADR 0020, phase 6):** SSH profiles can authenticate through
-  the local agent (Unix socket, Windows OpenSSH pipe, Pageant); the agent
-  signs, at most 5 keys are tried, and it is never forwarded. Tested against
-  an in-process agent; Pageant and the Windows pipe not yet tested on
-  Windows.
-- **File explorer (ADR 0021, phase 6 "gestion avancée SFTP"):** a two-pane
-  explorer in its own tab, as its own `Files` session (SFTP over SSH, or
-  FTP), with a bounded transfer queue, folder transfers with limits and no
-  overwrite. The SFTP side panel of SSH terminals is kept.
-- **FTP/FTPS (ADR 0022):** FTP is no longer out of the initial scope (§1.2)
-  by owner decision: a new `ftp-engine` crate, FTPS (explicit TLS) by
-  default with certificate trust decisions, plain FTP only behind a
-  warning, passive mode only. Storage schema 3 adds the `ftp` protocol.
-  Tested against an in-process test server only.
-- **Local terminal (ADR 0025):** a local shell or chosen program in a tab
-  (new `local-engine` crate on `alacritty_terminal::tty`), quick or saved;
-  command execution allowed for this feature by owner decision. Storage
-  schema 4 adds the `local` protocol. Tested on macOS; Windows and WSL not
-  yet run.
-- **Session lifetime and workspaces (1.9.0):** supervised RDP attempts keep
-  their slot through native thread exit, including after an async stop
-  timeout (ADR 0003). A saved workspace checks global capacity before
-  opening a subset and orders new and reused tabs together (ADR 0014).
+- **Organisation:** saved workspaces (ADR 0014, schema v2) with ordered
+  opening and a capacity check before a partial opening (1.9.0); groups
+  with a server picker to connect a whole group; cross-window session
+  dashboard and in-app alerts with manual retry (no automatic
+  reconnection, ADR 0008); recent connections and a `Ctrl+K` launcher;
+  favorites, colors and notes kept on this device (ADR 0027, schema v5);
+  bulk editing in one transaction (ADR 0027).
+- **Import/export:** archive encrypted with a password (ADR 0023; saved
+  passwords only when ticked); bounded preview and insert-only import of
+  `.rdp` and CSV files (ADR 0026).
+- **Terminal and tabs after 1.10.0:** right-click menu, word and line
+  selection, scrollback search, confirmation of multi-line pastes,
+  `http`/`https` links (text and OSC 8), `Cmd` shortcuts on macOS, a second
+  session to the same connection, tab shortcuts (close, go to tab,
+  reconnect), shell picker on the local terminal button, and a true full
+  screen for remote desktops.
+- **Updates (ADR 0018):** check of GitHub Releases at startup (can be
+  turned off) and from **About**; one-click install after a SHA-256 check;
+  since 1.8.0 the update card shows the notes of every skipped version,
+  generated from Conventional Commits (`scripts/release-notes.sh`).
+  `SHA256SUMS.txt` is not signed yet.
+- **Packages and release pipeline (ADR 0015):** every `v*` tag since
+  v1.0.0 has built portable archives for Windows x64 (FreeRDP DLLs
+  included), macOS on Apple Silicon (Homebrew FreeRDP needed) and Linux
+  x86_64 (distribution FreeRDP 3) and drafted a GitHub release; the
+  maintainer publishes by hand. No installer, code signing or
+  notarization (§12).
+- **ARM64 (after 1.10.0, unverified):** the `Package` workflow also builds
+  Windows aarch64 and Linux aarch64 archives on native ARM runners, and the
+  updater picks the archive of the running architecture. These jobs have
+  not run on GitHub yet and no archive has been tried on a device
+  (`docs/BUILDING.md`, "ARM64 builds"). §2 planned ARM64 only after the
+  first stable versions.
+- **Languages (in progress):** 1.10.0 is English only. English, French,
+  Spanish and German are being added: the interface follows the system
+  language, and a Language setting in the application overrides it.
+  Not released and not verified yet.
+- **Session lifetime:** supervised RDP attempts keep their slot through
+  native thread exit, including after an async stop timeout (ADR 0003).
   See `docs/BUILDING.md` for the opt-in frame and native RDP soak tests.
-- **Session and profile management (1.10.0)** includes a cross-window
-  dashboard, local alerts with manual retry and a group picker using the
-  saved workspace queue. Bulk import previews RDP and CSV files before
-  inserting new profiles (ADR 0026). Schema 5 adds local favorites, colors
-  and notes. Bulk editing updates only the selected settings in a single
-  transaction (ADR 0027).
 - **Phase gates:** session survival across tab switch/move/detach/window close
   is covered by `application::workspace` tests; SSH integration tests run
   against an in-process server; RDP end-to-end tests run against a local
   FreeRDP shadow server (`scripts/rdp-shadow-test.sh`).
 - **Not done / not verified:** systematic tests on real Windows servers (the
-  owner reports RDP connection and text clipboard working), Windows packaging
-  (debug build verified, see `README.md`), installers and signing (§12), RDP
-  device redirections (audio playback, GFX and file copy-paste exist since
-  ADR 0012/0013, on for new profiles since ADR 0017, not yet verified on a
-  real server), RD Gateway against a real gateway (implemented in
-  ADR 0024), jump hosts
-  and tunnels (phase 6), FTP/FTPS against real servers, RDP process isolation (ADR 0003), performance
-  benchmarks on reference machines (§7.3), on-screen rendering on a physical
-  Linux display.
+  owner reports RDP connection and text clipboard working); GFX, audio, file
+  copy-paste, the remote cursor and dynamic resolution against a real
+  server; RD Gateway against a real gateway; FTP/FTPS against real servers;
+  Pageant and the Windows OpenSSH agent pipe; local terminals on Windows
+  (ConPTY) and WSL; on-screen rendering on a physical Linux display; ARM64
+  builds; Intel Macs; installers, signing and notarization (§12); signed
+  update checksums; RDP process isolation (ADR 0003, still open); jump
+  hosts and tunnels (phase 6); performance benchmarks on reference
+  machines (§7.3; only the frame and shadow soak measurements exist).
 
 ---
 
@@ -131,6 +147,11 @@ Ces éléments pourront être étudiés après stabilisation du socle.
 - **macOS :** cible ultérieure, après validation du backend GPUI, de FreeRDP et du packaging natif.
 
 La prise en charge ARM64 sera évaluée après les premières versions stables.
+
+> Note (2026-12-20): macOS on Apple Silicon ships with every release since
+> 1.0.0, next to Windows x64 and Linux x86_64 (portable archives, ADR 0010
+> note, ADR 0015). Windows aarch64 and Linux aarch64 archives were added to
+> the release workflow after 1.10.0 and are not verified yet.
 
 ### Protocoles
 
@@ -399,6 +420,12 @@ pearl-solutions-remote-client/
 └── .github/
     └── workflows/
 ```
+
+> Note (2026-12-20): the implemented workspace has no `telemetry` crate
+> (no telemetry is sent) and adds `ftp-engine` (ADR 0022), `local-engine`
+> (ADR 0025) and `updater` (ADR 0018); `platform` holds clipboard file
+> lists and the Windows remote cursor (ADR 0013, 0019). The current list is
+> in `README.md` ("Repository layout") and `docs/ARCHITECTURE.md`.
 
 Les crates peuvent être fusionnés si le découpage devient artificiel. Garder les frontières de sécurité et de responsabilité, pas une multiplication inutile de petits packages.
 
