@@ -297,3 +297,76 @@ fn gateway_certificate_prompt_names_the_gateway_and_remembers_its_endpoint(cx: &
     );
     h.shutdown();
 }
+
+#[gpui::test]
+fn escape_cancels_the_dialog_in_front(cx: &mut TestAppContext) {
+    use protocol_api::{TlsCertificate, TlsCertificateProblem, TrustOutcome};
+
+    let (h, cx) = Harness::new(cx, "escape");
+    cx.simulate_resize(size(px(1200.0), px(800.0)));
+    let no_dialog = |cx: &mut VisualTestContext| h.root.read_with(cx, |r, _| r.dialog.is_none());
+
+    // The terminal behind the dialog has the keyboard.
+    let id = file_explorer::open_session(&h, cx, domain::ProfileId::new(), Protocol::Ssh, None);
+    h.root.update(cx, |r, cx| r.request_close(id, cx));
+    cx.run_until_parked();
+    assert!(!no_dialog(cx));
+    cx.simulate_keystrokes("shift-escape");
+    assert!(!no_dialog(cx), "only Escape alone");
+    cx.simulate_keystrokes("escape");
+    assert!(no_dialog(cx));
+    assert!(h.sessions_alive(&[id]), "Escape cancels, it does not close");
+    // Without a dialog, Escape is left to the session.
+    assert!(!h.root.update(cx, |r, cx| r.cancel_dialog(cx)));
+
+    // From a field of the dialog.
+    let profile = h.add_closed_profile(cx, "Closed", "");
+    h.root.update(cx, |r, cx| r.connect(profile, cx));
+    wait_until(cx, "credentials dialog", |cx| !no_dialog(cx));
+    cx.simulate_input("typed");
+    cx.simulate_keystrokes("escape");
+    assert!(no_dialog(cx));
+    assert_eq!(h.state.read_with(cx, |s, _| s.sessions.len()), 1);
+
+    // The dialog closes before the search behind it is cleared.
+    focus_search(&h.root, cx);
+    cx.simulate_input("clo");
+    h.root.update(cx, |r, cx| {
+        r.dialog = Some(Dialog::About { copied: false });
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let search =
+        |cx: &mut VisualTestContext| h.root.read_with(cx, |r, cx| r.search.read(cx).text().to_string());
+    cx.simulate_keystrokes("escape");
+    assert!(no_dialog(cx));
+    assert_eq!(search(cx), "clo");
+    cx.simulate_keystrokes("escape");
+    assert_eq!(search(cx), "");
+
+    // A trust prompt is refused, never accepted, and hides the dialog.
+    h.root.update(cx, |r, _| r.dialog = Some(Dialog::Quit));
+    let task = h
+        .runtime
+        .spawn(h.services.trust_verifier().verify_tls_certificate(
+            SessionId::new(),
+            TlsCertificate {
+                host: "ftp.example.test".into(),
+                port: 21,
+                protocol: Protocol::Ftp,
+                common_name: "ftp.example.test".into(),
+                subject: "CN=ftp.example.test".into(),
+                issuer: "CN=Example Test CA".into(),
+                fingerprint: "SHA256:aa".into(),
+                problem: TlsCertificateProblem::UnknownIssuer,
+                name_mismatch: false,
+            },
+        ));
+    wait_until(cx, "certificate prompt", |cx| {
+        h.state.read_with(cx, |s, _| !s.prompts.is_empty())
+    });
+    cx.simulate_keystrokes("escape");
+    assert_ne!(h.runtime.block_on(task).expect("join"), TrustOutcome::Trusted);
+    assert!(!no_dialog(cx), "one Escape closes one dialog");
+    h.shutdown();
+}

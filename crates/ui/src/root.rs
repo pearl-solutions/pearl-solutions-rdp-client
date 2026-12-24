@@ -24,7 +24,7 @@ mod transfer;
 mod window;
 mod workspaces;
 
-use application::{AppError, ConnectCredentials, CredentialNeed, Services, WindowId};
+use application::{AppError, ConnectCredentials, CredentialNeed, Services, TrustDecision, WindowId};
 use std::collections::VecDeque;
 
 use domain::{
@@ -32,8 +32,8 @@ use domain::{
     SessionKind, SessionStatus,
 };
 use gpui::{
-    AnyElement, App, AppContext, Context, Entity, FocusHandle, Focusable, FontWeight, Pixels, Point,
-    SharedString, Subscription, WeakEntity, Window, div, prelude::*, px,
+    AnyElement, App, AppContext, Context, Entity, FocusHandle, Focusable, FontWeight, KeyDownEvent, Pixels,
+    Point, SharedString, Subscription, WeakEntity, Window, div, prelude::*, px,
 };
 use storage::KnownHost;
 
@@ -710,6 +710,28 @@ impl RootView {
         self.dialog.is_some() || self.editor.is_some() || !self.state.read(cx).prompts.is_empty()
     }
 
+    /// Escape: does what the Reject button of the trust prompt, or the
+    /// Cancel, Close or Later button of the dialog, does. `false` when there
+    /// is neither: the keystroke then goes on to the focused element.
+    pub(crate) fn cancel_dialog(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.state.read(cx).prompts.is_empty() {
+            self.state
+                .update(cx, |s, cx| s.answer_prompt(TrustDecision::Reject, cx));
+            return true;
+        }
+        match &self.dialog {
+            None => return false,
+            Some(Dialog::Credentials { .. }) => self.close_credentials(cx),
+            Some(Dialog::WorkspaceCapacity { .. }) => {
+                self.dialog = None;
+                self.advance_connect_queue(cx);
+            }
+            Some(_) => self.dialog = None,
+        }
+        cx.notify();
+        true
+    }
+
     /// Ctrl+K: shows the sidebar and puts the cursor in the search field,
     /// unless a dialog, the connection form or a trust prompt is open.
     pub(crate) fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1018,6 +1040,14 @@ impl Render for RootView {
             .text_color(theme::text())
             .key_context(shortcuts::ROOT_CONTEXT)
             .track_focus(&self.focus_handle)
+            // Before the focused element: a session behind the dialog may
+            // still have the keyboard.
+            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                let key = &event.keystroke;
+                if key.key == "escape" && !key.modifiers.modified() && this.cancel_dialog(cx) {
+                    cx.stop_propagation();
+                }
+            }))
             .on_action(cx.listener(|this, _: &NextTab, _, cx| this.cycle_tab(true, cx)))
             .on_action(cx.listener(|this, _: &PreviousTab, _, cx| this.cycle_tab(false, cx)))
             // Neither the sidebar nor its search field is drawn over a

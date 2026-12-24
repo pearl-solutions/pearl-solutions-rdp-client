@@ -525,6 +525,7 @@ On macOS, `Ctrl` is the Control key and `Alt` is Option.
 | New local terminal | `Ctrl+Alt+T` | `Ctrl+Alt+T` |
 | Search the connections (outside a session) | `Ctrl+K` | `Ctrl+K` |
 | In the search: pick, open, clear | `↓` `↑`, `Enter`, `Esc` | `↓` `↑`, `Enter`, `Esc` |
+| In a dialog: cancel or close (a trust prompt is refused) | `Esc` | `Esc` |
 | Connection form: next / previous field, save, close | `Tab` / `Shift+Tab`, `Enter`, `Esc` | `Tab` / `Shift+Tab`, `Enter`, `Esc` |
 
 "Outside a session" shortcuts are left to the focused terminal or remote

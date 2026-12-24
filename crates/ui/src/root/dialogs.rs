@@ -446,9 +446,7 @@ impl RootView {
                                 button("workspace-limit-cancel", t("Cancel"), false)
                                     .debug_selector(|| "workspace-limit-cancel".into())
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        this.dialog = None;
-                                        this.advance_connect_queue(cx);
-                                        cx.notify();
+                                        this.cancel_dialog(cx);
                                     })),
                             ),
                     );

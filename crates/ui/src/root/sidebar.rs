@@ -314,7 +314,12 @@ impl RootView {
     fn render_search(&self, query_active: bool, cx: &mut Context<Self>) -> AnyElement {
         div()
             .key_context(SEARCH_CONTEXT)
-            .on_action(cx.listener(|this, _: &ClearSearch, _, cx| this.clear_search(cx)))
+            .on_action(cx.listener(|this, _: &ClearSearch, _, cx| {
+                // A dialog in front of the search field closes first.
+                if !this.cancel_dialog(cx) {
+                    this.clear_search(cx);
+                }
+            }))
             .on_action(cx.listener(|this, _: &SelectNext, _, cx| this.move_launcher(true, cx)))
             .on_action(cx.listener(|this, _: &SelectPrevious, _, cx| this.move_launcher(false, cx)))
             .flex()
