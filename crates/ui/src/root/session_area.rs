@@ -1,13 +1,13 @@
 //! Session area: status banner of a disconnected session, the session
 //! actions menu and the welcome placeholder.
 
-use domain::{Protocol, SessionId, SessionStatus};
+use domain::{Protocol, SessionId, SessionKind, SessionStatus};
 use gpui::{AnyElement, Context, FontWeight, Window, anchored, deferred, div, prelude::*, px};
 
 use super::shortcuts::{CLOSE_TAB_LABEL, RECONNECT_TAB_LABEL};
 use super::{MENU_WIDTH, RootView, credentials, menu_item, menu_separator, status_dot};
 use crate::brand;
-use crate::i18n::{failure_text, status_display, t, tf};
+use crate::i18n::{failure_text, status_display, status_name, t, tf};
 use crate::state::{ReconnectAction, SessionView};
 use crate::terminal_view::{Shortcut, menu_label};
 use crate::theme;
@@ -69,6 +69,64 @@ impl RootView {
                         .debug_selector(|| "banner-close".into())
                         .tooltip(tooltip(tf("Close ({keys})", &[("keys", &CLOSE_TAB_LABEL)])))
                         .on_click(cx.listener(move |this, _, _, cx| this.request_close(id, cx))),
+                )
+                .into_any_element(),
+        )
+    }
+
+    /// What a session that is not connected yet is doing, over its still
+    /// empty view. It floats: a row of the layout would resize the session
+    /// once connected. The file explorer shows it in its server pane, and a
+    /// local terminal starts at once.
+    pub(super) fn render_connecting(&self, id: SessionId, cx: &Context<Self>) -> Option<AnyElement> {
+        let info = self.state.read(cx).session(id)?;
+        let snapshot = &info.snapshot;
+        let status = match &snapshot.status {
+            // The engine is being prepared: it may wait for the keychain.
+            SessionStatus::Created => &SessionStatus::Connecting,
+            status => status,
+        };
+        if !status.is_active()
+            || *status == SessionStatus::Connected
+            || snapshot.kind == SessionKind::Files
+            || snapshot.protocol == Protocol::Local
+        {
+            return None;
+        }
+        Some(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .p_4()
+                .child(
+                    div()
+                        .debug_selector(|| "session-connecting".into())
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .max_w_full()
+                        .px_4()
+                        .py_2()
+                        .rounded_lg()
+                        .bg(theme::panel())
+                        .border_1()
+                        .border_color(theme::border())
+                        .text_sm()
+                        .text_color(theme::text())
+                        .child(status_dot(status))
+                        .child(div().truncate().child(info.label()))
+                        .child(
+                            div()
+                                .flex_none()
+                                .text_color(theme::muted())
+                                .child(format!("{}…", status_name(status))),
+                        ),
                 )
                 .into_any_element(),
         )

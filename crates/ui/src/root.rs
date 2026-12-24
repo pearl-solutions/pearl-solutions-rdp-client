@@ -954,9 +954,11 @@ impl Render for RootView {
                 .child(
                     div()
                         .key_context(shortcuts::SESSION_CONTEXT)
+                        .relative()
                         .flex_1()
                         .overflow_hidden()
-                        .child(body),
+                        .child(body)
+                        .children(self.render_connecting(*id, cx)),
                 )
                 .into_any_element()
         } else {

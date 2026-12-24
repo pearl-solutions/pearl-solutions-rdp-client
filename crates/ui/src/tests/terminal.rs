@@ -256,3 +256,33 @@ fn a_resize_refused_by_the_session_is_sent_once_it_runs(cx: &mut TestAppContext)
     assert!(grid(cx).0 < before.0 && grid(cx).1 < before.1);
     h.shutdown();
 }
+
+#[gpui::test]
+fn a_session_shows_that_it_is_connecting(cx: &mut TestAppContext) {
+    let (h, cx) = Harness::new(cx, "connecting");
+    cx.simulate_resize(size(px(1200.0), px(800.0)));
+    let id = file_explorer::open_session(&h, cx, ProfileId::new(), Protocol::Ssh, None);
+    // Checked first: GPUI keeps debug bounds from earlier frames.
+    assert!(cx.debug_bounds("session-connecting").is_none(), "connected");
+    let size = terminal_view(&h, cx, id).read_with(cx, |v, _| v.laid_out_size());
+
+    let set = |cx: &mut VisualTestContext, status: SessionStatus| {
+        h.state.update(cx, |s, cx| {
+            let info = s.sessions.iter_mut().find(|i| i.snapshot.id == id).unwrap();
+            info.snapshot.status = status;
+            cx.notify();
+        });
+        cx.run_until_parked();
+    };
+    set(cx, SessionStatus::Disconnected);
+    assert!(cx.debug_bounds("session-connecting").is_none(), "disconnected");
+    // From the start, before the engine reports anything.
+    set(cx, SessionStatus::Created);
+    let shown = cx.debug_bounds("session-connecting").expect("shown");
+    let terminal = cx.debug_bounds("terminal-grid").expect("terminal");
+    assert!(shown.is_contained_within(&terminal), "{shown:?} {terminal:?}");
+    // It floats: the terminal keeps its size.
+    let after = terminal_view(&h, cx, id).read_with(cx, |v, _| v.laid_out_size());
+    assert_eq!(after, size);
+    h.shutdown();
+}
