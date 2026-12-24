@@ -208,9 +208,12 @@ machine or a malicious local administrator.
 
 - Remote names containing `/`, `\`, `:`, control characters, `.` or `..` are
   hidden and refused. Downloads never overwrite local files (numbered names,
-  `.part` + atomic rename). Uploads check that the remote name is free, then
-  use `CREATE|EXCLUDE`, and never overwrite. Dropped files are uploaded in
-  batches of at most 100; folders are skipped.
+  `.part` + atomic rename). Uploads check that the remote name is free, send
+  the data to a new `.pearl-upload-….part` file (`CREATE|EXCLUDE`), check the
+  name again and rename: they never overwrite, and a lost connection leaves
+  no truncated file under the real name. A server that refuses to rename
+  gets the file directly under its real name (`CREATE|EXCLUDE`). Dropped
+  files are uploaded in batches of at most 100; folders are skipped.
 - File management stays inside the current directory: new names are trimmed
   and validated (no `/`, `\`, `:`, control characters including NUL, `.`,
   `..`, at most 255 bytes) and paths are built from validated components.

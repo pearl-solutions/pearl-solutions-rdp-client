@@ -18,6 +18,8 @@ use tokio_util::sync::CancellationToken;
 const HOSTILE_DIR: &str = "/home/user";
 /// Directory where every change is refused with "permission denied".
 const READ_ONLY_DIR: &str = "/readonly";
+/// Directory where files can be created and removed, but not renamed.
+const NO_RENAME_DIR: &str = "/norename";
 
 #[derive(Clone)]
 enum Node {
@@ -321,7 +323,7 @@ impl russh_sftp::server::Handler for MemServer {
         if !fs.contains_key(&old) {
             return Err(StatusCode::NoSuchFile);
         }
-        if read_only(&old) || read_only(&new) {
+        if read_only(&old) || read_only(&new) || parent_of(&old) == NO_RENAME_DIR {
             return Err(StatusCode::PermissionDenied);
         }
         if fs.contains_key(&new) {
@@ -374,6 +376,7 @@ fn sample_fs() -> Fs {
         "/home/user/docs/readme.md".to_owned(),
         Node::File(b"# docs".to_vec()),
     );
+    fs.insert(NO_RENAME_DIR.to_owned(), Node::Dir);
     fs.insert(READ_ONLY_DIR.to_owned(), Node::Dir);
     fs.insert(format!("{READ_ONLY_DIR}/locked.txt"), Node::File(b"x".to_vec()));
     fs.insert(format!("{READ_ONLY_DIR}/sub"), Node::Dir);
@@ -556,6 +559,80 @@ async fn upload_creates_and_never_overwrites() {
         Some(Node::File(data)) => assert_eq!(data, &content),
         _ => panic!("uploaded file missing"),
     }
+}
+
+/// Temporary upload files left on the server.
+fn upload_parts(fs: &Fs) -> usize {
+    let fs = fs.lock().expect("lock");
+    fs.keys().filter(|path| path.ends_with(".part")).count()
+}
+
+#[tokio::test]
+async fn an_interrupted_upload_leaves_nothing_under_the_real_name() {
+    let fs = sample_fs();
+    let client = connect(Arc::clone(&fs)).await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let local = dir.path().join("report.txt");
+    std::fs::write(&local, vec![7u8; 200_000]).expect("write");
+    let cancel = CancellationToken::new();
+    let first_chunk = tokio::sync::Notify::new();
+    // Dropped mid-file: no clean-up request reaches the server, as when the
+    // connection is lost.
+    tokio::select! {
+        result = client.upload(&local, "/home/user/docs", &cancel, |_| first_chunk.notify_one()) => {
+            panic!("finished before the drop: {result:?}");
+        }
+        () = first_chunk.notified() => {}
+    }
+    assert!(node(&fs, "/home/user/docs/report.txt").is_none());
+
+    // What was left does not block the next attempt.
+    client
+        .upload(&local, "/home/user/docs", &cancel, |_| {})
+        .await
+        .expect("second attempt");
+    assert_eq!(
+        file_content(&fs, "/home/user/docs/report.txt"),
+        Some(vec![7u8; 200_000])
+    );
+}
+
+#[tokio::test]
+async fn upload_works_on_a_server_that_refuses_to_rename() {
+    let fs = sample_fs();
+    let client = connect(Arc::clone(&fs)).await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let local = dir.path().join("report.txt");
+    std::fs::write(&local, vec![7u8; 100_000]).expect("write");
+    let remote = client
+        .upload(&local, NO_RENAME_DIR, &CancellationToken::new(), |_| {})
+        .await
+        .expect("upload");
+    assert_eq!(file_content(&fs, &remote), Some(vec![7u8; 100_000]));
+    assert_eq!(upload_parts(&fs), 0);
+}
+
+#[tokio::test]
+async fn a_file_created_during_the_upload_is_kept() {
+    let fs = sample_fs();
+    let client = connect(Arc::clone(&fs)).await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let local = dir.path().join("report.txt");
+    std::fs::write(&local, vec![7u8; 100_000]).expect("write");
+    let result = client
+        .upload(&local, "/home/user/docs", &CancellationToken::new(), |_| {
+            fs.lock().expect("lock").insert(
+                "/home/user/docs/report.txt".to_owned(),
+                Node::File(b"someone else".to_vec()),
+            );
+        })
+        .await;
+    assert!(matches!(result, Err(SftpError::AlreadyExists)), "{result:?}");
+    assert_eq!(
+        file_content(&fs, "/home/user/docs/report.txt"),
+        Some(b"someone else".to_vec())
+    );
+    assert_eq!(upload_parts(&fs), 0);
 }
 
 #[tokio::test]

@@ -13,7 +13,10 @@
 //!   claimed name when complete ([`PartFile`]); existing local files are
 //!   never overwritten. A failed, cancelled or dropped download leaves no
 //!   file behind.
-//! * Uploads never overwrite an existing remote file.
+//! * Uploads never overwrite an existing remote file. They are sent under a
+//!   temporary name (`.pearl-upload-….part`) and renamed when complete: a
+//!   connection lost on the way never leaves a truncated file under the
+//!   real name.
 //! * File management (create folder, rename, delete) works on single
 //!   path components inside one directory: names entered by the user are
 //!   validated with [`validate_new_name`], existing names with
@@ -37,7 +40,7 @@ use protocol_api::{BoxFuture, ByteStream};
 use russh_sftp::client::SftpSession;
 use russh_sftp::client::error::Error as SftpClientError;
 use russh_sftp::protocol::{FileType, OpenFlags, StatusCode};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use tokio_util::sync::CancellationToken;
 
 // The neutral types and rules live in `protocol_api::files` (ADR 0021) so
@@ -198,6 +201,10 @@ impl SftpClient {
 
     /// Uploads a local file into `remote_dir`, keeping its name. Refuses to
     /// overwrite an existing remote file. Returns the remote path.
+    ///
+    /// The data goes to a temporary name first, renamed once complete. On a
+    /// server that refuses to rename, the file is sent again under its real
+    /// name.
     pub async fn upload(
         &self,
         local: &Path,
@@ -206,23 +213,55 @@ impl SftpClient {
         mut progress: impl FnMut(Progress) + Send,
     ) -> Result<String, SftpError> {
         let (_, remote, mut local_file, size) = open_upload_source(local, remote_dir).await?;
-        let total = Some(size);
-        // Checked first so that a server ignoring EXCLUDE cannot make us
-        // write into (and, on failure, delete) an existing file.
         if self.exists(&remote).await? {
             return Err(SftpError::AlreadyExists);
         }
+        let part = format!(".pearl-upload-{}.part", uuid::Uuid::new_v4().simple());
+        let part = join_remote(remote_dir, &part)?;
+        self.send_file(&mut local_file, size, &part, cancel, &mut progress)
+            .await?;
+        // Checked again: some servers replace the target of a rename.
+        let renamed = match self.exists(&remote).await {
+            Ok(true) => Err(SftpError::AlreadyExists),
+            Ok(false) => match self.session.rename(part.as_str(), remote.as_str()).await {
+                Ok(()) => return Ok(remote),
+                Err(err) => Err(self.explain_failure(map_err(err), &remote).await),
+            },
+            Err(err) => Err(err),
+        };
+        let _ = self.session.remove_file(part.as_str()).await;
+        match renamed {
+            Err(SftpError::PermissionDenied | SftpError::Protocol(_)) => {
+                local_file.rewind().await.map_err(|e| local_err(&e))?;
+                self.send_file(&mut local_file, size, &remote, cancel, &mut progress)
+                    .await?;
+                Ok(remote)
+            }
+            other => other,
+        }
+    }
+
+    /// Sends `local_file` to the new remote file `path`, removed again when
+    /// the transfer fails. The caller checked that `path` is free, so that a
+    /// server ignoring EXCLUDE cannot make us write into (and, on failure,
+    /// delete) an existing file.
+    async fn send_file(
+        &self,
+        local_file: &mut tokio::fs::File,
+        size: u64,
+        path: &str,
+        cancel: &CancellationToken,
+        progress: &mut (impl FnMut(Progress) + Send),
+    ) -> Result<(), SftpError> {
+        let total = Some(size);
         // EXCLUDE makes the server fail if the file already exists.
         let opened = self
             .session
-            .open_with_flags(
-                remote.as_str(),
-                OpenFlags::CREATE | OpenFlags::EXCLUDE | OpenFlags::WRITE,
-            )
+            .open_with_flags(path, OpenFlags::CREATE | OpenFlags::EXCLUDE | OpenFlags::WRITE)
             .await;
         let mut remote_file = match opened {
             Ok(file) => file,
-            Err(err) => return Err(self.explain_failure(map_err(err), &remote).await),
+            Err(err) => return Err(self.explain_failure(map_err(err), path).await),
         };
         let result = async {
             let mut buf = vec![0u8; CHUNK_SIZE];
@@ -249,14 +288,11 @@ impl SftpClient {
             Ok(())
         }
         .await;
-        match result {
-            Ok(()) => Ok(remote),
-            Err(err) => {
-                let _ = remote_file.shutdown().await;
-                let _ = self.session.remove_file(remote.as_str()).await;
-                Err(err)
-            }
+        if result.is_err() {
+            let _ = remote_file.shutdown().await;
+            let _ = self.session.remove_file(path).await;
         }
+        result
     }
 
     /// Uploads several local files into `remote_dir`, one after the other.

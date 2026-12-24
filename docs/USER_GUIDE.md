@@ -295,6 +295,9 @@ not close it, and the other way round.
   transfers per session; the last 50 results are kept.
 - Existing files are never overwritten: downloads get a numbered name, and
   an upload to a name that exists fails for that file.
+- An SFTP upload appears under its real name once it is complete. If the
+  connection drops, a `.pearl-upload-….part` file may stay on the server:
+  you can delete it.
 - **New folder** works on both panes; **Rename** and **Delete** act on the
   server only (Delete asks first and removes files and empty folders only).
 - Folders are transferred with limits (32 levels, 10,000 entries);

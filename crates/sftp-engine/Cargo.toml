@@ -16,6 +16,7 @@ russh-sftp.workspace = true
 tokio = { workspace = true, features = ["fs"] }
 tokio-util.workspace = true
 thiserror.workspace = true
+uuid.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
