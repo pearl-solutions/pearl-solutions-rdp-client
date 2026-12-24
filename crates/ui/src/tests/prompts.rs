@@ -370,3 +370,22 @@ fn escape_cancels_the_dialog_in_front(cx: &mut TestAppContext) {
     assert!(!no_dialog(cx), "one Escape closes one dialog");
     h.shutdown();
 }
+
+#[gpui::test]
+fn unreadable_connections_are_reported_once(cx: &mut TestAppContext) {
+    let (h, cx) = Harness::new(cx, "unreadable");
+    let notices = h.state.update(cx, |s, cx| {
+        s.report_unreadable_profiles(0, cx);
+        assert!(s.notices.is_empty());
+        s.report_unreadable_profiles(2, cx);
+        s.catalog.unreadable_profiles = 2;
+        s.report_unreadable_profiles(2, cx);
+        s.notices.iter().map(|n| n.text.clone()).collect::<Vec<_>>()
+    });
+    assert_eq!(notices.len(), 1);
+    assert!(
+        notices[0].starts_with("2 saved connections cannot be read"),
+        "{notices:?}"
+    );
+    h.shutdown();
+}

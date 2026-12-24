@@ -22,7 +22,7 @@ use protocol_api::SessionSurface;
 use session_manager::SessionEvent;
 
 use crate::file_explorer::FileExplorer;
-use crate::i18n::{t, tf};
+use crate::i18n::{t, tf, tn};
 use crate::rdp_view::RdpView;
 use crate::root::BuildInfo;
 use crate::terminal_view::{PasteRefused, TerminalView};
@@ -513,6 +513,7 @@ impl AppState {
                     state
                         .collapsed_groups
                         .retain(|g| g.is_none_or(|id| catalog.groups.iter().any(|x| x.id == id)));
+                    state.report_unreadable_profiles(catalog.unreadable_profiles, cx);
                     state.catalog = catalog;
                     if state.collapsed_groups.len() != before {
                         state.collapsed_groups_changed(cx);
@@ -525,6 +526,20 @@ impl AppState {
                 ),
             },
         );
+    }
+
+    /// Tells the user about stored profiles that cannot be read: once, not
+    /// at every reload.
+    pub(crate) fn report_unreadable_profiles(&mut self, count: usize, cx: &mut Context<Self>) {
+        if count > self.catalog.unreadable_profiles {
+            let text = tn(
+                "{count} saved connection cannot be read and is not shown. It was not deleted. A newer version of the application may have saved it.",
+                "{count} saved connections cannot be read and are not shown. They were not deleted. A newer version of the application may have saved them.",
+                count,
+                &[],
+            );
+            self.notify_user(NoticeLevel::Error, text, cx);
+        }
     }
 
     /// Session info.

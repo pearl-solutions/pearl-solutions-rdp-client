@@ -2324,6 +2324,12 @@ msgid "Local"
 msgstr "Lokal"
 
 #: src/state.rs
+msgid "{count} saved connection cannot be read and is not shown. It was not deleted. A newer version of the application may have saved it."
+msgid_plural "{count} saved connections cannot be read and are not shown. They were not deleted. A newer version of the application may have saved them."
+msgstr[0] "{count} gespeicherte Verbindung ist nicht lesbar und wird nicht angezeigt. Sie wurde nicht gelöscht. Möglicherweise wurde sie von einer neueren Version der Anwendung gespeichert."
+msgstr[1] "{count} gespeicherte Verbindungen sind nicht lesbar und werden nicht angezeigt. Sie wurden nicht gelöscht. Möglicherweise wurden sie von einer neueren Version der Anwendung gespeichert."
+
+#: src/state.rs
 msgid "Could not load profiles: {err}"
 msgstr "Profile konnten nicht geladen werden: {err}"
 

@@ -201,6 +201,15 @@ impl Store {
         Ok(profiles)
     }
 
+    /// Number of stored profiles, including the invalid ones that
+    /// [`Store::list_profiles`] leaves out.
+    pub fn count_profiles(&self) -> Result<usize> {
+        let count: i64 = self
+            .conn
+            .query_row("SELECT COUNT(*) FROM connection_profiles", [], |row| row.get(0))?;
+        Ok(usize::try_from(count).unwrap_or(0))
+    }
+
     /// One profile.
     pub fn get_profile(&self, id: ProfileId) -> Result<Option<ConnectionProfile>> {
         Self::read_profile(&self.conn, id)

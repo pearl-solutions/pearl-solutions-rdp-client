@@ -195,6 +195,7 @@ fn corrupted_rows_are_skipped() {
     let profiles = store.list_profiles().expect("list");
     assert_eq!(profiles.len(), 1);
     assert_eq!(profiles[0].name, "good");
+    assert_eq!(store.count_profiles().expect("count"), 6);
 }
 
 #[test]

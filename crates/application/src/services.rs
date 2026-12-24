@@ -183,6 +183,8 @@ pub enum SecretUpdate {
 pub struct Catalog {
     /// Profiles sorted by name.
     pub profiles: Vec<ConnectionProfile>,
+    /// Stored profiles left out of `profiles` because they are not valid.
+    pub unreadable_profiles: usize,
     /// Local annotations, absent for profiles with default settings.
     pub details: HashMap<ProfileId, domain::ProfileDetails>,
     /// Groups sorted by name.
@@ -557,8 +559,10 @@ impl Services {
     /// Loads profiles, groups and saved workspaces.
     pub async fn load(&self) -> Result<Catalog, AppError> {
         self.blocking(|store| {
+            let profiles = store.list_profiles()?;
             Ok(Catalog {
-                profiles: store.list_profiles()?,
+                unreadable_profiles: store.count_profiles()?.saturating_sub(profiles.len()),
+                profiles,
                 details: store.list_profile_details()?,
                 groups: store.list_groups()?,
                 workspaces: store.list_workspaces()?,
