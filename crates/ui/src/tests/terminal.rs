@@ -224,3 +224,35 @@ fn terminal_menu_selection_and_search(cx: &mut TestAppContext) {
     assert!(h.sessions_alive(&[id]));
     h.shutdown();
 }
+
+#[gpui::test]
+fn a_resize_refused_by_the_session_is_sent_once_it_runs(cx: &mut TestAppContext) {
+    let (h, cx) = Harness::new(cx, "terminal-resize");
+    cx.simulate_resize(size(px(1200.0), px(800.0)));
+    let id = file_explorer::open_session(&h, cx, ProfileId::new(), Protocol::Ssh, None);
+    let terminal = terminal_view(&h, cx, id);
+    let grid = |cx: &mut VisualTestContext| terminal.read_with(cx, |v, _| v.grid_size());
+    let laid_out = |cx: &mut VisualTestContext| terminal.read_with(cx, |v, _| v.laid_out_size());
+    wait_until(cx, "the first size", |cx| grid(cx) == laid_out(cx));
+    let before = grid(cx);
+
+    h.services.sessions().disconnect(id).expect("disconnect");
+    wait_status(&h, cx, id, &SessionStatus::Disconnected);
+    // Drawn like a session whose engine has not started yet. Without this,
+    // the "Disconnected" banner goes away on reconnection, which changes the
+    // size once more and hides a lost one.
+    h.state.update(cx, |s, cx| {
+        let info = s.sessions.iter_mut().find(|i| i.snapshot.id == id).unwrap();
+        info.snapshot.status = SessionStatus::Created;
+        cx.notify();
+    });
+    cx.simulate_resize(size(px(900.0), px(500.0)));
+    cx.run_until_parked();
+    assert_eq!(grid(cx), before);
+
+    h.services.sessions().reconnect(id).expect("reconnect");
+    wait_status(&h, cx, id, &SessionStatus::Connected);
+    wait_until(cx, "the new size", |cx| grid(cx) == laid_out(cx));
+    assert!(grid(cx).0 < before.0 && grid(cx).1 < before.1);
+    h.shutdown();
+}

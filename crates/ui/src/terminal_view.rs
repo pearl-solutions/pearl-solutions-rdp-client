@@ -18,6 +18,7 @@ use gpui::{
     UnderlineStyle, Window, anchored, canvas, deferred, div, fill, font, point, prelude::*, px, size,
 };
 use protocol_api::{EngineCommand, RenderSignal, SharedTerminal};
+use session_manager::ManagerError;
 use terminal_engine::input::{
     Key, MAX_PASTE_BYTES, MAX_SSH_INPUT_BYTES, Modifiers, encode_key, encode_paste,
 };
@@ -213,6 +214,15 @@ struct Geometry {
     font_size: Pixels,
 }
 
+impl Geometry {
+    /// Columns and rows that fit.
+    fn cells(&self) -> (u16, u16) {
+        let cols = (self.size.width / self.cell_width).floor().max(1.0) as u16;
+        let rows = (self.size.height / self.line_height).floor().max(1.0) as u16;
+        clamp_size(cols, rows)
+    }
+}
+
 /// A paste was refused before queuing any of its contents.
 #[derive(Debug)]
 pub(crate) struct PasteRefused(pub &'static str);
@@ -247,6 +257,7 @@ pub struct TerminalView {
     services: Services,
     focus_handle: FocusHandle,
     geometry: Rc<Cell<Option<Geometry>>>,
+    /// Last size the session accepted.
     last_size: Rc<Cell<(u16, u16)>>,
     selecting: bool,
     sftp_available: bool,
@@ -300,7 +311,16 @@ impl TerminalView {
     /// Terminal size computed by the last layout, `(0, 0)` before.
     #[cfg(test)]
     pub fn laid_out_size(&self) -> (u16, u16) {
-        self.last_size.get()
+        self.geometry.get().map_or((0, 0), |g| g.cells())
+    }
+
+    /// Size of the terminal grid, changed by the engine.
+    #[cfg(test)]
+    pub fn grid_size(&self) -> (u16, u16) {
+        self.terminal
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .size()
     }
 
     /// Whether the SFTP panel is open.
@@ -890,7 +910,7 @@ impl Render for TerminalView {
         let services = self.services.clone();
         let session = self.session;
         let terminal_area = canvas(
-            move |bounds, _window, _cx| {
+            move |bounds, window, _cx| {
                 let geometry = Geometry {
                     origin: bounds.origin,
                     size: bounds.size,
@@ -899,15 +919,19 @@ impl Render for TerminalView {
                     font_size,
                 };
                 geometry_slot.set(Some(geometry));
-                let cols = (bounds.size.width / cell_width).floor().max(1.0) as u16;
-                let rows = (bounds.size.height / line_height).floor().max(1.0) as u16;
-                let (cols, rows) = clamp_size(cols, rows);
+                let (cols, rows) = geometry.cells();
                 if last_size.get() != (cols, rows) {
-                    last_size.set((cols, rows));
-                    // The engine resizes the grid and notifies the server.
-                    let _ = services
+                    // The engine resizes the grid and notifies the server. A
+                    // refused size is sent again by a later frame: the one
+                    // drawn when the session starts, or the next when busy.
+                    match services
                         .sessions()
-                        .send(session, EngineCommand::TerminalResize { cols, rows });
+                        .send(session, EngineCommand::TerminalResize { cols, rows })
+                    {
+                        Ok(()) => last_size.set((cols, rows)),
+                        Err(ManagerError::Busy) => window.request_animation_frame(),
+                        Err(_) => {}
+                    }
                 }
                 geometry
             },
