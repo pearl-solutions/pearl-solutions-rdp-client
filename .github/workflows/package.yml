@@ -14,7 +14,8 @@ name: Package
 #   replaces the files of the draft; a published release is never changed.
 # * On main (when Cargo.lock or this file changes, and weekly): build only,
 #   to fill the caches. GitHub lets a tag run read the caches of main but
-#   not those of another tag, so only main runs save caches.
+#   not those of another tag, so only main runs save caches. The version
+#   bump of a release is left out: the tag builds that same commit.
 #
 # See docs/BUILDING.md ("Publishing a release") and ADR 0015.
 
@@ -44,6 +45,8 @@ env:
 jobs:
   version:
     name: Release version
+    # Every other job needs this one: skipping it skips the whole run.
+    if: "github.ref_type == 'tag' || !startsWith(github.event.head_commit.message, 'chore: release ')"
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

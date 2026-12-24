@@ -27,6 +27,10 @@ release builds restore them. A release right after a `Cargo.lock` change
 may start before the `main` run has saved its caches: it then builds
 without them, as before.
 
+The `chore: release X.Y.Z` commit starts no build on `main` (the run is
+skipped): its tag builds the same commit. When a tag run gets no macOS
+runner, re-run its failed jobs.
+
 ## Version numbers
 
 The version lives in one place: `[workspace.package] version` in the root
