@@ -106,7 +106,7 @@ or cost decision from the owner first.
 - [x] **Log panics** to the log file with a panic hook. The session
       failure points to the log rather than quoting the message, which may
       hold internal details. Effort: low.
-- [ ] **Coalesce SSH `TitleChanged` and `Bell` events** like `OutputReady`,
+- [x] **Coalesce SSH `TitleChanged` and `Bell` events** like `OutputReady`,
       so a server spamming them cannot fill the shared UI queue. Effort: low.
 - [x] **Track RDP native threads after the stop timeout** and block
       reconnection until the thread has joined (ADR 0003).

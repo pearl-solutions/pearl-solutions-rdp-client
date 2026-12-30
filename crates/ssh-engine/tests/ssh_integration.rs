@@ -30,6 +30,8 @@ use tokio_util::sync::CancellationToken;
 const USER: &str = "tester";
 const PASSWORD: &str = "correct horse";
 const WAIT: Duration = Duration::from_secs(10);
+/// Titles and bells the server sends at once for the input "flood".
+const FLOOD: usize = 500;
 
 #[derive(Clone)]
 struct TestServer {
@@ -189,6 +191,12 @@ impl russh::server::Handler for TestServer {
             session.exit_status_request(channel, 0)?;
             session.eof(channel)?;
             session.close(channel)?;
+            return Ok(());
+        }
+        if data == b"flood" {
+            for i in 0..FLOOD {
+                session.data(channel, format!("\x1b]0;title {i}\x07\x07").into_bytes())?;
+            }
             return Ok(());
         }
         session.data(channel, data.to_vec())?;
@@ -578,6 +586,45 @@ async fn interactive_shell_echo_resize_and_remote_close() {
         .await
         .expect("engine stops")
         .expect("no panic");
+}
+
+#[tokio::test]
+async fn a_flood_of_titles_and_bells_is_coalesced() {
+    let server = start_server(random_key(), None).await;
+    let mut run = start_engine(
+        server.port,
+        password(PASSWORD),
+        Verifier::new(TrustOutcome::Trusted),
+    );
+    run.until_status(|s| *s == SessionStatus::Connected).await;
+    run.wait_for_text("welcome").await;
+    run.commands
+        .send(EngineCommand::TerminalInput(b"flood".to_vec()))
+        .await
+        .expect("send");
+
+    // The latest title and the bell still arrive.
+    let last = format!("title {}", FLOOD - 1);
+    let (mut titles, mut bells, mut done) = (0, 0, false);
+    tokio::time::timeout(WAIT, async {
+        while !done || bells == 0 {
+            match run.events.recv().await.expect("engine runs") {
+                EngineEvent::TitleChanged(title) => {
+                    titles += 1;
+                    done = title == last;
+                }
+                EngineEvent::Bell => bells += 1,
+                _ => {}
+            }
+        }
+    })
+    .await
+    .expect("last title in time");
+    assert!(
+        titles < FLOOD / 5 && bells < FLOOD / 5,
+        "{titles} titles, {bells} bells"
+    );
+    run.cancel.cancel();
 }
 
 #[tokio::test]

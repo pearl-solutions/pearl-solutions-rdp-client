@@ -45,6 +45,7 @@ use sftp_engine::SftpClient;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpStream;
 use tokio::sync::mpsc;
+use tokio::time::MissedTickBehavior;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
 
@@ -58,6 +59,9 @@ pub const MAX_KEY_FILE_BYTES: u64 = 64 * 1024;
 const WRITE_QUEUE_CAPACITY: usize = 256;
 /// Time allowed for the server to accept a subsystem (SFTP) request.
 const SUBSYSTEM_TIMEOUT: Duration = Duration::from_secs(15);
+/// Shortest time between two title or bell notices. A server may send them
+/// without limit, and all sessions share the queue of the interface.
+const NOTICE_INTERVAL: Duration = Duration::from_millis(100);
 /// Time allowed for a graceful SSH disconnect.
 const DISCONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -838,9 +842,23 @@ async fn interactive_loop(
         })
     };
 
+    // Latest title and bell not reported yet.
+    let mut title = None;
+    let mut bell = false;
+    let mut notices = tokio::time::interval(NOTICE_INTERVAL);
+    notices.set_missed_tick_behavior(MissedTickBehavior::Delay);
+
     let mut commands_open = true;
     let ended_by_remote = loop {
         tokio::select! {
+            _ = notices.tick(), if title.is_some() || bell => {
+                if let Some(title) = title.take() {
+                    let _ = ctx.events.send(EngineEvent::TitleChanged(title)).await;
+                }
+                if std::mem::take(&mut bell) {
+                    let _ = ctx.events.send(EngineEvent::Bell).await;
+                }
+            }
             command = ctx.commands.recv(), if commands_open => match command {
                 None => commands_open = false,
                 Some(EngineCommand::TerminalInput(bytes)) => {
@@ -879,12 +897,8 @@ async fn interactive_loop(
                     if !effects.responses.is_empty() {
                         let _ = write_tx.try_send(effects.responses);
                     }
-                    if let Some(title) = effects.title {
-                        let _ = ctx.events.send(EngineEvent::TitleChanged(title)).await;
-                    }
-                    if effects.bell {
-                        let _ = ctx.events.send(EngineEvent::Bell).await;
-                    }
+                    title = effects.title.or(title);
+                    bell |= effects.bell;
                     if signal.mark() {
                         let _ = ctx.events.send(EngineEvent::OutputReady).await;
                     }
