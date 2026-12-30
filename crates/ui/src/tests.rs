@@ -19,6 +19,7 @@ mod rdp;
 mod selection;
 mod tabs;
 mod terminal;
+mod text_input;
 
 use std::path::PathBuf;
 use std::sync::Arc;

@@ -331,16 +331,7 @@ impl TextInput {
     }
 
     fn offset_from_utf16(&self, offset: usize) -> usize {
-        let mut utf8_offset = 0;
-        let mut utf16_count = 0;
-        for ch in self.content.chars() {
-            if utf16_count >= offset {
-                break;
-            }
-            utf16_count += ch.len_utf16();
-            utf8_offset += ch.len_utf8();
-        }
-        utf8_offset
+        utf8_offset(&self.content, offset)
     }
 
     fn offset_to_utf16(&self, offset: usize) -> usize {
@@ -385,6 +376,24 @@ impl TextInput {
         let end = range.end.clamp(start, len);
         start..end
     }
+}
+
+/// Byte offset in `text` of a UTF-16 offset, always between two characters.
+fn utf8_offset(text: &str, utf16_offset: usize) -> usize {
+    let mut utf8_offset = 0;
+    let mut utf16_count = 0;
+    for ch in text.chars() {
+        if utf16_count >= utf16_offset {
+            break;
+        }
+        utf16_count += ch.len_utf16();
+        utf8_offset += ch.len_utf8();
+    }
+    utf8_offset
+}
+
+fn without_controls(text: &str) -> String {
+    text.chars().filter(|c| !c.is_control()).collect()
 }
 
 impl EntityInputHandler for TextInput {
@@ -436,7 +445,7 @@ impl EntityInputHandler for TextInput {
             .or(self.marked_range.clone())
             .unwrap_or(self.selected_range.clone());
         let range = self.clamp_range(range);
-        let new_text: String = new_text.chars().filter(|c| !c.is_control()).collect();
+        let new_text = without_controls(new_text);
         if self.content.len() - range.len() + new_text.len() > self.max_len {
             return;
         }
@@ -461,16 +470,18 @@ impl EntityInputHandler for TextInput {
             .or(self.marked_range.clone())
             .unwrap_or(self.selected_range.clone());
         let range = self.clamp_range(range);
+        let new_text = without_controls(new_text);
         if self.content.len() - range.len() + new_text.len() > self.max_len {
             return;
         }
         self.content =
-            (self.content[0..range.start].to_owned() + new_text + &self.content[range.end..]).into();
+            (self.content[0..range.start].to_owned() + &new_text + &self.content[range.end..]).into();
         self.marked_range = (!new_text.is_empty()).then(|| range.start..range.start + new_text.len());
+        // Relative to the new text, not to the whole content.
         self.selected_range = new_selected_range_utf16
-            .as_ref()
-            .map(|r| self.range_from_utf16(r))
-            .map(|new_range| new_range.start + range.start..new_range.end + range.start)
+            .map(|r| {
+                range.start + utf8_offset(&new_text, r.start)..range.start + utf8_offset(&new_text, r.end)
+            })
             .unwrap_or_else(|| range.start + new_text.len()..range.start + new_text.len());
         self.selected_range = self.clamp_range(self.selected_range.clone());
         cx.notify();

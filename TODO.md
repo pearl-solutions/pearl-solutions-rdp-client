@@ -137,7 +137,7 @@ or cost decision from the owner first.
 
 ### Code quality and docs
 
-- [ ] **Test `TextInput`** (password field: UTF-8/UTF-16 offsets, masking,
+- [x] **Test `TextInput`** (password field: UTF-8/UTF-16 offsets, masking,
       length limit) and filter control characters on the IME path too.
       Effort: low.
 - [x] **Update PLAN.md and stale ADRs**.
