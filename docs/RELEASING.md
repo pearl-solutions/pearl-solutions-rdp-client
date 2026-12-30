@@ -28,8 +28,13 @@ may start before the `main` run has saved its caches: it then builds
 without them, as before.
 
 The `chore: release X.Y.Z` commit starts no build on `main` (the run is
-skipped): its tag builds the same commit. When a tag run gets no macOS
-runner, re-run its failed jobs.
+skipped): its tag builds the same commit.
+
+GitHub often has no free macOS runner and gives up on the job after about
+15 minutes. The `Package retry` workflow then starts the missing jobs
+again, up to 5 times with 10 minutes in between; the draft release appears
+once macOS is built. A run with a job that failed for another reason is
+left alone. After the last retry, re-run the failed jobs by hand later.
 
 ## Version numbers
 
