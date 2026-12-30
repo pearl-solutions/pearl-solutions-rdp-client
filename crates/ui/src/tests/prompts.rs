@@ -298,6 +298,17 @@ fn gateway_certificate_prompt_names_the_gateway_and_remembers_its_endpoint(cx: &
     h.shutdown();
 }
 
+fn release_escape(cx: &mut VisualTestContext) {
+    cx.simulate_event(gpui::KeyUpEvent {
+        keystroke: gpui::Keystroke::parse("escape").expect("keystroke"),
+    });
+}
+
+fn press_escape(cx: &mut VisualTestContext) {
+    cx.simulate_keystrokes("escape");
+    release_escape(cx);
+}
+
 #[gpui::test]
 fn escape_cancels_the_dialog_in_front(cx: &mut TestAppContext) {
     use protocol_api::{TlsCertificate, TlsCertificateProblem, TrustOutcome};
@@ -313,7 +324,7 @@ fn escape_cancels_the_dialog_in_front(cx: &mut TestAppContext) {
     assert!(!no_dialog(cx));
     cx.simulate_keystrokes("shift-escape");
     assert!(!no_dialog(cx), "only Escape alone");
-    cx.simulate_keystrokes("escape");
+    press_escape(cx);
     assert!(no_dialog(cx));
     assert!(h.sessions_alive(&[id]), "Escape cancels, it does not close");
     // Without a dialog, Escape is left to the session.
@@ -324,7 +335,7 @@ fn escape_cancels_the_dialog_in_front(cx: &mut TestAppContext) {
     h.root.update(cx, |r, cx| r.connect(profile, cx));
     wait_until(cx, "credentials dialog", |cx| !no_dialog(cx));
     cx.simulate_input("typed");
-    cx.simulate_keystrokes("escape");
+    press_escape(cx);
     assert!(no_dialog(cx));
     assert_eq!(h.state.read_with(cx, |s, _| s.sessions.len()), 1);
 
@@ -338,36 +349,55 @@ fn escape_cancels_the_dialog_in_front(cx: &mut TestAppContext) {
     cx.run_until_parked();
     let search =
         |cx: &mut VisualTestContext| h.root.read_with(cx, |r, cx| r.search.read(cx).text().to_string());
-    cx.simulate_keystrokes("escape");
+    cx.simulate_keystrokes("escape escape");
+    release_escape(cx);
     assert!(no_dialog(cx));
-    assert_eq!(search(cx), "clo");
-    cx.simulate_keystrokes("escape");
+    assert_eq!(search(cx), "clo", "not cleared by a held key");
+    press_escape(cx);
     assert_eq!(search(cx), "");
 
     // A trust prompt is refused, never accepted, and hides the dialog.
     h.root.update(cx, |r, _| r.dialog = Some(Dialog::Quit));
-    let task = h
-        .runtime
-        .spawn(h.services.trust_verifier().verify_tls_certificate(
-            SessionId::new(),
-            TlsCertificate {
-                host: "ftp.example.test".into(),
-                port: 21,
-                protocol: Protocol::Ftp,
-                common_name: "ftp.example.test".into(),
-                subject: "CN=ftp.example.test".into(),
-                issuer: "CN=Example Test CA".into(),
-                fingerprint: "SHA256:aa".into(),
-                problem: TlsCertificateProblem::UnknownIssuer,
-                name_mismatch: false,
-            },
-        ));
-    wait_until(cx, "certificate prompt", |cx| {
-        h.state.read_with(cx, |s, _| !s.prompts.is_empty())
-    });
-    cx.simulate_keystrokes("escape");
-    assert_ne!(h.runtime.block_on(task).expect("join"), TrustOutcome::Trusted);
+    // Several wait: one press refuses one, however long the key is held.
+    let verify = |name: &str| {
+        h.runtime
+            .spawn(h.services.trust_verifier().verify_tls_certificate(
+                SessionId::new(),
+                TlsCertificate {
+                    host: name.into(),
+                    port: 21,
+                    protocol: Protocol::Ftp,
+                    common_name: name.into(),
+                    subject: format!("CN={name}"),
+                    issuer: "CN=Example Test CA".into(),
+                    fingerprint: "SHA256:aa".into(),
+                    problem: TlsCertificateProblem::UnknownIssuer,
+                    name_mismatch: false,
+                },
+            ))
+    };
+    let prompts = |cx: &mut VisualTestContext| h.state.read_with(cx, |s, _| s.prompts.len());
+    let first = verify("one.example.test");
+    wait_until(cx, "certificate prompt", |cx| prompts(cx) == 1);
+    let second = verify("two.example.test");
+    wait_until(cx, "second prompt", |cx| prompts(cx) == 2);
+    cx.simulate_keystrokes("escape escape escape");
+    assert_ne!(h.runtime.block_on(first).expect("join"), TrustOutcome::Trusted);
+    assert_eq!(prompts(cx), 1, "the second one was not answered");
+    release_escape(cx);
+    press_escape(cx);
+    assert_ne!(h.runtime.block_on(second).expect("join"), TrustOutcome::Trusted);
     assert!(!no_dialog(cx), "one Escape closes one dialog");
+    press_escape(cx);
+    assert!(no_dialog(cx));
+
+    // The release went to another window: the next press works again.
+    h.root.update(cx, |r, _| r.dialog = Some(Dialog::Quit));
+    cx.simulate_keystrokes("escape");
+    std::thread::sleep(Duration::from_millis(2100));
+    h.root.update(cx, |r, _| r.dialog = Some(Dialog::Quit));
+    cx.simulate_keystrokes("escape");
+    assert!(no_dialog(cx));
     h.shutdown();
 }
 

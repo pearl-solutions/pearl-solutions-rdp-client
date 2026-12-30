@@ -26,14 +26,15 @@ mod workspaces;
 
 use application::{AppError, ConnectCredentials, CredentialNeed, Services, TrustDecision, WindowId};
 use std::collections::VecDeque;
+use std::time::{Duration, Instant};
 
 use domain::{
     ConnectionProfile, GroupId, LocalShell, ProfileId, Protocol, SavedWorkspace, SavedWorkspaceId, SessionId,
     SessionKind, SessionStatus,
 };
 use gpui::{
-    AnyElement, App, AppContext, Context, Entity, FocusHandle, Focusable, FontWeight, KeyDownEvent, Pixels,
-    Point, SharedString, Subscription, WeakEntity, Window, div, prelude::*, px,
+    AnyElement, App, AppContext, Context, Entity, FocusHandle, Focusable, FontWeight, KeyDownEvent,
+    KeyUpEvent, Pixels, Point, SharedString, Subscription, WeakEntity, Window, div, prelude::*, px,
 };
 use storage::KnownHost;
 
@@ -211,6 +212,8 @@ pub struct RootView {
     focus_credentials: bool,
     /// The credentials dialog opened by itself, not on a click.
     credentials_unasked: bool,
+    /// When Escape last closed something or was repeated, while it is held.
+    escape_held: Option<Instant>,
     /// Ordered view moves and new connections of a saved workspace.
     pub(crate) connect_queue: VecDeque<workspaces::OpenStep>,
     /// A queued connection is being started.
@@ -307,6 +310,7 @@ impl RootView {
             focus_active: false,
             focus_credentials: false,
             credentials_unasked: false,
+            escape_held: None,
             connect_queue: VecDeque::new(),
             queue_busy: false,
             _subscriptions: vec![observe, observe_search, launch],
@@ -732,6 +736,20 @@ impl RootView {
         true
     }
 
+    /// Escape was pressed: [`Self::cancel_dialog`], once per press. The
+    /// repeats of a held key must not refuse the next trust prompts, nor
+    /// reach the session behind.
+    pub(crate) fn escape(&mut self, cx: &mut Context<Self>) -> bool {
+        // Another window may get the release of the key. The first repeat
+        // comes within two seconds with any system setting.
+        let held = self
+            .escape_held
+            .is_some_and(|at| at.elapsed() < Duration::from_secs(2));
+        let handled = held || self.cancel_dialog(cx);
+        self.escape_held = handled.then(Instant::now);
+        handled
+    }
+
     /// Ctrl+K: shows the sidebar and puts the cursor in the search field,
     /// unless a dialog, the connection form or a trust prompt is open.
     pub(crate) fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1044,8 +1062,13 @@ impl Render for RootView {
             // still have the keyboard.
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
                 let key = &event.keystroke;
-                if key.key == "escape" && !key.modifiers.modified() && this.cancel_dialog(cx) {
+                if key.key == "escape" && !key.modifiers.modified() && this.escape(cx) {
                     cx.stop_propagation();
+                }
+            }))
+            .capture_key_up(cx.listener(|this, event: &KeyUpEvent, _, _| {
+                if event.keystroke.key == "escape" {
+                    this.escape_held = None;
                 }
             }))
             .on_action(cx.listener(|this, _: &NextTab, _, cx| this.cycle_tab(true, cx)))

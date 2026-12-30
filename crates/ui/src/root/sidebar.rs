@@ -316,7 +316,7 @@ impl RootView {
             .key_context(SEARCH_CONTEXT)
             .on_action(cx.listener(|this, _: &ClearSearch, _, cx| {
                 // A dialog in front of the search field closes first.
-                if !this.cancel_dialog(cx) {
+                if !this.escape(cx) {
                     this.clear_search(cx);
                 }
             }))
