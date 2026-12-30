@@ -911,6 +911,10 @@ async fn interactive_loop(
             },
         }
     };
+    // The last title, often reset on logout, would stay on the tab.
+    if let Some(title) = title {
+        let _ = ctx.events.send(EngineEvent::TitleChanged(title)).await;
+    }
     drop(write_tx);
     writer_task.abort();
     ended_by_remote

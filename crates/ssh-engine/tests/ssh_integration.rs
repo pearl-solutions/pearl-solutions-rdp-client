@@ -193,6 +193,12 @@ impl russh::server::Handler for TestServer {
             session.close(channel)?;
             return Ok(());
         }
+        if data == b"logout" {
+            session.data(channel, b"\x1b]0;busy\x07".to_vec())?;
+            session.data(channel, b"\x1b]0;reset\x07".to_vec())?;
+            session.close(channel)?;
+            return Ok(());
+        }
         if data == b"flood" {
             for i in 0..FLOOD {
                 session.data(channel, format!("\x1b]0;title {i}\x07\x07").into_bytes())?;
@@ -625,6 +631,34 @@ async fn a_flood_of_titles_and_bells_is_coalesced() {
         "{titles} titles, {bells} bells"
     );
     run.cancel.cancel();
+}
+
+#[tokio::test]
+async fn the_title_set_on_logout_is_reported() {
+    let server = start_server(random_key(), None).await;
+    let mut run = start_engine(
+        server.port,
+        password(PASSWORD),
+        Verifier::new(TrustOutcome::Trusted),
+    );
+    run.until_status(|s| *s == SessionStatus::Connected).await;
+    run.commands
+        .send(EngineCommand::TerminalInput(b"logout".to_vec()))
+        .await
+        .expect("send");
+    let mut last = None;
+    tokio::time::timeout(WAIT, async {
+        loop {
+            match run.events.recv().await.expect("engine runs") {
+                EngineEvent::TitleChanged(title) => last = Some(title),
+                EngineEvent::Status(SessionStatus::Disconnected) => break,
+                _ => {}
+            }
+        }
+    })
+    .await
+    .expect("disconnected in time");
+    assert_eq!(last.as_deref(), Some("reset"));
 }
 
 #[tokio::test]
