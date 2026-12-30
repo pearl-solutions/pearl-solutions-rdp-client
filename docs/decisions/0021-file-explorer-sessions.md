@@ -97,6 +97,6 @@ Option 3. The side panel stays as it is.
   cut. FTP listings are read line by line and stop at the cap (ADR 0022).
 - A dropped (not cleanly cancelled) upload can leave a partial remote
   file. Over SFTP it has a temporary name (`.pearl-upload-….part`), never
-  the real one, except on a server that refuses to rename. Over FTP it has
-  the real name (ADR 0022).
+  the real one, except on a server that refuses temporary names. Over FTP
+  it has the real name (ADR 0022).
 - Drag and drop between windows is not supported (ADR 0014, GPUI).

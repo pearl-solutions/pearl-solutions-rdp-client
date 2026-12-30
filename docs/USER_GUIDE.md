@@ -297,7 +297,8 @@ not close it, and the other way round.
   an upload to a name that exists fails for that file.
 - An SFTP upload appears under its real name once it is complete. If the
   connection drops, a `.pearl-upload-….part` file may stay on the server:
-  you can delete it.
+  you can delete it. An account that may not rename or delete files gets
+  them directly under their real name, and an empty `.part` file may stay.
 - **New folder** works on both panes; **Rename** and **Delete** act on the
   server only (Delete asks first and removes files and empty folders only).
 - Folders are transferred with limits (32 levels, 10,000 entries);

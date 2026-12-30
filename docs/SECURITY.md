@@ -211,9 +211,12 @@ machine or a malicious local administrator.
   `.part` + atomic rename). Uploads check that the remote name is free, send
   the data to a new `.pearl-upload-….part` file (`CREATE|EXCLUDE`), check the
   name again and rename: they never overwrite, and a lost connection leaves
-  no truncated file under the real name. A server that refuses to rename
-  gets the file directly under its real name (`CREATE|EXCLUDE`). Dropped
-  files are uploaded in batches of at most 100; folders are skipped.
+  no truncated file under the real name. The first upload into a folder
+  tries this with an empty file: a server that refuses the temporary name,
+  or to rename or delete it, gets the files directly under their real name
+  (`CREATE|EXCLUDE`). On a server whose rename replaces its target, a file
+  that someone else creates between the last check and the rename is lost.
+  Dropped files are uploaded in batches of at most 100; folders are skipped.
 - File management stays inside the current directory: new names are trimmed
   and validated (no `/`, `\`, `:`, control characters including NUL, `.`,
   `..`, at most 255 bytes) and paths are built from validated components.

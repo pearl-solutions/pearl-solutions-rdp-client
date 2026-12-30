@@ -1516,7 +1516,8 @@ impl Services {
         move |progress: sftp_engine::Progress| {
             let _ = &ended;
             // Throttle to one event per MiB (and the final one).
-            if progress.done - last_report >= 1024 * 1024 || Some(progress.done) == progress.total {
+            // `done` goes back to zero when a file has to be sent again.
+            if progress.done.abs_diff(last_report) >= 1024 * 1024 || Some(progress.done) == progress.total {
                 last_report = progress.done;
                 let _ = events.try_send(AppEvent::TransferProgress {
                     session,

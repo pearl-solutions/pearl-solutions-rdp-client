@@ -16,7 +16,8 @@
 //! * Uploads never overwrite an existing remote file. They are sent under a
 //!   temporary name (`.pearl-upload-….part`) and renamed when complete: a
 //!   connection lost on the way never leaves a truncated file under the
-//!   real name.
+//!   real name. Servers that refuse such a name, or refuse to rename or
+//!   delete it, get the file directly under its real name.
 //! * File management (create folder, rename, delete) works on single
 //!   path components inside one directory: names entered by the user are
 //!   validated with [`validate_new_name`], existing names with
@@ -31,6 +32,7 @@
 //!   Folder transfers ([`download_entry`], [`upload_entry`]) follow no
 //!   symbolic link and are bounded by [`TreeLimits`].
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use protocol_api::files::{
@@ -41,6 +43,7 @@ use russh_sftp::client::SftpSession;
 use russh_sftp::client::error::Error as SftpClientError;
 use russh_sftp::protocol::{FileType, OpenFlags, StatusCode};
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
+use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
 // The neutral types and rules live in `protocol_api::files` (ADR 0021) so
@@ -71,6 +74,12 @@ fn sanitize_message(message: &str) -> String {
     message.chars().filter(|c| !c.is_control()).take(200).collect()
 }
 
+/// A new temporary name in `dir` for an upload.
+fn temporary_name(dir: &str) -> Result<String, SftpError> {
+    let name = format!(".pearl-upload-{}.part", uuid::Uuid::new_v4().simple());
+    join_remote(dir, &name)
+}
+
 fn local_err(err: &std::io::Error) -> SftpError {
     SftpError::local(err)
 }
@@ -96,6 +105,9 @@ impl std::fmt::Debug for UploadOutcome {
 /// An SFTP session.
 pub struct SftpClient {
     session: SftpSession,
+    /// Directories where the server lets us rename and delete temporary
+    /// files. `None` once it refused: uploads then use the real name.
+    temporary_names: Mutex<Option<HashSet<String>>>,
 }
 
 impl std::fmt::Debug for SftpClient {
@@ -108,7 +120,10 @@ impl SftpClient {
     /// Initializes SFTP over an SSH channel running the `sftp` subsystem.
     pub async fn connect(stream: Box<dyn ByteStream>) -> Result<Self, SftpError> {
         let session = SftpSession::new(stream).await.map_err(map_err)?;
-        Ok(Self { session })
+        Ok(Self {
+            session,
+            temporary_names: Mutex::new(Some(HashSet::new())),
+        })
     }
 
     /// Canonical home directory.
@@ -202,9 +217,8 @@ impl SftpClient {
     /// Uploads a local file into `remote_dir`, keeping its name. Refuses to
     /// overwrite an existing remote file. Returns the remote path.
     ///
-    /// The data goes to a temporary name first, renamed once complete. On a
-    /// server that refuses to rename, the file is sent again under its real
-    /// name.
+    /// The data goes to a temporary name first, renamed once complete, or
+    /// straight to the real name when the server does not allow that.
     pub async fn upload(
         &self,
         local: &Path,
@@ -216,29 +230,86 @@ impl SftpClient {
         if self.exists(&remote).await? {
             return Err(SftpError::AlreadyExists);
         }
-        let part = format!(".pearl-upload-{}.part", uuid::Uuid::new_v4().simple());
-        let part = join_remote(remote_dir, &part)?;
-        self.send_file(&mut local_file, size, &part, cancel, &mut progress)
+        if self.allows_temporary_names(remote_dir).await? {
+            let part = temporary_name(remote_dir)?;
+            self.send_file(&mut local_file, size, &part, cancel, &mut progress)
+                .await?;
+            if self.finish_upload(&part, &remote).await? {
+                return Ok(remote);
+            }
+            local_file.rewind().await.map_err(|e| local_err(&e))?;
+        }
+        self.send_file(&mut local_file, size, &remote, cancel, &mut progress)
             .await?;
+        Ok(remote)
+    }
+
+    /// Whether uploads into `dir` can go through a temporary name. Tried
+    /// once per directory with an empty file: finding out after the transfer
+    /// would leave a full copy that this account cannot delete.
+    async fn allows_temporary_names(&self, dir: &str) -> Result<bool, SftpError> {
+        let mut allowed = self.temporary_names.lock().await;
+        let Some(dirs) = allowed.as_mut() else {
+            return Ok(false);
+        };
+        if dirs.contains(dir) {
+            return Ok(true);
+        }
+        let (created, renamed) = (temporary_name(dir)?, temporary_name(dir)?);
+        let flags = OpenFlags::CREATE | OpenFlags::EXCLUDE | OpenFlags::WRITE;
+        // Only an answer of the server is a refusal, a timeout is not.
+        let mut file = match self.session.open_with_flags(created.as_str(), flags).await {
+            Ok(file) => file,
+            // Maybe only this name: the next file tries again.
+            Err(SftpClientError::Status(_)) => return Ok(false),
+            Err(err) => return Err(map_err(err)),
+        };
+        let _ = file.shutdown().await;
+        let can_rename = match self.session.rename(created.as_str(), renamed.as_str()).await {
+            Ok(()) => true,
+            Err(SftpClientError::Status(_)) => false,
+            Err(err) => return Err(map_err(err)),
+        };
+        let left = if can_rename { renamed } else { created };
+        match self.session.remove_file(left).await {
+            Ok(()) if can_rename => {
+                dirs.insert(dir.to_owned());
+                return Ok(true);
+            }
+            Ok(()) | Err(SftpClientError::Status(_)) => {}
+            Err(err) => return Err(map_err(err)),
+        }
+        *allowed = None;
+        Ok(false)
+    }
+
+    /// Gives the complete upload `part` its real name. `false` when the
+    /// server refuses to.
+    async fn finish_upload(&self, part: &str, remote: &str) -> Result<bool, SftpError> {
+        // One at a time: two uploads of one name would both find it free.
+        let _guard = self.temporary_names.lock().await;
         // Checked again: some servers replace the target of a rename.
-        let renamed = match self.exists(&remote).await {
+        let result = match self.exists(remote).await {
             Ok(true) => Err(SftpError::AlreadyExists),
-            Ok(false) => match self.session.rename(part.as_str(), remote.as_str()).await {
-                Ok(()) => return Ok(remote),
-                Err(err) => Err(self.explain_failure(map_err(err), &remote).await),
+            Ok(false) => match self.session.rename(part, remote).await {
+                Ok(()) => return Ok(true),
+                Err(err) => {
+                    let refused = matches!(err, SftpClientError::Status(_));
+                    match self.explain_failure(map_err(err), remote).await {
+                        // Renamed after all, but the answer came too late.
+                        SftpError::AlreadyExists if matches!(self.exists(part).await, Ok(false)) => {
+                            return Ok(true);
+                        }
+                        SftpError::AlreadyExists => Err(SftpError::AlreadyExists),
+                        _ if refused => Ok(false),
+                        err => Err(err),
+                    }
+                }
             },
             Err(err) => Err(err),
         };
-        let _ = self.session.remove_file(part.as_str()).await;
-        match renamed {
-            Err(SftpError::PermissionDenied | SftpError::Protocol(_)) => {
-                local_file.rewind().await.map_err(|e| local_err(&e))?;
-                self.send_file(&mut local_file, size, &remote, cancel, &mut progress)
-                    .await?;
-                Ok(remote)
-            }
-            other => other,
-        }
+        let _ = self.session.remove_file(part).await;
+        result
     }
 
     /// Sends `local_file` to the new remote file `path`, removed again when

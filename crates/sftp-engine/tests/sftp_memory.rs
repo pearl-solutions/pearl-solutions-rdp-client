@@ -20,6 +20,18 @@ const HOSTILE_DIR: &str = "/home/user";
 const READ_ONLY_DIR: &str = "/readonly";
 /// Directory where files can be created and removed, but not renamed.
 const NO_RENAME_DIR: &str = "/norename";
+/// Directory where files can be created, but neither renamed nor removed.
+const UPLOAD_ONLY_DIR: &str = "/uploadonly";
+/// Directory where a new name must not start with a dot.
+const NO_HIDDEN_DIR: &str = "/nohidden";
+/// Directory where only a temporary name can be the target of a rename.
+const PARTS_ONLY_DIR: &str = "/partsonly";
+/// Directory where the rename to a real name works but reports a failure.
+const LATE_DIR: &str = "/late";
+/// Directory where the first rename takes longer than the client waits.
+const STALLING_DIR: &str = "/stalling";
+/// Directory where a rename replaces its target.
+const REPLACING_DIR: &str = "/replacing";
 
 #[derive(Clone)]
 enum Node {
@@ -36,6 +48,7 @@ struct MemServer {
     fs: Fs,
     handles: HashMap<String, (String, bool)>,
     next: u32,
+    stalled: bool,
 }
 
 fn ok(id: u32) -> Status {
@@ -207,7 +220,9 @@ impl russh_sftp::server::Handler for MemServer {
             Some(Node::File(_)) if pflags.contains(OpenFlags::EXCLUDE) => return Err(StatusCode::Failure),
             Some(Node::Dir | Node::Link(_)) => return Err(StatusCode::Failure),
             Some(Node::File(_)) => {}
-            None if pflags.contains(OpenFlags::CREATE) && read_only(&path) => {
+            None if pflags.contains(OpenFlags::CREATE)
+                && (read_only(&path) || path.starts_with(&format!("{NO_HIDDEN_DIR}/."))) =>
+            {
                 return Err(StatusCode::PermissionDenied);
             }
             None if pflags.contains(OpenFlags::CREATE) => {
@@ -276,7 +291,9 @@ impl russh_sftp::server::Handler for MemServer {
         let mut fs = self.fs.lock().map_err(|_| StatusCode::Failure)?;
         match fs.get(&path) {
             None => Err(StatusCode::NoSuchFile),
-            Some(_) if read_only(&path) => Err(StatusCode::PermissionDenied),
+            Some(_) if read_only(&path) || parent_of(&path) == UPLOAD_ONLY_DIR => {
+                Err(StatusCode::PermissionDenied)
+            }
             Some(Node::Dir) => Err(StatusCode::Failure),
             Some(Node::File(_) | Node::Link(_)) => {
                 fs.remove(&path);
@@ -319,14 +336,24 @@ impl russh_sftp::server::Handler for MemServer {
     async fn rename(&mut self, id: u32, oldpath: String, newpath: String) -> Result<Status, Self::Error> {
         let old = normalize(&oldpath);
         let new = normalize(&newpath);
+        if parent_of(&old) == STALLING_DIR && !std::mem::replace(&mut self.stalled, true) {
+            tokio::time::sleep(std::time::Duration::from_secs(15)).await;
+        }
         let mut fs = self.fs.lock().map_err(|_| StatusCode::Failure)?;
         if !fs.contains_key(&old) {
             return Err(StatusCode::NoSuchFile);
         }
-        if read_only(&old) || read_only(&new) || parent_of(&old) == NO_RENAME_DIR {
+        let dir = parent_of(&old);
+        let real_name = !new.ends_with(".part");
+        if read_only(&old)
+            || read_only(&new)
+            || dir == NO_RENAME_DIR
+            || dir == UPLOAD_ONLY_DIR
+            || (dir == PARTS_ONLY_DIR && real_name)
+        {
             return Err(StatusCode::PermissionDenied);
         }
-        if fs.contains_key(&new) {
+        if fs.contains_key(&new) && dir != REPLACING_DIR {
             return Err(StatusCode::Failure);
         }
         let prefix = format!("{old}/");
@@ -340,6 +367,9 @@ impl russh_sftp::server::Handler for MemServer {
                 fs.insert(format!("{new}{}", &key[old.len()..]), node);
             }
         }
+        if dir == LATE_DIR && real_name {
+            return Err(StatusCode::Failure);
+        }
         Ok(ok(id))
     }
 }
@@ -352,6 +382,7 @@ async fn connect(fs: Fs) -> SftpClient {
             fs,
             handles: HashMap::new(),
             next: 0,
+            stalled: false,
         },
     )
     .await;
@@ -376,7 +407,17 @@ fn sample_fs() -> Fs {
         "/home/user/docs/readme.md".to_owned(),
         Node::File(b"# docs".to_vec()),
     );
-    fs.insert(NO_RENAME_DIR.to_owned(), Node::Dir);
+    for dir in [
+        NO_RENAME_DIR,
+        UPLOAD_ONLY_DIR,
+        NO_HIDDEN_DIR,
+        PARTS_ONLY_DIR,
+        LATE_DIR,
+        STALLING_DIR,
+        REPLACING_DIR,
+    ] {
+        fs.insert(dir.to_owned(), Node::Dir);
+    }
     fs.insert(READ_ONLY_DIR.to_owned(), Node::Dir);
     fs.insert(format!("{READ_ONLY_DIR}/locked.txt"), Node::File(b"x".to_vec()));
     fs.insert(format!("{READ_ONLY_DIR}/sub"), Node::Dir);
@@ -598,17 +639,99 @@ async fn an_interrupted_upload_leaves_nothing_under_the_real_name() {
 }
 
 #[tokio::test]
-async fn upload_works_on_a_server_that_refuses_to_rename() {
+async fn uploads_adapt_to_what_the_server_refuses() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let content = vec![7u8; 100_000];
+    let locals = ["one.txt", "two.txt"].map(|name| dir.path().join(name));
+    for local in &locals {
+        std::fs::write(local, &content).expect("write");
+    }
+    // Directory, times each file is sent, empty files left for both uploads.
+    for (remote_dir, sent, left) in [
+        ("/home/user/docs", 1, 0),
+        (NO_RENAME_DIR, 1, 0),
+        (UPLOAD_ONLY_DIR, 1, 1),
+        (NO_HIDDEN_DIR, 1, 0),
+        (PARTS_ONLY_DIR, 2, 0),
+        (LATE_DIR, 1, 0),
+    ] {
+        let fs = sample_fs();
+        let client = connect(Arc::clone(&fs)).await;
+        for local in &locals {
+            let mut complete = 0;
+            let remote = client
+                .upload(local, remote_dir, &CancellationToken::new(), |p| {
+                    complete += usize::from(Some(p.done) == p.total);
+                })
+                .await
+                .unwrap_or_else(|err| panic!("{remote_dir}: {err}"));
+            assert_eq!(
+                file_content(&fs, &remote).as_ref(),
+                Some(&content),
+                "{remote_dir}"
+            );
+            assert_eq!(complete, sent, "{remote_dir}");
+        }
+        assert_eq!(upload_parts(&fs), left, "{remote_dir}");
+        let fs = fs.lock().expect("lock");
+        assert!(
+            fs.iter()
+                .filter(|(path, _)| path.ends_with(".part"))
+                .all(|(_, node)| matches!(node, Node::File(data) if data.is_empty())),
+            "{remote_dir}: no copy of the file is left"
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_slow_answer_is_not_a_refusal() {
     let fs = sample_fs();
     let client = connect(Arc::clone(&fs)).await;
     let dir = tempfile::tempdir().expect("tempdir");
     let local = dir.path().join("report.txt");
     std::fs::write(&local, vec![7u8; 100_000]).expect("write");
-    let remote = client
-        .upload(&local, NO_RENAME_DIR, &CancellationToken::new(), |_| {})
+    let remote = format!("{STALLING_DIR}/report.txt");
+    let cancel = CancellationToken::new();
+    let first = client.upload(&local, STALLING_DIR, &cancel, |_| {}).await;
+    assert!(matches!(first, Err(SftpError::Protocol(_))), "{first:?}");
+    assert!(node(&fs, &remote).is_none());
+
+    // The next upload still hides the file until it is complete.
+    client
+        .upload(&local, STALLING_DIR, &cancel, |_| {
+            assert!(node(&fs, &remote).is_none(), "partial file under the real name");
+        })
         .await
-        .expect("upload");
+        .expect("second attempt");
     assert_eq!(file_content(&fs, &remote), Some(vec![7u8; 100_000]));
+}
+
+#[tokio::test]
+async fn parallel_uploads_of_one_name_never_replace_each_other() {
+    let fs = sample_fs();
+    let client = connect(Arc::clone(&fs)).await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let [first, second] = b"12".map(|byte| {
+        let folder = dir.path().join(char::from(byte).to_string());
+        std::fs::create_dir(&folder).expect("folder");
+        let local = folder.join("report.txt");
+        std::fs::write(&local, vec![byte; 100_000]).expect("write");
+        local
+    });
+    let cancel = CancellationToken::new();
+    let (first, second) = tokio::join!(
+        client.upload(&first, REPLACING_DIR, &cancel, |_| {}),
+        client.upload(&second, REPLACING_DIR, &cancel, |_| {}),
+    );
+    let kept = match (&first, &second) {
+        (Ok(_), Err(SftpError::AlreadyExists)) => b'1',
+        (Err(SftpError::AlreadyExists), Ok(_)) => b'2',
+        other => panic!("one upload must win: {other:?}"),
+    };
+    assert_eq!(
+        file_content(&fs, &format!("{REPLACING_DIR}/report.txt")),
+        Some(vec![kept; 100_000])
+    );
     assert_eq!(upload_parts(&fs), 0);
 }
 
