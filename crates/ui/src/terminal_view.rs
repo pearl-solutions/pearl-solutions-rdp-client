@@ -308,8 +308,13 @@ impl TerminalView {
         cx.notify();
     }
 
+    /// Sends the size again once the session runs: a connection that ended
+    /// may have accepted it without applying it.
+    pub fn forget_size(&self) {
+        self.last_size.set((0, 0));
+    }
+
     /// Terminal size computed by the last layout, `(0, 0)` before.
-    #[cfg(test)]
     pub fn laid_out_size(&self) -> (u16, u16) {
         self.geometry.get().map_or((0, 0), |g| g.cells())
     }
@@ -712,7 +717,7 @@ impl TerminalView {
             return;
         }
         if m.shift && (keystroke.key == "pageup" || keystroke.key == "pagedown") {
-            let (_, rows) = self.last_size.get();
+            let (_, rows) = self.laid_out_size();
             let page = i32::from(rows.max(2) - 1);
             let delta = if keystroke.key == "pageup" { page } else { -page };
             self.terminal

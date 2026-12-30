@@ -258,6 +258,60 @@ fn a_resize_refused_by_the_session_is_sent_once_it_runs(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
+fn a_size_accepted_by_a_failed_attempt_is_sent_again(cx: &mut TestAppContext) {
+    use session_manager::testing::{MockBehavior, MockFactory};
+
+    let mut config = AppConfig::default();
+    config.limits.stop_timeout_secs = 1;
+    let (h, cx) = Harness::with_config(cx, "terminal-resize-failed", None, &config);
+    cx.simulate_resize(size(px(1200.0), px(800.0)));
+    let factory = MockFactory::new(MockBehavior::Echo);
+    let id = {
+        let _guard = h.runtime.enter();
+        h.services
+            .sessions()
+            .open(session_manager::OpenSession {
+                profile_id: ProfileId::new(),
+                title: "Server".into(),
+                protocol: Protocol::Ssh,
+                kind: domain::SessionKind::Terminal,
+                surface: factory.surface(),
+                factory: Arc::clone(&factory) as Arc<dyn protocol_api::EngineFactory>,
+            })
+            .expect("open")
+    };
+    wait_status(&h, cx, id, &SessionStatus::Connected);
+    h.root.update(cx, |r, cx| r.activate(id, cx));
+    cx.run_until_parked();
+    let terminal = terminal_view(&h, cx, id);
+    let grid = |cx: &mut VisualTestContext| terminal.read_with(cx, |v, _| v.grid_size());
+    let laid_out = |cx: &mut VisualTestContext| terminal.read_with(cx, |v, _| v.laid_out_size());
+    wait_until(cx, "the first size", |cx| grid(cx) == laid_out(cx));
+    let before = grid(cx);
+
+    // An attempt that never reaches the shell accepts the new size without
+    // applying it, then ends.
+    let attempt = |cx: &mut VisualTestContext, behavior, status| {
+        h.services.sessions().disconnect(id).expect("disconnect");
+        wait_status(&h, cx, id, &SessionStatus::Disconnected);
+        factory.set_behavior(behavior);
+        h.services.sessions().reconnect(id).expect("reconnect");
+        wait_status(&h, cx, id, &status);
+    };
+    attempt(cx, MockBehavior::Hang, SessionStatus::Reconnecting);
+    cx.simulate_resize(size(px(900.0), px(500.0)));
+    cx.run_until_parked();
+    let after = laid_out(cx);
+    assert_eq!(grid(cx), before);
+    assert_ne!(after, before);
+
+    attempt(cx, MockBehavior::Echo, SessionStatus::Connected);
+    wait_until(cx, "the size", |cx| grid(cx) == laid_out(cx));
+    assert_eq!(grid(cx), after, "the window did not change meanwhile");
+    h.shutdown();
+}
+
+#[gpui::test]
 fn a_session_shows_that_it_is_connecting(cx: &mut TestAppContext) {
     let (h, cx) = Harness::new(cx, "connecting");
     cx.simulate_resize(size(px(1200.0), px(800.0)));

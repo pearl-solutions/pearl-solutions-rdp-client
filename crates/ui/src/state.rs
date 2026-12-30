@@ -694,6 +694,9 @@ impl AppState {
                 self.notices.retain(|n| n.lost_session != Some(id));
                 if !status.is_active() {
                     self.drop_prompts_of(id);
+                    if let Some(SessionView::Terminal(view)) = self.views.get(&id) {
+                        view.read(cx).forget_size();
+                    }
                 }
                 self.credential_checks.remove(&id);
                 let check_credentials =
