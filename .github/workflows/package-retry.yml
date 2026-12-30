@@ -27,6 +27,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           RUN_ID: ${{ github.event.workflow_run.id }}
+          EVENT: ${{ github.event.workflow_run.event }}
+          BRANCH: ${{ github.event.workflow_run.head_branch }}
         run: |
           for retry in 1 2 3 4 5; do
             jobs="$(gh run view "$RUN_ID" --json jobs --jq \
@@ -40,9 +42,18 @@ jobs:
             done
             echo "No runner for: $jobs. Retry $retry in 10 minutes."
             sleep 600
-            gh run rerun "$RUN_ID" --failed
+            # After a tag has moved, this run would build the old commit and
+            # cancel the run of the new one.
+            newest="$(gh run list --workflow package.yml --event "$EVENT" --branch "$BRANCH" \
+              --limit 1 --json databaseId --jq '.[0].databaseId')"
+            if [[ "$newest" != "$RUN_ID" ]]; then
+              echo "Run $newest of $BRANCH is newer: nothing to retry."
+              exit 0
+            fi
+            gh run rerun "$RUN_ID" --failed || echo "Not started again: already running?"
             sleep 60
-            gh run watch "$RUN_ID" --interval 60 >/dev/null
+            # Fails when one of its many requests does.
+            until gh run watch "$RUN_ID" --interval 60 >/dev/null; do sleep 60; done
             conclusion="$(gh run view "$RUN_ID" --json conclusion --jq .conclusion)"
             echo "Retry $retry: $conclusion"
             if [[ "$conclusion" != "failure" ]]; then

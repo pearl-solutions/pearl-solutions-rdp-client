@@ -33,8 +33,9 @@ skipped): its tag builds the same commit.
 GitHub often has no free macOS runner and gives up on the job after about
 15 minutes. The `Package retry` workflow then starts the missing jobs
 again, up to 5 times with 10 minutes in between; the draft release appears
-once macOS is built. A run with a job that failed for another reason is
-left alone. After the last retry, re-run the failed jobs by hand later.
+once macOS is built. A run with a job that failed for another reason, or
+replaced by a newer run (`release.sh --retag`), is left alone. After the
+last retry, re-run the failed jobs by hand later.
 
 ## Version numbers
 
